@@ -16,6 +16,7 @@ export interface VoiceView {
   speaking: string[];
   busy: boolean;
   canStart: boolean;
+  unavailableReason?: string;
 }
 
 interface ChatDockProps {
@@ -57,11 +58,11 @@ export function ChatDock({
   onReaction,
   onToggleMic,
 }: ChatDockProps) {
-  const micLabel = voice.active
+  const micLabel = voice.unavailableReason ?? (voice.active
     ? voice.muted
       ? 'Включить микрофон'
       : 'Выключить микрофон'
-    : 'Включить голос';
+    : 'Включить голос');
   const speaker = voice.speaking.filter(Boolean);
   const avatarFor = useRoomChatAvatarResolver();
 
@@ -95,7 +96,7 @@ export function ChatDock({
         disabled={!voice.supported || voice.busy || (!voice.active && !voice.canStart)}
         aria-pressed={voice.active && !voice.muted}
         aria-label={micLabel}
-        title={voice.supported ? micLabel : 'Микрофон недоступен в этой среде'}
+        title={voice.supported || voice.unavailableReason ? micLabel : 'Микрофон недоступен в этой среде'}
       >
         <Icon name={voice.muted || !voice.active ? 'mic-off' : 'mic'} size={18} />
         <span

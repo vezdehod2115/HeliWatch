@@ -86,6 +86,8 @@ export function HomeScreen({
   const [title, setTitle] = useState('');
   const [limit, setLimit] = useState(DEFAULT_ROOM_LIMIT);
   const [closed, setClosed] = useState(false);
+  const [relay, setRelay] = useState(false);
+  const useRelay = mode !== 'stream' && relay;
   const [knock, setKnock] = useState(false);
   const [password, setPassword] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -134,7 +136,7 @@ export function HomeScreen({
     event.preventDefault();
     const code = parseRoomInput(joinValue);
     if (!code) {
-      setJoinError('Нужен код из 6 символов или ссылка heliwatch://r/<код>');
+      setJoinError('Введите короткий код, длинный код на R или ссылку на комнату');
       joinRef.current?.focus();
       return;
     }
@@ -158,9 +160,10 @@ export function HomeScreen({
     setCreateError(null);
     onCreate({
       mode,
+      relay: useRelay,
       title: title.trim(),
       limit: mode === 'stream' ? 3 : Math.max(ROOM_LIMIT_MIN, Math.min(ROOM_LIMIT_MAX, limit)),
-      closed,
+      closed: closed || useRelay,
       knock,
       password: normalized,
     });
@@ -340,10 +343,25 @@ export function HomeScreen({
           </div>
 
           <div className="hw-toggles">
+            {mode !== 'stream' && (
+              <button
+                type="button"
+                className={`hw-toggle${useRelay ? ' is-on' : ''}`}
+                aria-pressed={useRelay}
+                onClick={() => setRelay((value) => !value)}
+              >
+                <Icon name="link" size={15} />
+                <span>
+                  <strong>Через реле</strong>
+                  <small>для разных сетей и VPN · синхронизация и чат, без голоса и фото</small>
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              className={`hw-toggle${closed ? ' is-on' : ''}`}
-              aria-pressed={closed}
+              className={`hw-toggle${closed || useRelay ? ' is-on' : ''}`}
+              aria-pressed={closed || useRelay}
+              disabled={useRelay}
               onClick={() => setClosed((value) => !value)}
             >
               <Icon name="lock" size={15} />
@@ -367,7 +385,7 @@ export function HomeScreen({
           </div>
 
           {createError && <p className="hw-formerror">{createError}</p>}
-          {!closed && (
+          {!closed && !useRelay && (
             <p className="hw-note">
               Открытая комната попадает в список лобби. Карточка исчезает при
               заполнении, закрытии или через 70 секунд после ухода хоста.
@@ -475,8 +493,8 @@ export function HomeScreen({
         <footer className="hw-home-footer">
           <span className="hw-dot is-live" />
           <span>
-            P2P без своих серверов: сигналинг — публичные релеи, медиа и данные
-            идут напрямую. Лобби, пароли, стук и модерация уже в этой сборке.
+            В прямой комнате данные и медиа идут по WebRTC. В режиме «Через реле»
+            синхронизация и текст идут через публичные реле, видео загружается у каждого отдельно.
           </span>
         </footer>
       </div>

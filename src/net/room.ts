@@ -45,6 +45,7 @@ import {
   isMuteRequestPayload,
   isNonceFresh,
   isReactionPayload,
+  isRelayRoomCode,
   isRoomMetaPayload,
   isStateRefresh,
   isStreamStartData,
@@ -106,6 +107,9 @@ import {
   type SendImageResult,
 } from './blobs';
 import { STRATEGIES, type StrategyId } from './trystero';
+
+type RoomStrategyId = StrategyId | 'relay';
+const RELAY_STRATEGIES: readonly RoomStrategyId[] = ['relay'];
 
 export type RoomPhase =
   | 'connecting'
@@ -209,7 +213,7 @@ export interface RoomClientOptions {
    * Второй аргумент — идентификатор trystero-комнаты. Для комнаты с паролем он
    * производный от пароля (§4.8): без пароля гость не найдёт хост в сигналинге.
    */
-  connect: (strategy: StrategyId, roomId: string) => Promise<Channel>;
+  connect: (strategy: RoomStrategyId, roomId: string) => Promise<Channel>;
   onEvent: (event: RoomEvent) => void;
   initialUrl?: string;
   now?: () => number;
@@ -334,10 +338,12 @@ export class RoomClient {
 
   private readonly identity: Identity;
   private readonly profile: ProfilePayload;
-  private readonly connect: (strategy: StrategyId, roomId: string) => Promise<Channel>;
+  private readonly connect: RoomClientOptions['connect'];
   private readonly emit: (event: RoomEvent) => void;
   private readonly now: () => number;
   private readonly autoTimers: boolean;
+  private readonly relayRoom: boolean;
+  private readonly strategies: readonly RoomStrategyId[];
 
   private phaseValue: RoomPhase = 'connecting';
   private channelValue: Channel | null = null;
@@ -403,6 +409,8 @@ export class RoomClient {
       throw new Error('Некорректный код комнаты');
     }
     this.code = code;
+    this.relayRoom = isRelayRoomCode(code);
+    this.strategies = this.relayRoom ? RELAY_STRATEGIES : STRATEGIES;
     this.role = options.role;
     this.identity = options.identity;
     this.selfUserId = options.identity.userId;
@@ -414,13 +422,14 @@ export class RoomClient {
     this.selfJoinedAt = this.now();
     this.password = normalizePassword(options.password ?? null);
     this.isBanned = options.isBanned ?? (() => false);
-    const limit = normalizeRoomLimit(options.meta?.limit, options.mode);
+    const mode = this.relayRoom && options.mode === 'stream' ? 'site' : options.mode;
+    const limit = normalizeRoomLimit(options.meta?.limit, mode);
     this.meta = {
       code,
       title: normalizeRoomTitle(options.meta?.title, code),
-      mode: options.mode,
+      mode,
       limit,
-      closed: options.meta?.closed === true,
+      closed: this.relayRoom || options.meta?.closed === true,
       knock: options.meta?.knock === true,
     };
     if (options.role === 'host') {
@@ -432,8 +441,8 @@ export class RoomClient {
       t: 0,
       rate: 1,
       src: {
-        mode: options.mode,
-        url: options.mode === 'site' ? options.initialUrl : undefined,
+        mode,
+        url: mode === 'site' ? options.initialUrl : undefined,
         duration: 0,
       },
       seq: 0,
@@ -574,8 +583,8 @@ export class RoomClient {
       const envelope = createEnvelope('bye', bye, this.selfUserId, this.code, {
         now: this.now(),
       });
-      this.channelValue.send(envelope);
-      // Даём DataChannel пару миллисекунд, чтобы bye ушёл до leave().
+      this.sendOnChannel(envelope);
+      // Даём транспорту пару миллисекунд, чтобы bye ушёл до leave().
       await new Promise<void>((resolve) => setTimeout(resolve, 25));
     }
     this.images.dispose();
@@ -726,7 +735,7 @@ export class RoomClient {
     const next: RoomMetaPayload = {
       title: patch.title !== undefined ? normalizeRoomTitle(patch.title, this.code) : undefined,
       limit,
-      closed: patch.closed ?? this.meta.closed,
+      closed: this.relayRoom || (patch.closed ?? this.meta.closed),
       knock: patch.knock ?? this.meta.knock,
     };
     this.meta = {
@@ -884,7 +893,7 @@ export class RoomClient {
 
   /** Подключить исходящий видеопоток. Поздние зрители получат его сами. */
   attachScreen(stream: MediaStream): void {
-    if (this.stopped) return;
+    if (this.stopped || this.relayRoom) return;
     if (this.screenStream && this.screenStream !== stream) this.detachScreen();
     this.screenStream = stream;
     for (const peer of this.peers.values()) {
@@ -1031,11 +1040,12 @@ export class RoomClient {
     } = {},
   ): { id: string; cancel: () => void; done: Promise<SendImageResult> } {
     const id = createUlid(this.now());
-    if (!this.canPublish()) {
+    if (this.relayRoom || !this.canPublish()) {
       return {
         id,
         cancel: () => undefined,
-        done: Promise.resolve({ ok: false, cancelled: false, chunks: 0, error: 'Комната не готова' }),
+        done: Promise.resolve({ ok: false, cancelled: false, chunks: 0,
+          error: this.relayRoom ? 'Фото доступны в прямой комнате' : 'Комната не готова' }),
       };
     }
     const done = sendImage({
@@ -1115,7 +1125,7 @@ export class RoomClient {
       return false;
     }
     if (toUserId === undefined) {
-      this.channelValue.send(envelope);
+      this.sendOnChannel(envelope);
       return true;
     }
     const peerId = this.peerIdFor(toUserId);
@@ -1146,7 +1156,7 @@ export class RoomClient {
    * mute/unmute идут через replaceTrack и не требуют renegotiation.
    */
   attachVoice(stream: MediaStream): void {
-    if (this.stopped || this.voiceStream === stream) return;
+    if (this.stopped || this.relayRoom || this.voiceStream === stream) return;
     const tracks = stream.getAudioTracks();
     if (tracks.length === 0) return;
     if (this.voiceStream) this.detachVoice(this.voiceStream);
@@ -1189,7 +1199,7 @@ export class RoomClient {
       return;
     }
     this.resetPeerState();
-    const strategy = STRATEGIES[this.strategyIndex % STRATEGIES.length] ?? 'nostr';
+    const strategy = this.strategies[this.strategyIndex]!;
     this.hintShown = false;
     this.emit({ type: 'hint', message: null });
     this.setPhase(this.selfIsHost ? 'waiting' : 'connecting');
@@ -1363,7 +1373,7 @@ export class RoomClient {
     // Ограничиваем первый поиск. После успешного входа сохраняем прежнее
     // автоматическое восстановление сессии при обрыве сети.
     const firstSearch = !this.selfIsHost && !this.joinedOnce;
-    if (advanceStrategy && firstSearch && this.failedStrategies + 1 >= STRATEGIES.length) {
+    if (advanceStrategy && firstSearch && this.failedStrategies + 1 >= this.strategies.length) {
       this.clearTimers();
       this.resetPeerState();
       this.setPhase('unavailable', this.noHostHint());
@@ -1383,7 +1393,7 @@ export class RoomClient {
       this.reconnectTimer = null;
       if (advanceStrategy) {
         if (firstSearch) this.failedStrategies += 1;
-        this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
+        this.strategyIndex = (this.strategyIndex + 1) % this.strategies.length;
       }
       void this.openChannel();
     }, delay);
@@ -1546,7 +1556,7 @@ export class RoomClient {
         }
         return;
       case 'image-start':
-        if (this.peerSocialAllowed(peer)) {
+        if (!this.relayRoom && this.peerSocialAllowed(peer)) {
           this.images.start(peer.peerId, raw.d);
         }
         return;
@@ -2052,7 +2062,8 @@ export class RoomClient {
     if (data.nonce !== hostPeer.localNonce || data.hostUserId !== hostUserId ||
         !isRecord(data.room) || !Array.isArray(data.members)) return;
     const room = data.room;
-    if (room.code !== this.code || (room.mode !== 'site' && room.mode !== 'local' && room.mode !== 'stream')) return;
+    if (room.code !== this.code || (room.mode !== 'site' && room.mode !== 'local' && room.mode !== 'stream') ||
+        (this.relayRoom && room.mode === 'stream')) return;
     // В A/C driver может быть гостем; снимок состояния подписывает хост.
     if (!isValidState(data.state, data.state?.by ?? '') || data.state.src.mode !== room.mode) return;
     const hasMember = (userId: string, peerId: string) => data.members?.some((member: unknown) =>
@@ -2095,7 +2106,7 @@ export class RoomClient {
         ROOM_LIMIT_MAX,
         Math.max(ROOM_LIMIT_MIN, Number(room.limit) || ROOM_LIMIT_DEFAULT),
       ),
-      closed: room.closed === true,
+      closed: this.relayRoom || room.closed === true,
       knock: room.knock === true,
     };
   }
@@ -2381,7 +2392,7 @@ export class RoomClient {
         patch.limit !== undefined
           ? normalizeRoomLimit(patch.limit, this.meta.mode)
           : this.meta.limit,
-      closed: patch.closed ?? this.meta.closed,
+      closed: this.relayRoom || (patch.closed ?? this.meta.closed),
       knock: patch.knock ?? this.meta.knock,
     };
     this.meta = next;
@@ -2535,7 +2546,13 @@ export class RoomClient {
       now: this.now(),
       id,
     });
-    this.channelValue.send(envelope, to);
+    this.sendOnChannel(envelope, to);
+  }
+
+  /** Релейный канал шифрует каждое сообщение отдельно для допущенного получателя. */
+  private sendOnChannel(envelope: Envelope, to?: string): void {
+    if (this.relayRoom && !to) this.sendToReadyPeers(envelope);
+    else this.channelValue?.send(envelope, to);
   }
 
   /** Транспорт чанков фото: JSON-контроль + бинарные кадры (§4.1). */
@@ -2559,7 +2576,7 @@ export class RoomClient {
       try {
         envelope.sig = await signEnvelope(envelope, this.identity.privateJwk);
         if (!current()) return false;
-        channel.send(envelope, to);
+        this.sendOnChannel(envelope, to);
         return true;
       } catch (error) {
         if (current()) this.emit({

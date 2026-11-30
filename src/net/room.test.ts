@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createEnvelope,
+  generateRelayRoomCode,
   generateRoomCode,
   type Envelope,
   type HelloData,
@@ -825,6 +826,7 @@ describe('RoomClient: фото и голос', () => {
 });
 
 interface Stage6HostConfig {
+  relay?: boolean;
   hostMode?: RoomMode;
   hostTitle?: string;
   hostLimit?: number;
@@ -846,7 +848,7 @@ async function stage6Pair(config: Stage6HostConfig = {}): Promise<{
   hostIdentity: Awaited<ReturnType<typeof createIdentity>>;
   guestIdentity: Awaited<ReturnType<typeof createIdentity>>;
 }> {
-  const code = generateRoomCode(new Uint8Array([7, 1, 2, 3, 4, 5]));
+  const code = config.relay ? generateRelayRoomCode() : generateRoomCode(new Uint8Array([7, 1, 2, 3, 4, 5]));
   const hostIdentity = await createIdentity();
   const guestIdentity = await createIdentity();
   const hostChannel = new FakeChannel('peer-host');
@@ -930,6 +932,50 @@ async function addStage6Guest(
   await settle(host, guest);
   return { guest, channel, events };
 }
+
+describe('RoomClient: режим через реле', () => {
+  it('по R-коду использует только реле и направляет данные только допущенным', async () => {
+    let now = Date.now();
+    const { code, host, guest, hostChannel, guestChannel, guestEvents } = await stage6Pair({
+      relay: true, hostKnock: true, now: () => now,
+    });
+    expect(guest.phase).toBe('waiting');
+    expect(host.roomMeta.closed).toBe(true);
+    const wire = vi.spyOn(hostChannel, 'send');
+    expect(host.updateRoomMeta({ title: 'Релейная', closed: false })).toBe(true);
+    expect(host.roomMeta.closed).toBe(true);
+    host.publishAction({ kind: 'seek', t: 25 }, { ...SAMPLE, time: 25 });
+    expect(host.sendChat('только допущенным')).not.toBeNull();
+    expect((await host.sendImage({ bytes: new Uint8Array([1]), mime: 'image/png', w: 1, h: 1 }).done).ok).toBe(false);
+    await settle(host, guest);
+    expect(wire).not.toHaveBeenCalled();
+    expect(guestChannel.received.map((item) => (item as Envelope).t)).not.toContain('state');
+
+    expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+    await settle(host, guest);
+    expect(guest.phase).toBe('joined');
+    expect(guest.playback.t).toBeCloseTo(25, 0);
+    expect(guest.roomMeta.title).toBe('Релейная');
+    now += 1000;
+    host.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false, time: 25 });
+    expect(host.sendChat('после допуска')).not.toBeNull();
+    await settle(host, guest);
+    expect(guest.playback.playing).toBe(false);
+    expect(guestEvents).toContainEqual(expect.objectContaining({
+      type: 'chat', message: expect.objectContaining({ text: 'после допуска' }),
+    }));
+    expect(wire.mock.calls.every(([, to]) => to === guestChannel.selfId)).toBe(true);
+
+    const connect = vi.fn(async (_strategy: string, _id: string) => new FakeChannel('r-peer'));
+    const solo = new RoomClient({
+      code, role: 'guest', mode: 'site', identity: await createIdentity(),
+      profile: profile('Гость'), connect, onEvent: () => undefined, autoTimers: false,
+    });
+    await solo.start();
+    expect(connect).toHaveBeenCalledExactlyOnceWith('relay', code);
+    await solo.stop();
+  });
+});
 
 describe('RoomClient: открытые/закрытые комнаты и пароль (этап 6)', () => {
   it('текст, микрофон и раздача не доступны до принятия; медиа переподключается адресно', async () => {

@@ -5,6 +5,7 @@ import {
   createEnvelope,
   createNonce,
   createUlid,
+  generateRelayRoomCode,
   generateRoomCode,
   isCapabilityData,
   isEnvelope,
@@ -13,6 +14,7 @@ import {
   isLobbyCard,
   isLobbyCardPayload,
   isNonceFresh,
+  isRelayRoomCode,
   isRoomMetaPayload,
   isStateRefresh,
   isStreamStartData,
@@ -109,6 +111,17 @@ describe('коды комнат', () => {
     expect(normalizeRoomCode('oi l0ab')).toBe('0110AB');
     expect(normalizeRoomCode('ABC')).toBeNull();
     expect(normalizeRoomCode('ABC!@#')).toBeNull();
+  });
+
+  it('отличает длинные R-коды от старых и разбирает ссылки', () => {
+    const code = generateRelayRoomCode(Uint8Array.from({ length: 12 }, (_, index) => index));
+    expect(code).toBe('R0123456789AB');
+    expect(isRelayRoomCode(code)).toBe(true);
+    expect(isRelayRoomCode('R12345')).toBe(false);
+    expect(normalizeRoomCode('r-ol23-4567-89ab')).toBe(code);
+    expect(parseRoomInput(roomLink(code))).toBe(code);
+    expect(normalizeRoomCode('A0123456789AB')).toBeNull();
+    expect(normalizeRoomCode('R0123456789AZQ')).toBeNull();
   });
 
   it('разбирает ссылку и текст с ней', () => {

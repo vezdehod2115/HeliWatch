@@ -15,7 +15,7 @@ import { startRegionSync, type RegionPayload } from '../native/regions';
 import { touchRecentRoom } from '../db/repo/rooms';
 import { closeStaleSessions } from '../db/repo/stats';
 import { pruneOutbox } from '../db/repo/outbox';
-import { generateRoomCode, type RoomMode, type RoomRole } from '../net/protocol';
+import { generateRelayRoomCode, generateRoomCode, type RoomMode, type RoomRole } from '../net/protocol';
 import { closeAllDmChannels } from '../net/dmChannels';
 import { useProfileStore } from '../stores/profile';
 import { useFriendsStore } from '../stores/friends';
@@ -256,7 +256,7 @@ export function Shell() {
   }, [notify]);
 
   const createRoom = useCallback((setup: RoomSetup) => {
-    const code = generateRoomCode();
+    const code = setup.relay ? generateRelayRoomCode() : generateRoomCode();
     void touchRecentRoom(code, setup.mode).catch(() => undefined);
     setScreen({
       name: 'room',

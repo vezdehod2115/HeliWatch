@@ -26,7 +26,7 @@ interface ChatPanelProps {
   onDraft: (text: string) => void;
   onSend: () => void;
   onClose: () => void;
-  onPhoto: (file: File) => void;
+  onPhoto?: (file: File) => void;
   onRetry: (messageId: string) => void;
   onCancelTransfer: (id: string) => void;
   onOpenImage: (imageId: string) => void;
@@ -176,7 +176,7 @@ export function ChatPanel({
     const file = event.target.files?.[0];
     event.target.value = '';
     if (file) {
-      onPhoto(file);
+      onPhoto?.(file);
     }
   };
 
@@ -287,9 +287,9 @@ export function ChatPanel({
           type="button"
           className="hw-iconbtn hw-iconbtn--small"
           onClick={() => fileRef.current?.click()}
-          disabled={!canSend}
+          disabled={!canSend || !onPhoto}
           aria-label="Отправить фото"
-          title="Фото до 2 МБ"
+          title={onPhoto ? 'Фото до 2 МБ' : 'Фото доступны в прямой комнате'}
         >
           <Icon name="photo" size={20} />
         </button>

@@ -77,7 +77,7 @@ object HeliWatchBridge {
    */
   private var fileChooserOpen = false
 
-  private val deepLinkPattern = Regex("""heliwatch://(?:r/)?([0-9A-Za-z]{6})""", RegexOption.IGNORE_CASE)
+  private val deepLinkPattern = Regex("""^heliwatch://(?:r/)?(R[0-9A-Za-z]{12}|[0-9A-Za-z]{6})(?![0-9A-Za-z-])""", RegexOption.IGNORE_CASE)
   /** Этап 7: приглашение в друзья `heliwatch://f/<userId>` (base64url ключа). */
   private val friendLinkPattern = Regex("""heliwatch://f/([A-Za-z0-9_-]{60,200})""", RegexOption.IGNORE_CASE)
 

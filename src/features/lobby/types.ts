@@ -7,6 +7,8 @@ import type { RoomMode } from '../../net/protocol';
 
 export interface RoomSetup {
   mode: RoomMode;
+  /** Синхронизация и текст через WSS, без передачи медиа. */
+  relay: boolean;
   title: string;
   limit: number;
   /** Закрытая комната не публикуется в лобби — вход только по коду. */

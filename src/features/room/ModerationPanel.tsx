@@ -17,6 +17,7 @@ interface ModerationPanelProps {
   title: string;
   limit: number;
   closed: boolean;
+  relayRoom: boolean;
   knock: boolean;
   mode: RoomMode;
   pendingCount: number;
@@ -42,6 +43,7 @@ export function ModerationPanel({
   title,
   limit,
   closed,
+  relayRoom,
   knock,
   mode,
   pendingCount,
@@ -124,7 +126,8 @@ export function ModerationPanel({
                     <button
                       type="button"
                       className="hw-iconbtn"
-                      title="Попросить выключить микрофон"
+                      title={relayRoom ? 'Голос доступен в прямой комнате' : 'Попросить выключить микрофон'}
+                      disabled={relayRoom}
                       aria-label={`Попросить ${member.name} выключить микрофон`}
                       onClick={() => onMute(member.userId)}
                     >
@@ -241,6 +244,7 @@ export function ModerationPanel({
                 type="button"
                 className={`hw-toggle${closed ? ' is-on' : ''}`}
                 aria-pressed={closed}
+                disabled={relayRoom}
                 onClick={() => onMeta({ closed: !closed })}
               >
                 <Icon name="lock" size={15} />

@@ -1,7 +1,7 @@
 {
   "name": "heliwatch",
   "private": true,
-  "version": "0.9.6",
+  "version": "0.9.7",
   "description": "HeliWatch — совместный просмотр видео с голосом и чатом, Android (Tauri v2)",
   "type": "module",
   "license": "MIT",
@@ -30,6 +30,7 @@
     "@tauri-apps/plugin-sql": "2.6.0",
     "@trystero-p2p/mqtt": "0.26.0",
     "@trystero-p2p/torrent": "0.26.0",
+    "nostr-tools": "2.26.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "trystero": "0.26.0",

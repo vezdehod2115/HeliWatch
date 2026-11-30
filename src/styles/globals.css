@@ -995,6 +995,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.hw-roomcode--relay {
+  padding-inline: 6px;
+  gap: 4px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
 .hw-roomcode-label {
   font-size: 8px;
   letter-spacing: 0.12em;

@@ -52,7 +52,7 @@ import {
   setVideoFullscreen,
 } from '../../native/siteBridge';
 import type { LocalProfile } from '../../db/repo/identity';
-import { LOBBY_ROOM_ID, roomLink } from '../../net/protocol';
+import { isRelayRoomCode, LOBBY_ROOM_ID, roomLink } from '../../net/protocol';
 import {
   actionFromVideoEvent,
   projectState,
@@ -196,6 +196,7 @@ export function RoomScreen({
   onJoined,
   notify,
 }: RoomScreenProps) {
+  const relayRoom = isRelayRoomCode(code);
   const snapshot = useRoomStore();
   const chat = useChatStore();
   const settings = useSettingsStore();
@@ -719,6 +720,7 @@ export function RoomScreen({
   // ---------- Голос ----------
 
   const toggleMic = useCallback(() => {
+    if (relayRoom) return;
     const client = clientRef.current;
     const engine = voiceEngineRef.current;
     if (!client || !engine || roomMediaStopped.current || pendingMic.current) return;
@@ -749,7 +751,7 @@ export function RoomScreen({
     engine.setMuted(muted);
     client.setMicMuted(muted);
     setVoiceMuted(muted);
-  }, []);
+  }, [relayRoom]);
 
   // ---------- Этап 7: настройки, статистика и личка ----------
 
@@ -808,7 +810,7 @@ export function RoomScreen({
       hostUserId: role === 'host' ? identity.userId : null,
       title: setup?.title?.trim() || `Комната ${code}`,
       limit: setup?.limit ?? (initialMode === 'stream' ? 3 : 4),
-      closed: setup?.closed ?? false,
+      closed: relayRoom || (setup?.closed ?? false),
       knock: setup?.knock ?? false,
       members: [
         {
@@ -1158,7 +1160,7 @@ export function RoomScreen({
             void flushOutboxToPeer(client, identity.userId, event.userId);
             // Аватар (этап 7): 128×128 чанками, один раз на пира. Хеш в
             // profile/профиле друга позволяет не пересылать его повторно.
-            if (profile.avatarHash && !avatarSentRef.current.has(event.userId)) {
+            if (!relayRoom && profile.avatarHash && !avatarSentRef.current.has(event.userId)) {
               avatarSentRef.current.add(event.userId);
               void readAvatarBytes(profile.avatarHash).then((bytes) => {
                 if (!bytes) {
@@ -1417,7 +1419,9 @@ export function RoomScreen({
         color: profile.nameColor,
         avatarHash: profile.avatarHash ?? undefined,
       },
-      connect: (strategy, roomId) => connectTrystero(strategy, roomId),
+      connect: async (strategy, roomId) => strategy === 'relay'
+        ? (await import('../../net/relayRoom')).connectRelayRoom(roomId)
+        : connectTrystero(strategy, roomId),
       onEvent: handleEvent,
       meta: {
         title: setup?.title,
@@ -1986,7 +1990,7 @@ export function RoomScreen({
 
   // Карточка в лобби живёт фоном, пока комната открыта и есть места (§4.8).
   useEffect(() => {
-    if (!selfHost || snapshot.phase !== 'joined' || snapshot.closed || roomFull) {
+    if (relayRoom || !selfHost || snapshot.phase !== 'joined' || snapshot.closed || roomFull) {
       const publisher = lobbyRef.current;
       lobbyRef.current = null;
       if (publisher) {
@@ -2028,6 +2032,7 @@ export function RoomScreen({
     }
     lobbyRef.current.update();
   }, [
+    relayRoom,
     selfHost,
     snapshot.phase,
     snapshot.closed,
@@ -2627,7 +2632,7 @@ export function RoomScreen({
             onDraft={onDraft}
             onSend={sendChat}
             onClose={() => useChatStore.getState().setOpen(false)}
-            onPhoto={onPhoto}
+            onPhoto={relayRoom ? undefined : onPhoto}
             onRetry={onRetryImage}
             onCancelTransfer={onCancelTransfer}
             onOpenImage={(id) => setViewerImageId(id)}
@@ -2680,7 +2685,8 @@ export function RoomScreen({
           reactionsOpen={reactionsOpen}
           canSend={connected}
           voice={{
-            supported: isVoiceSupported(),
+            supported: !relayRoom && isVoiceSupported(),
+            unavailableReason: relayRoom ? 'Голос доступен в прямой комнате' : undefined,
             active: voiceActive,
             muted: voiceMuted,
             level: voiceLevel,
@@ -2769,6 +2775,7 @@ export function RoomScreen({
           title={snapshot.title}
           limit={snapshot.limit}
           closed={snapshot.closed}
+          relayRoom={relayRoom}
           knock={snapshot.knock}
           mode={snapshot.mode}
           pendingCount={snapshot.joinRequests.length}

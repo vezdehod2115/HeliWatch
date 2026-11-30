@@ -394,7 +394,7 @@ export function isLobbyCard(value: unknown): value is LobbyCard {
     return false;
   }
   const data = value as Record<string, unknown>;
-  if (typeof data.code !== 'string' || normalizeRoomCode(data.code) !== data.code) {
+  if (typeof data.code !== 'string' || isRelayRoomCode(data.code) || normalizeRoomCode(data.code) !== data.code) {
     return false;
   }
   if (
@@ -1257,11 +1257,16 @@ export function createUlid(now: number = Date.now(), bytes?: Uint8Array): string
 
 export const ROOM_CODE_ALPHABET = CROCKFORD;
 const CODE_ALIASES: Record<string, string> = { O: '0', I: '1', L: '1' };
+// R + 60 случайных бит: код комнаты через публичное реле — ещё и секрет поиска.
+const RELAY_CODE_PREFIX = 'R';
+const RELAY_CODE_RANDOM_LENGTH = 12;
 
-/**
- * Нормализация кода из 6 символов: регистр, пробелы/дефисы, похожие буквы
- * (O→0, I/L→1). Всё, что не входит в Crockford base32, отклоняется.
- */
+/** Для уже нормализованного кода; старые шестизначные коды остаются P2P. */
+export function isRelayRoomCode(code: string): boolean {
+  return code.startsWith(RELAY_CODE_PREFIX) && code.length === RELAY_CODE_RANDOM_LENGTH + 1;
+}
+
+/** Нормализация короткого либо нового R-кода: регистр, дефисы, O→0 и I/L→1. */
 export function normalizeRoomCode(raw: string): string | null {
   const cleaned = raw
     .trim()
@@ -1270,7 +1275,7 @@ export function normalizeRoomCode(raw: string): string | null {
   const mapped = Array.from(cleaned)
     .map((char) => CODE_ALIASES[char] ?? char)
     .join('');
-  if (mapped.length !== ROOM_CODE_LENGTH) {
+  if (mapped.length !== ROOM_CODE_LENGTH && !isRelayRoomCode(mapped)) {
     return null;
   }
   for (const char of mapped) {
@@ -1281,13 +1286,20 @@ export function normalizeRoomCode(raw: string): string | null {
   return mapped;
 }
 
-export function generateRoomCode(bytes?: Uint8Array): string {
-  const random = bytes ?? randomBytes(ROOM_CODE_LENGTH);
+function randomRoomCode(length: number, bytes: Uint8Array = randomBytes(length)): string {
   let code = '';
-  for (let index = 0; index < ROOM_CODE_LENGTH; index += 1) {
-    code += ROOM_CODE_ALPHABET[(random[index] ?? 0) % 32];
+  for (let index = 0; index < length; index += 1) {
+    code += ROOM_CODE_ALPHABET[(bytes[index] ?? 0) % 32];
   }
   return code;
+}
+
+export function generateRoomCode(bytes?: Uint8Array): string {
+  return randomRoomCode(ROOM_CODE_LENGTH, bytes);
+}
+
+export function generateRelayRoomCode(bytes?: Uint8Array): string {
+  return RELAY_CODE_PREFIX + randomRoomCode(RELAY_CODE_RANDOM_LENGTH, bytes);
 }
 
 export function roomLink(code: string): string {

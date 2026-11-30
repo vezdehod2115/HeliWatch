@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Icon } from '../../app/icons';
 import { DEV_TOOLS } from '../../app/flags';
-import type { MemberInfo, RoomMode, RoomRole } from '../../net/protocol';
+import { isRelayRoomCode, type MemberInfo, type RoomMode, type RoomRole } from '../../net/protocol';
 import type { RoomPhase } from '../../net/room';
 
 interface RoomBarProps {
@@ -85,6 +85,7 @@ export function RoomBar({
 }: RoomBarProps) {
   const [debugOpen, setDebugOpen] = useState(false);
   const live = phase === 'joined';
+  const relayRoom = isRelayRoomCode(code);
   const selfIsHost = hostUserId !== null ? hostUserId === selfUserId : role === 'host';
   const driver = driverId === selfUserId ? 'вы' : shortId(driverId);
 
@@ -102,7 +103,7 @@ export function RoomBar({
         </button>
         <button
           type="button"
-          className="hw-roomcode"
+          className={`hw-roomcode${relayRoom ? ' hw-roomcode--relay' : ''}`}
           onClick={onCopy}
           title="Скопировать ссылку на комнату"
         >
@@ -181,7 +182,7 @@ export function RoomBar({
           </span>
         ) : null}
         <span className="hw-strategychip">
-          {strategy || '…'}
+          {relayRoom ? 'реле' : (strategy || '…')}
           {live && peerCount === 0 ? ' · ждём второго' : ''}
         </span>
         <div className="hw-members">
