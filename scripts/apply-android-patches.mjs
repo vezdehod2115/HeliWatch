@@ -9,7 +9,7 @@
  * Скрипт не трогает сгенерированный каталог `generated` в MainActivity.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -80,13 +80,13 @@ async function ensureDir(dir) {
   await mkdir(dir, { recursive: true });
 }
 
-async function copyAsset(name) {
+async function copyAsset(name, destination = assetsDir) {
   const source = path.join(publicDir, name);
   if (!(await exists(source))) {
     throw new Error(`нет ассета ${path.relative(root, source)}`);
   }
-  const target = path.join(assetsDir, name);
-  await ensureDir(assetsDir);
+  const target = path.join(destination, name);
+  await ensureDir(destination);
   const sourceBytes = await readFile(source);
   const targetBytes = (await exists(target)) ? await readFile(target) : null;
   if (targetBytes && sourceBytes.equals(targetBytes)) {
@@ -131,6 +131,23 @@ async function patchAppGradle() {
         'dependencies {\n',
         'dependencies {\n    // HW:PATCH:PLUGIN-DEP (файловый кэш и бэкап этапа 7)\n    implementation(project(":tauri-plugin-fs"))\n    implementation(project(":tauri-plugin-dialog"))\n',
       );
+    }
+
+    if (!next.includes('HW:PATCH:RELEASE-SIGNING:BEGIN')) {
+      const signingBlock = `            // HW:PATCH:RELEASE-SIGNING:BEGIN
+            val signing = listOf("STORE_FILE", "STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+                .map { providers.environmentVariable("HELIWATCH_SIGNING_$it").orNull }
+            if (signing.any { !it.isNullOrBlank() }) {
+                require(signing.all { !it.isNullOrBlank() }) { "Incomplete HeliWatch release signing configuration" }
+                signingConfig = signingConfigs.maybeCreate("heliwatchRelease").apply {
+                    storeFile = rootProject.file(signing[0]!!)
+                    storePassword = signing[1]
+                    keyAlias = signing[2]
+                    keyPassword = signing[3]
+                }
+            }
+            // HW:PATCH:RELEASE-SIGNING:END`;
+      next = mustReplace(next, /(getByName\("release"\)\s*\{)/, `$1\n${signingBlock}`, 'release');
     }
 
     return next;
@@ -433,12 +450,17 @@ async function writeBrandingResources() {
 
 async function copySiteAssets() {
   await copyAsset('blank.html');
-  await copyAsset('test-page.html');
-  await copyAsset('test-video.mp4');
+  const debugAssets = path.join(appDir, 'src', 'debug', 'assets');
+  for (const name of ['test-page.html', 'test-video.mp4']) {
+    await copyAsset(name, debugAssets);
+    // Удаляем только устаревшую сгенерированную копию из main/assets.
+    const legacy = path.resolve(assetsDir, name);
+    if (path.dirname(legacy) === assetsDir) await rm(legacy, { force: true });
+  }
 }
 
 async function hashAssets() {
-  const pairs = ['blank.html', 'test-page.html', 'test-video.mp4'];
+  const pairs = ['blank.html'];
   const rows = [];
   for (const name of pairs) {
     const bytes = await readFile(path.join(assetsDir, name));

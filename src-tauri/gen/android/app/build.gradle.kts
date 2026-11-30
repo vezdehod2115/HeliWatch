@@ -40,6 +40,19 @@ android {
             }
         }
         getByName("release") {
+            // HW:PATCH:RELEASE-SIGNING:BEGIN
+            val signing = listOf("STORE_FILE", "STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+                .map { providers.environmentVariable("HELIWATCH_SIGNING_$it").orNull }
+            if (signing.any { !it.isNullOrBlank() }) {
+                require(signing.all { !it.isNullOrBlank() }) { "Incomplete HeliWatch release signing configuration" }
+                signingConfig = signingConfigs.maybeCreate("heliwatchRelease").apply {
+                    storeFile = rootProject.file(signing[0]!!)
+                    storePassword = signing[1]
+                    keyAlias = signing[2]
+                    keyPassword = signing[3]
+                }
+            }
+            // HW:PATCH:RELEASE-SIGNING:END
             optimization {
                enable = true
             }

@@ -29,6 +29,8 @@ export default defineConfig({
     },
   },
   build: {
+    // Ассеты сайта пакует Android; тестовый ролик не нужен в бандле React.
+    copyPublicDir: false,
     // WebView на Android 8+ (minSdk 26) — es2022 безопасен.
     target: 'es2022',
     // Vite 8 = Rolldown: минификация через oxc, esbuild отдельно не нужен.

@@ -119,6 +119,13 @@ async function checkGradle() {
     'app/build.gradle.kts подключает Kotlin-плагин',
     buildGradle.includes('tauri-plugin-heliwatch'),
   );
+  check(
+    'release APK использует отдельный ключ подписи',
+    buildGradle.includes('HW:PATCH:RELEASE-SIGNING:BEGIN') &&
+      buildGradle.includes('HELIWATCH_SIGNING_') &&
+      !buildGradle.includes('signingConfigs.getByName("debug")'),
+    'выполните pnpm android:patch',
+  );
   if (tauriBuild) {
     check(
       'tauri.build.gradle.kts или app/build.gradle.kts подключает плагин',
@@ -231,7 +238,7 @@ async function checkAssets() {
   const names = ['blank.html', 'test-page.html', 'test-video.mp4'];
   for (const name of names) {
     const source = path.join(root, 'public', name);
-    const target = path.join(mainDir, 'assets', name);
+    const target = path.join(appDir, 'src', name === 'blank.html' ? 'main' : 'debug', 'assets', name);
     if (!(await exists(source))) {
       failures.push(`public/${name} отсутствует`);
       continue;
@@ -245,6 +252,9 @@ async function checkAssets() {
       readFile(target),
     ]);
     check(`ассет ${name} синхронизирован`, sha256(sourceBytes) === sha256(targetBytes));
+    if (name !== 'blank.html') {
+      check(`${name} не входит в release`, !(await exists(path.join(mainDir, 'assets', name))));
+    }
   }
 }
 
@@ -268,6 +278,7 @@ async function checkPlugin() {  const pluginRoot = path.join(root, 'src-tauri', 
     'android/src/main/java/dev/heliwatch/TimerGuard.kt',
     'android/src/main/java/dev/heliwatch/PiPController.kt',
     'android/src/main/java/dev/heliwatch/SessionNotification.kt',
+    'android/src/main/java/dev/heliwatch/MediaSessionBridge.kt',
     'android/src/main/java/dev/heliwatch/SessionService.kt',
     'android/src/main/java/dev/heliwatch/MediaActionReceiver.kt',
     'android/src/main/res/drawable/hw_ic_stat.xml',
@@ -358,14 +369,14 @@ async function checkPlugin() {  const pluginRoot = path.join(root, 'src-tauri', 
     'PiP: вход только при активной комнате',
     pip?.includes('SessionState.roomActive') ?? false,
   );
-  check(
-    'PiP: параметры ставятся из UI-потока (этап 8)',
-    pip?.includes('runOnUiThread') ?? false,
-    'из JNI-потока setPictureInPictureParams молча не применялся',
+  const plugin = await readOptional(
+    path.join(pluginRoot, 'android/src/main/java/dev/heliwatch/HeliWatchPlugin.kt'),
   );
+  check('PiP: параметры ставятся из UI-потока', plugin?.includes('runOnUiThread') ?? false);
   check(
-    'PiP: автовход включён в параметрах окна',
-    pip?.includes('setAutoEnterEnabled(autoEnterEnabled())') ?? false,
+    'PiP: автовход только с источником и включённой настройкой',
+    ['setAutoEnterEnabled(params.autoEnter)', 'SessionState.hasMedia', 'SessionState.pipEnabled']
+      .every((token) => pip?.includes(token)),
   );
 
   const bridge = await readOptional(
@@ -375,10 +386,7 @@ async function checkPlugin() {  const pluginRoot = path.join(root, 'src-tauri', 
     'пикер фото не усыпляет комнату (этап 8)',
     bridge?.includes('fileChooserOpen') ?? false,
   );
-  check(
-    'возврат из фона возобновляет видео (этап 8)',
-    bridge?.includes('resume-playback') ?? false,
-  );
+  check('видеоплеер: иммерсивный режим', bridge?.includes('video-fullscreen-on') ?? false);
   check(
     'пробуждение WebView после super.onPause (этап 8)',
     bridge?.includes('onActivityPauseAfterSuper') ?? false,

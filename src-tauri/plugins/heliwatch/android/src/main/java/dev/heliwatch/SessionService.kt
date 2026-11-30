@@ -1,252 +1,216 @@
 package dev.heliwatch
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
-import java.lang.ref.WeakReference
 
-/**
- * Foreground-сервис активной комнаты.
- *
- * Держит процесс и WebView живыми в фоне: тип `mediaPlayback` объявляется сразу,
- * `microphone` добавляется вторым `startForeground` только когда микрофон реально
- * включён и RECORD_AUDIO выдан (требование Android 14: без этого типа система
- * глушит микрофон в фоне). WakeLock — partial, с таймаутом, только пока комната
- * активна.
- */
+/** Same-process FGS for a loaded player or an active voice channel. All entry points are main-thread. */
 class SessionService : Service() {
+  private val handler = Handler(Looper.getMainLooper())
+  private val renewWakeLock = Runnable { updateWakeLock(renew = true) }
   private var wakeLock: PowerManager.WakeLock? = null
-  private var foregroundStarted = false
+  private var media: MediaSessionBridge? = null
+  private var notificationUi: SessionNotification.Ui? = null
+  private var notificationId: Int? = null
+  private var foregroundType = 0
+  private var microphoneRejected = false
 
   override fun onBind(intent: Intent?): IBinder? = null
 
-  override fun onCreate() {
-    super.onCreate()
-    SessionNotification.ensureChannel(this)
-    instance = WeakReference(this)
-    acquireWakeLock()
-    isRunning = true
-  }
-
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    when (intent?.action) {
-      ACTION_START -> {
-        readState(intent)
-        SessionState.roomActive = true
-        isRunning = true
-        raiseForeground()
-      }
-
-      ACTION_UPDATE -> {
-        readState(intent)
-        refresh()
-      }
-
-      ACTION_STOP -> stopRoom()
-      else -> Log.w(TAG, "неизвестное действие сервиса: ${intent?.action}")
+    pendingStartAt = null
+    if (intent?.action != ACTION_START || !SessionState.needsService) {
+      stopSelf(startId)
+      return START_NOT_STICKY
     }
+    // No snapshot is stored in the Intent: a newer update/stop may already have happened.
+    instance = this
+    refresh()
     return START_NOT_STICKY
   }
 
-  /** Обновление состояния из плагина: уведомление, тип сервиса, WakeLock. */
-  fun refresh() {
-    acquireWakeLock()
-    raiseForeground()
-  }
-
   override fun onDestroy() {
-    releaseWakeLock()
-    if (foregroundStarted) {
-      runCatching {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-      }
-      foregroundStarted = false
-    }
-    if (instance?.get() === this) {
+    if (instance === this) {
       instance = null
+      // A system stop isn't an instruction to restart from the next progress sample.
+      failedRoom = SessionState.roomId
     }
-    isRunning = false
+    clear()
     super.onDestroy()
   }
 
-  // ---------- Внутреннее ----------
-
-  private fun readState(intent: Intent) {
-    SessionState.update(
-      code = intent.getStringExtra(EXTRA_CODE),
-      title = intent.getStringExtra(EXTRA_TITLE),
-      mode = intent.getStringExtra(EXTRA_MODE),
-      playing = intent.getBooleanExtra(EXTRA_PLAYING, SessionState.playing),
-      micOn = intent.getBooleanExtra(EXTRA_MIC, SessionState.micOn),
-      message = intent.getStringExtra(EXTRA_MESSAGE),
-    )
-  }
-
-  private fun raiseForeground() {
-    val notification = SessionNotification.build(this)
-    val type = foregroundType()
+  private fun refresh(retryMicrophone: Boolean = false) {
+    val roomId = SessionState.roomId ?: return
     try {
-      ServiceCompat.startForeground(this, SessionNotification.NOTIFICATION_ID, notification, type)
-      foregroundStarted = true
-    } catch (error: Exception) {
-      // Android 12+ запрещает старт сервиса из фона, Android 14 — microphone-тип
-      // без активного микрофона. Комната продолжает работать, приложение не падает.
-      Log.e(TAG, "startForeground не удался (type=$type)", error)
-      HeliWatchBridge.onServiceError("Фоновый режим недоступен: ${error.message ?: "ошибка"}")
-      if (type != 0) {
-        runCatching {
-          ServiceCompat.startForeground(
-            this,
-            SessionNotification.NOTIFICATION_ID,
-            notification,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-              ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            } else {
-              0
-            },
-          )
-          foregroundStarted = true
-        }.onFailure { Log.e(TAG, "startForeground без типа тоже не удался", it) }
+      val showMic = HeliWatchPermissions.hasAudio(this)
+      val title = SessionState.mediaTitle()
+      val subtitle = "Комната ${SessionState.code} · ${SessionState.modeLabel()}"
+      if (media?.roomId != roomId || !SessionState.hasMedia) closeMedia()
+      if (SessionState.hasMedia) {
+        val session = media ?: MediaSessionBridge(this, roomId).also { media = it }
+        session.publish(title, subtitle, showMic)
       }
+      val actions = buildList {
+        if (SessionState.canControl) add(RoomAction.playback(SessionState.playing))
+        if (showMic) add(RoomAction.microphone(SessionState.micOn))
+        add(RoomAction.leave)
+      }
+      val ui = SessionNotification.Ui(roomId, title, subtitle, SessionState.micOn, actions, media?.token)
+      val id = if (ui.token != null) SessionNotification.NOTIFICATION_ID else VOICE_NOTIFICATION_ID
+      val mediaType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+      } else 0
+      val microphoneType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+      } else 0
+      val hasMic = foregroundType and microphoneType != 0
+      if (!SessionState.voiceActive || retryMicrophone) microphoneRejected = false
+      val wantsMic = SessionState.voiceActive && showMic && !microphoneRejected &&
+        (hasMic || HeliWatchBridge.isRoomVisible())
+      val type = mediaType or if (wantsMic) microphoneType else 0
+      if (notificationId != id || notificationUi != ui || foregroundType != type) {
+        SessionNotification.ensureChannel(this)
+        val notification = SessionNotification.build(this, ui)
+        try {
+          postNotification(id, notification, type)
+        } catch (error: SecurityException) {
+          if (!wantsMic || type == mediaType) throw error
+          // Android 14+ checks microphone while-in-use access at promotion time.
+          // A visibility race must not tear down an otherwise functional media card.
+          microphoneRejected = true
+          Log.w(TAG, "Microphone FGS type denied", error)
+          postNotification(id, notification, mediaType)
+          HeliWatchBridge.onServiceError("Чтобы включить микрофон в фоне, сначала откройте HeliWatch")
+        }
+        notificationUi = ui
+      }
+      updateWakeLock()
+    } catch (error: RuntimeException) {
+      failedRoom = roomId
+      Log.e(TAG, "Could not promote or update the room service", error)
+      stopNow()
+      HeliWatchBridge.onServiceError("Фоновое воспроизведение недоступно")
     }
   }
 
-  /**
-   * `microphone`-тип добавляется только когда микрофон включён и разрешён:
-   * на Android 14 иначе SecurityException, а до Android 11 тип объявлять нечем.
-   */
-  private fun foregroundType(): Int {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      return 0
+  private fun postNotification(id: Int, notification: Notification, type: Int) {
+    if (notificationId != id || foregroundType != type) {
+      ServiceCompat.startForeground(this, id, notification, type)
+      foregroundType = type
+      notificationId = id
+    } else {
+      getSystemService(NotificationManager::class.java)?.notify(id, notification)
     }
-    var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-      SessionState.micOn &&
-      HeliWatchPermissions.hasAudio(this)
-    ) {
-      type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-    }
-    return type
   }
 
-  private fun stopRoom() {
-    SessionState.roomActive = false
-    if (foregroundStarted) {
-      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-      foregroundStarted = false
-    }
+  private fun closeMedia() {
+    media?.close()
+    media = null
+  }
+
+  private fun clear() {
+    closeMedia()
     releaseWakeLock()
+    if (notificationId != null) {
+      runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        .onFailure { Log.w(TAG, "Could not remove the room foreground notification", it) }
+      notificationId = null
+    }
+    notificationUi = null
+    foregroundType = 0
+  }
+
+  private fun stopNow() {
+    if (instance === this) instance = null
+    clear()
     stopSelf()
   }
 
-  private fun acquireWakeLock() {
-    if (!SessionState.roomActive) {
+  private fun updateWakeLock(renew: Boolean = false) {
+    if (notificationId == null || !SessionState.needsService || (!SessionState.playing && !SessionState.voiceActive)) {
+      releaseWakeLock()
       return
     }
     try {
-      if (wakeLock?.isHeld == true) {
-        wakeLock?.release()
+      val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "heliwatch:room")
+        ?.apply { setReferenceCounted(false) }?.also { wakeLock = it } ?: return
+      if (renew && lock.isHeld) lock.release()
+      if (!lock.isHeld) {
+        lock.acquire(WAKE_TIMEOUT_MS)
+        handler.removeCallbacks(renewWakeLock)
+        handler.postDelayed(renewWakeLock, WAKE_RENEW_MS)
       }
-      val manager = getSystemService(PowerManager::class.java) ?: return
-      wakeLock = manager.newWakeLock(
-        PowerManager.PARTIAL_WAKE_LOCK,
-        "heliwatch:room",
-      ).apply {
-        setReferenceCounted(false)
-        acquire(WAKE_TIMEOUT_MS)
-      }
-    } catch (error: Exception) {
-      Log.w(TAG, "WakeLock не выдан", error)
-      wakeLock = null
+    } catch (error: RuntimeException) {
+      Log.w(TAG, "WakeLock unavailable", error)
     }
   }
 
   private fun releaseWakeLock() {
+    handler.removeCallbacks(renewWakeLock)
     val lock = wakeLock
     wakeLock = null
-    runCatching {
-      if (lock?.isHeld == true) {
-        lock.release()
-      }
-    }.onFailure { Log.w(TAG, "WakeLock release", it) }
+    runCatching { if (lock?.isHeld == true) lock.release() }
+      .onFailure { Log.w(TAG, "WakeLock release", it) }
   }
 
   companion object {
     private const val TAG = "HeliWatch"
     private const val ACTION_START = "dev.heliwatch.SESSION_START"
-    private const val ACTION_UPDATE = "dev.heliwatch.SESSION_UPDATE"
-    private const val ACTION_STOP = "dev.heliwatch.SESSION_STOP"
-
-    private const val EXTRA_CODE = "code"
-    private const val EXTRA_TITLE = "title"
-    private const val EXTRA_MODE = "mode"
-    private const val EXTRA_PLAYING = "playing"
-    private const val EXTRA_MIC = "mic"
-    private const val EXTRA_MESSAGE = "message"
-
+    private const val VOICE_NOTIFICATION_ID = 4211
     private const val WAKE_TIMEOUT_MS = 10 * 60 * 1000L
+    private const val WAKE_RENEW_MS = 9 * 60 * 1000L
+    private const val START_PENDING_MS = 5_000L
 
-    /** Сервис запущен в текущем процессе. */
-    var isRunning = false
-      private set
+    private var instance: SessionService? = null
+    private var pendingStartAt: Long? = null
+    private var failedRoom: String? = null
 
-    private var instance: WeakReference<SessionService>? = null
+    val isRunning: Boolean get() = instance?.notificationId != null
+    val mediaSessionActive: Boolean get() = isRunning && instance?.media != null
+    val hasMicrophoneType: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+      ((instance?.foregroundType ?: 0) and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE != 0)
 
-    /** Стартует сервис и возвращает текст ошибки или null, если всё хорошо. */
-    fun start(context: Context): String? {
-      SessionNotification.ensureChannel(context)
-      val intent = Intent(context, SessionService::class.java).setAction(ACTION_START)
-      putState(intent)
+    /** Update in place; only an activity visible to the user may initiate a new FGS. */
+    fun sync(context: Context, retry: Boolean = false): String? {
+      val roomId = SessionState.roomId
+      if (!SessionState.needsService || roomId == null) {
+        failedRoom = null
+        instance?.stopNow()
+        return null
+      }
+      if (retry) failedRoom = null
+      instance?.let {
+        it.refresh(retryMicrophone = retry)
+        return null
+      }
+      if (!HeliWatchBridge.isRoomVisible() || failedRoom == roomId) return null
+      val now = SystemClock.elapsedRealtime()
+      if (pendingStartAt?.let { now - it < START_PENDING_MS } == true) return null
       return try {
-        ContextCompat.startForegroundService(context, intent)
+        // A visible activity may start a regular service and promote it in onStartCommand.
+        // Unlike startForegroundService, this is safe to cancel when the room closes or
+        // the media disappears before onStartCommand, without a missed-promotion crash.
+        checkNotNull(context.startService(Intent(context, SessionService::class.java).setAction(ACTION_START)))
+        pendingStartAt = now
         null
-      } catch (error: Exception) {
-        Log.e(TAG, "не удалось запустить SessionService", error)
-        "Фоновый сервис не запустился: ${error.message ?: "ошибка"}"
+      } catch (error: RuntimeException) {
+        pendingStartAt = null
+        failedRoom = roomId
+        Log.e(TAG, "Could not start the room service", error)
+        "Фоновое воспроизведение недоступно"
       }
-    }
-
-    /**
-     * Обновляет уведомление и тип сервиса после смены микрофона/воспроизведения.
-     *
-     * Если сервис уже жив, метод зовётся напрямую: `startForegroundService` из
-     * фона на Android 12+ может быть запрещён, а прямой вызов — нет.
-     */
-    fun update(context: Context) {
-      instance?.get()?.let { service ->
-        service.refresh()
-        return
-      }
-      if (!isRunning) {
-        return
-      }
-      val intent = Intent(context, SessionService::class.java).setAction(ACTION_UPDATE)
-      putState(intent)
-      runCatching { ContextCompat.startForegroundService(context, intent) }
-        .onFailure { Log.w(TAG, "SessionService.update", it) }
-    }
-
-    fun stop(context: Context) {
-      val intent = Intent(context, SessionService::class.java)
-      runCatching { context.stopService(intent) }
-        .onFailure { Log.w(TAG, "SessionService.stop", it) }
-      isRunning = false
-    }
-
-    private fun putState(intent: Intent) {
-      intent.putExtra(EXTRA_CODE, SessionState.code)
-      intent.putExtra(EXTRA_TITLE, SessionState.title)
-      intent.putExtra(EXTRA_MODE, SessionState.mode)
-      intent.putExtra(EXTRA_PLAYING, SessionState.playing)
-      intent.putExtra(EXTRA_MIC, SessionState.micOn)
-      intent.putExtra(EXTRA_MESSAGE, SessionState.message)
     }
   }
 }

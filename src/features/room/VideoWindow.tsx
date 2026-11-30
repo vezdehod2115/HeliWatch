@@ -22,6 +22,8 @@ interface VideoWindowProps {
   controlsOpen: boolean;
   queueCount: number;
   browserAvailable: boolean;
+  /** Полноэкранный просмотр: окно занимает весь экран комнаты. */
+  fullscreen?: boolean;
   onRect: (rect: VideoWindowRect) => void;
   /** Тап по окну: открыть поиск (пусто) или показать/скрыть панель. */
   onTap: () => void;
@@ -32,6 +34,7 @@ interface VideoWindowProps {
   onSearch: () => void;
   onQueue: () => void;
   onAddToQueue: () => void;
+  onToggleFullscreen?: () => void;
 }
 
 /**
@@ -53,6 +56,7 @@ export function VideoWindow({
   controlsOpen,
   queueCount,
   browserAvailable,
+  fullscreen = false,
   onRect,
   onTap,
   onToggleControls,
@@ -62,6 +66,7 @@ export function VideoWindow({
   onSearch,
   onQueue,
   onAddToQueue,
+  onToggleFullscreen,
 }: VideoWindowProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [dragValue, setDragValue] = useState<number | null>(null);
@@ -86,7 +91,9 @@ export function VideoWindow({
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(report);
     observer?.observe(element);
+    if (element.parentElement) observer?.observe(element.parentElement);
     window.addEventListener('resize', report);
+    window.addEventListener('scroll', report, true);
     window.visualViewport?.addEventListener('resize', report);
     window.visualViewport?.addEventListener('scroll', report);
     report();
@@ -95,6 +102,7 @@ export function VideoWindow({
       window.clearTimeout(timer);
       observer?.disconnect();
       window.removeEventListener('resize', report);
+      window.removeEventListener('scroll', report, true);
       window.visualViewport?.removeEventListener('resize', report);
       window.visualViewport?.removeEventListener('scroll', report);
     };
@@ -113,7 +121,7 @@ export function VideoWindow({
       ref={boxRef}
       className={`hw-videowindow${found ? ' is-found' : ' is-empty'}${
         controlsVisible ? ' has-controls' : ''
-      }`}
+      }${fullscreen ? ' is-fullscreen' : ''}`}
       data-hw-region="videowindow"
       onClick={() => {
         if (!found) {
@@ -137,7 +145,7 @@ export function VideoWindow({
           <strong>{isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
           <p>
             {isHost
-              ? 'Тап по окну откроет поиск. Выберите ролик на сайте — он вернётся сюда и заиграет в этом окне.'
+              ? 'Откройте ролик на сайте и нажмите «Смотреть в комнате».'
               : 'Хост выбирает сайт и ролик. Видео появится здесь автоматически.'}
           </p>
           {isHost && browserAvailable ? (
@@ -159,6 +167,20 @@ export function VideoWindow({
         <>
           <div className="hw-videowindow-top">
             <span className="hw-videowindow-title">{title || 'Видео'}</span>
+            {onToggleFullscreen ? (
+              <button
+                type="button"
+                className="hw-videowindow-chip hw-videowindow-fullbtn"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleFullscreen();
+                }}
+                aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}
+                title={fullscreen ? 'Свернуть' : 'На весь экран'}
+              >
+                <Icon name={fullscreen ? 'minimize' : 'maximize'} size={14} />
+              </button>
+            ) : null}
             {queueCount > 0 ? (
               <button
                 type="button"

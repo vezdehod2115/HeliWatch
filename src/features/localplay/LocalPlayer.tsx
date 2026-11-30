@@ -74,6 +74,20 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
     const suppressUntil = useRef(0);
     const pending = useRef<PlaybackAction[]>([]);
     const lastProgress = useRef(0);
+    const play = (video: HTMLVideoElement): void => {
+      video.muted = false;
+      if (video.volume === 0) video.volume = 1;
+      // Синхронно с кнопкой Play разблокируем и AudioContext захвата файла.
+      onPlayed?.();
+      void video.play().catch((error: unknown) => {
+        if (video !== videoRef.current || (error instanceof DOMException && error.name === 'AbortError')) return;
+        onNotice(
+          error instanceof DOMException && error.name === 'NotAllowedError'
+            ? 'Нажмите «Играть», чтобы запустить видео со звуком'
+            : 'Не удалось запустить видео',
+        );
+      });
+    };
     const isStream = variant === 'stream';
 
     const currentSample = (): PlaybackSample => {
@@ -106,9 +120,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       suppressUntil.current = Date.now() + REMOTE_GUARD_MS;
       switch (action.kind) {
         case 'play':
-          void video.play().catch(() => {
-            onNotice('Браузер заблокировал автозапуск: нажмите play');
-          });
+          play(video);
           break;
         case 'pause':
           video.pause();
@@ -162,13 +174,8 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
     );
 
     useEffect(() => {
-      const video = videoRef.current;
-      if (!video) {
-        return;
-      }
       pending.current = [];
       suppressUntil.current = Date.now() + REMOTE_GUARD_MS;
-      video.load();
     }, [src]);
 
     const report = (action: PlaybackAction): void => {
@@ -210,7 +217,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
         return;
       }
       if (video.paused) {
-        void video.play().catch(() => onNotice('Не удалось запустить видео'));
+        play(video);
       } else {
         video.pause();
       }
@@ -265,6 +272,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
                 report({ kind: 'rate', rate: video?.playbackRate ?? 1 });
               }}
               onError={() => {
+                onProgress({ ...view(), found: false, playing: false });
                 onNotice(
                   isStream
                     ? 'WebView не открыл этот файл. Для MKV перекодируйте в MP4 (H.264/AAC).'

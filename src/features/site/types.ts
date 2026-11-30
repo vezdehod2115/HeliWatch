@@ -80,7 +80,9 @@ export type NavAction =
   | 'back-capture-off'
   /** Этап 8.2: сайт под строкой состояния в полноэкранном поиске. */
   | 'browse-inset-on'
-  | 'browse-inset-off';
+  | 'browse-inset-off'
+  | 'video-fullscreen-on'
+  | 'video-fullscreen-off';
 
 export const EMPTY_STATUS: SiteStatus = {
   url: '',

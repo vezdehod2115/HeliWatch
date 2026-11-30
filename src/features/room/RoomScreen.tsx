@@ -33,6 +33,8 @@ import {
   YOUTUBE_URL,
   normalizeUrl,
   sendSiteCommand,
+  setBrowseInset,
+  setVideoFullscreen,
 } from '../../native/siteBridge';
 import type { LocalProfile } from '../../db/repo/identity';
 import { LOBBY_ROOM_ID, roomLink } from '../../net/protocol';
@@ -98,9 +100,8 @@ import {
   sessionSignature,
   type SessionPayloadInput,
 } from '../pip/pipState';
-import { enterPip, readSessionInfo, updatePipState } from '../../native/pip';
+import { enterPip, readSessionInfo } from '../../native/pip';
 import { setRegionSyncPaused } from '../../native/regions';
-import { setBrowseInset } from '../../native/siteBridge';
 import {
   setKeepScreenOn,
   startSession,
@@ -190,6 +191,7 @@ export function RoomScreen({
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [viewerImageId, setViewerImageId] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const hasRemoteVoice = Object.keys(remoteStreams).length > 0;
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -210,10 +212,13 @@ export function RoomScreen({
   const [ageGateHidden, setAgeGateHidden] = useState(false);
   // Этап 8: видео-окно комнаты, полноэкранный поиск и очередь видео.
   const [browse, setBrowse] = useState(false);
+  const [candidateHref, setCandidateHref] = useState<string | null>(null);
   const [windowControls, setWindowControls] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
   const [queueOpen, setQueueOpen] = useState(false);
+  /** Полноэкранный просмотр: сайт или файл на весь экран без панелей комнаты. */
+  const [fullscreen, setFullscreen] = useState(false);
   /** Прямоугольник окна в координатах экрана: по нему вырезаем фон. */
   const [windowRect, setWindowRect] = useState<VideoWindowRect | null>(null);
 
@@ -248,8 +253,6 @@ export function RoomScreen({
   const sessionStarted = useRef(false);
   const sessionStartedAt = useRef(Date.now());
   const sessionSignatureRef = useRef('');
-  const notificationWarned = useRef(false);
-  const notificationCheck = useRef<number | null>(null);
   /** Статистика сессии (этап 7): играем/микрофон читаются на каждом тике. */
   const trackerRef = useRef<SessionTracker | null>(null);
   const endReasonRef = useRef<'left' | 'host-left' | 'timeout' | 'kick' | 'banned' | 'closed' | 'error'>(
@@ -261,25 +264,31 @@ export function RoomScreen({
   const avatarSentRef = useRef(new Set<string>());
   const pipHandlers = useRef<{
     toggle: () => void;
+    play: () => void;
+    pause: () => void;
+    seek: (seconds: number) => void;
     mic: () => void;
     leave: () => void;
   }>({
     toggle: () => undefined,
+    play: () => undefined,
+    pause: () => undefined,
+    seek: () => undefined,
     mic: () => undefined,
     leave: () => undefined,
   });
   /** Этап 8: поиск, окно и очередь. */
   const browseRef = useRef(false);
+  const fullscreenRef = useRef(false);
   const urlRef = useRef('');
-  const browseStartUrl = useRef('');
+  const confirmHref = useRef<string | null>(null);
+  const restoringUrl = useRef('');
   const roomUrlRef = useRef('');
   const lastWindowSig = useRef('');
-  const returnTimer = useRef<number | null>(null);
   const controlsTimer = useRef<number | null>(null);
   const queueRef = useRef<QueueItem[]>([]);
   const queueIndexRef = useRef(0);
   const lastRectRef = useRef<VideoWindowRect | null>(null);
-  const resumePlaybackRef = useRef<() => void>(() => undefined);
   const nextQueueRef = useRef<() => void>(() => undefined);
   const chatOpenedOnce = useRef(false);
 
@@ -292,6 +301,7 @@ export function RoomScreen({
   streamInfoRef.current = streamInfo;
   viewerRef.current = viewerImageId;
   browseRef.current = browse;
+  fullscreenRef.current = fullscreen;
   urlRef.current = site.status.url;
   queueRef.current = queue;
   queueIndexRef.current = queueIndex;
@@ -312,42 +322,45 @@ export function RoomScreen({
   const buildSessionInput = useCallback((): SessionPayloadInput => {
     const state = useRoomStore.getState();
     const mode = state.mode;
-    const siteVideo = siteRef.current.status.video;
+    const status = siteRef.current.status;
+    const siteVideo = status.video;
     const local = localRef.current;
     const file = localFileRef.current;
+    const streamGuest = mode === 'stream' && !selfHost;
     const messages = useChatStore.getState().messages;
-    const last = messages.length > 0 ? messages[messages.length - 1] : null;
-    const streamFile =
-      streamInfoRef.current?.fileName ?? state.playback?.src.fileName ?? file?.name ?? '';
-    const dimensions =
-      mode === 'site'
-        ? { width: siteVideo.width, height: siteVideo.height }
-        : mode === 'stream' && role === 'guest'
-          ? remoteDimensions
-          : (local?.dimensions() ?? { width: 0, height: 0 });
+    const hasMedia = mode === 'site'
+      ? !browse && !restoringUrl.current && siteVideo.found && siteVideo.width > 0
+      : streamGuest ? remoteStream !== null : localView.found;
+    const dimensions = mode === 'site'
+      ? { width: siteVideo.width, height: siteVideo.height }
+      : streamGuest ? remoteDimensions : local?.dimensions();
+    const playback = mode === 'site' ? siteVideo : streamGuest ? null : local?.sample();
     return {
       code,
-      title:
-        mode === 'site'
-          ? siteRef.current.status.title
-          : mode === 'stream'
-            ? streamFile
-            : (file?.name ?? ''),
+      title: mode === 'site'
+        ? status.title
+        : mode === 'stream'
+          ? streamInfoRef.current?.fileName ?? state.playback?.src.fileName ?? file?.name
+          : file?.name,
       mode,
-      roomActive: state.phase === 'joined',
-      playing:
-        mode === 'site'
-          ? siteVideo.playing
-          : mode === 'stream' && role === 'guest'
-            ? remotePlaying
-            : (local?.sample().playing ?? false),
+      roomActive: state.phase === 'joined' || state.phase === 'reconnecting',
+      hasMedia,
+      canControl: !streamGuest,
+      playing: playback?.playing ?? remotePlaying,
       micOn: voiceActive && !voiceMuted,
-      message: pipMessageLine(last),
-      videoWidth: dimensions.width,
-      videoHeight: dimensions.height,
+      voiceActive: voiceActive || hasRemoteVoice,
+      message: pipMessageLine(messages.at(-1)),
+      videoWidth: dimensions?.width,
+      videoHeight: dimensions?.height,
+      position: playback?.time,
+      duration: playback?.duration,
+      playbackRate: playback?.rate,
       pipEnabled: settings.pipEnabled,
     };
-  }, [code, voiceActive, voiceMuted, role, remoteDimensions, remotePlaying, settings.pipEnabled]);
+  }, [
+    browse, code, hasRemoteVoice, localView.found, remoteDimensions, remotePlaying,
+    remoteStream, selfHost, settings.pipEnabled, voiceActive, voiceMuted,
+  ]);
 
   useEffect(() => {
     void readSessionInfo().then((info) => {
@@ -357,62 +370,32 @@ export function RoomScreen({
     });
   }, []);
 
-  // Один и тот же снимок уходит и в PiP, и в сервис уведомления.
+  // Единственный снимок для Android MediaSession, фонового сервиса и PiP.
   useEffect(() => {
-    if (snapshot.phase !== 'joined') {
-      return;
-    }
+    if (snapshot.phase !== 'joined' && !sessionStarted.current) return;
     const input = buildSessionInput();
-    const payload = sessionPayload(input);
-    const signature = sessionSignature(payload);
-    if (signature === sessionSignatureRef.current) {
-      return;
-    }
+    const signature = sessionSignature(sessionPayload(input));
+    if (signature === sessionSignatureRef.current) return;
     sessionSignatureRef.current = signature;
 
     if (!sessionStarted.current) {
       sessionStarted.current = true;
       sessionStartedAt.current = Date.now();
       void startSession(input).then((result) => {
-        if (!result.ok && result.error) {
-          notifyRef.current(result.error);
-        }
-        if (result.notifications === false && !notificationWarned.current) {
-          // Разрешение спрашивается асинхронно: перепроверяем через пару секунд,
-          // иначе предупреждение появится даже при только что выданном доступе.
-          notificationCheck.current = window.setTimeout(() => {
-            notificationCheck.current = null;
-            void readSessionInfo().then((info) => {
-              if (!info || info.notifications || notificationWarned.current) {
-                return;
-              }
-              notificationWarned.current = true;
-              notifyRef.current('Уведомление скрыто: разрешите уведомления для HeliWatch');
-            });
-          }, 2500);
-        }
+        if (!result.ok && result.error && !leaving.current) notifyRef.current(result.error);
       });
     } else {
       void updateSession(input);
     }
-    void updatePipState(input);
   }, [
-    buildSessionInput,
-    snapshot.phase,
-    snapshot.mode,
-    site.status.video,
-    localView,
-    localFile,
-    chat.messages,
-    voiceActive,
-    voiceMuted,
-    settings.pipEnabled,
+    buildSessionInput, snapshot.phase, snapshot.mode, site.status.video,
+    site.status.title, localView, localFile, chat.messages, streamInfo,
   ]);
 
   const applyRemote = useCallback((action: PlaybackAction) => {
     applyingRemoteUntil.current = Date.now() + 800;
     if (modeRef.current === 'site') {
-      siteRef.current.applyPlayback(action);
+      if (!browseRef.current) siteRef.current.applyPlayback(action);
     } else {
       localRef.current?.apply(action);
     }
@@ -1380,10 +1363,6 @@ export function RoomScreen({
         window.clearTimeout(typingTimer.current);
         typingTimer.current = null;
       }
-      if (notificationCheck.current !== null) {
-        window.clearTimeout(notificationCheck.current);
-        notificationCheck.current = null;
-      }
       engine.stop();
       voiceEngineRef.current = null;
       duckingRef.current?.dispose();
@@ -1391,7 +1370,7 @@ export function RoomScreen({
       // Голос закончился — возвращаем сайту полную громкость.
       siteRef.current.setVolume(1);
       // Комната закрыта: сервис, WakeLock и автовход в PiP выключаются.
-      void stopSession();
+      void stopSession(code);
       // Статистика: закрываем сессию причиной, которую запомнили обработчики.
       const tracker = trackerRef.current;
       trackerRef.current = null;
@@ -1441,20 +1420,23 @@ export function RoomScreen({
             setViewerImageId(null);
             setModerationOpen(false);
             setQueueOpen(false);
-            exitBrowse(false);
+            exitBrowse(true);
           }
           return;
         }
-        if (event.t === 'resume-playback') {
-          // Activity вернулась из фона/PiP: система могла поставить видео на паузу.
-          resumePlaybackRef.current();
-          return;
-        }
         if (event.t === 'pip-action') {
+          if (typeof event.code === 'string' && event.code !== code) return;
           const action = typeof event.action === 'string' ? event.action : '';
           const handlers = pipHandlers.current;
           if (action === 'toggle') {
             handlers.toggle();
+          } else if (action === 'play') {
+            handlers.play();
+          } else if (action === 'pause') {
+            handlers.pause();
+          } else if (action === 'seek') {
+            const position = typeof event.position === 'number' ? event.position : 0;
+            handlers.seek(Math.max(0, position / 1000));
           } else if (action === 'mic') {
             handlers.mic();
           } else if (action === 'leave') {
@@ -1462,8 +1444,19 @@ export function RoomScreen({
           }
           return;
         }
+        if (event.t === 'nav' && browseRef.current) {
+          const url = event.url;
+          const loading = event.loading === true;
+          setCandidateHref((current) => !loading && current === url ? current : null);
+          if (loading || confirmHref.current !== url) confirmHref.current = null;
+          return;
+        }
         if (event.t === 'back-overlay') {
           // Системный back при открытой панели: закрываем верхнюю.
+          if (fullscreenRef.current) {
+            setFullscreen(false);
+            return;
+          }
           if (browseRef.current) {
             exitBrowse(true);
             return;
@@ -1501,53 +1494,33 @@ export function RoomScreen({
           typeof event.data === 'object' && event.data !== null
             ? (event.data as Record<string, unknown>)
             : {};
-        // Новая страница получила инжект: возвращаем рамку окна, иначе сайт
-        // останется на весь экран без видео-окна.
         if (event.event === 'hook-ready') {
-          const rect = lastRectRef.current;
-          if (rect && !browseRef.current) {
-            window.setTimeout(() => {
-              if (!browseRef.current) {
-                lastWindowSig.current = '';
-                handleWindowRect(rect);
-              }
-            }, 180);
+          if (browseRef.current) {
+            void sendSiteCommand({ cmd: 'setBrowse', on: true });
+          } else if (lastRectRef.current) {
+            lastWindowSig.current = '';
+            handleWindowRect(lastRectRef.current);
           }
           return;
         }
+        if (browseRef.current) {
+          if (event.event === 'selection') {
+            setCandidateHref(data.selectable === true && typeof data.href === 'string' ? data.href : null);
+          }
+          if (event.event === 'video' && data.event === 'selected' &&
+              typeof data.href === 'string' && data.href === confirmHref.current &&
+              /^https?:\/\//i.test(data.href)) {
+            const url = data.href;
+            const sample = videoDataSample(data);
+            lastPublishedUrl.current = url;
+            exitBrowse(false);
+            clientRef.current?.publishSource({ mode: 'site', url, duration: sample.duration }, sample);
+          }
+          return;
+        }
+        if (event.event !== 'video' || restoringUrl.current) return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
-        if (!videoEvent || videoEvent.startsWith('remote-')) {
-          return;
-        }
-        // Поиск (этап 8): выбрали ролик на сайте — возвращаемся в комнату,
-        // видео заиграет в окне. Google-выдачу не считаем выбором.
-        if (browseRef.current && (videoEvent === 'found' || videoEvent === 'playing')) {
-          let host = '';
-          try {
-            host = new URL(urlRef.current).hostname;
-          } catch {
-            host = '';
-          }
-          if (!host || !/(^|\.)google\./i.test(host)) {
-            if (returnTimer.current !== null) {
-              window.clearTimeout(returnTimer.current);
-            }
-            returnTimer.current = window.setTimeout(() => {
-              returnTimer.current = null;
-              if (!browseRef.current) {
-                return;
-              }
-              roomUrlRef.current = urlRef.current;
-              browseRef.current = false;
-              setBrowse(false);
-              setWindowRect(null);
-              void setBrowseInset(false);
-              lastWindowSig.current = '';
-              // Возвращаемся в комнату — чат снова открыт под видео.
-              useChatStore.getState().setOpen(true);
-            }, 700);
-          }
-        }
+        if (!videoEvent || videoEvent.startsWith('remote-')) return;
         if (Date.now() < applyingRemoteUntil.current) {
           return;
         }
@@ -1579,13 +1552,14 @@ export function RoomScreen({
       viewerImageId !== null ||
       moderationOpen ||
       queueOpen ||
-      browse;
+      browse ||
+      fullscreen;
     siteRef.current.setBackCapture(captured);
     return () => {
       // Уходим из комнаты с открытой панелью — back снова принадлежит истории.
       siteRef.current.setBackCapture(false);
     };
-  }, [chat.open, chat.emojiOpen, viewerImageId, moderationOpen, queueOpen, browse]);
+  }, [chat.open, chat.emojiOpen, viewerImageId, moderationOpen, queueOpen, browse, fullscreen]);
 
   // «Печатает…» протухает само: чистим раз в секунду, пока чат открыт.
   useEffect(() => {
@@ -1597,10 +1571,10 @@ export function RoomScreen({
 
   // Хост публикует адрес сайта: обычная навигация внутри WebView тоже.
   useEffect(() => {
-    if (!selfHost || snapshot.mode !== 'site' || snapshot.phase !== 'joined') {
-      return;
-    }
+    if (browse || !selfHost || snapshot.mode !== 'site' || snapshot.phase !== 'joined') return;
     const url = site.status.url;
+    if (restoringUrl.current && (url !== restoringUrl.current || site.status.loading)) return;
+    restoringUrl.current = '';
     if (!url || !/^(https?|file):\/\//i.test(url)) {
       return;
     }
@@ -1609,7 +1583,7 @@ export function RoomScreen({
     }
     lastPublishedUrl.current = url;
     clientRef.current?.publishSiteUrl(url);
-  }, [site.status.url, snapshot.mode, snapshot.phase, snapshot.hostUserId, role, identity.userId]);
+  }, [browse, selfHost, site.status.loading, site.status.url, snapshot.mode, snapshot.phase]);
 
   // Системный back на корне истории сайта выходит из комнаты.
   useEffect(() => {
@@ -2019,30 +1993,15 @@ export function RoomScreen({
   }, [site.status.ageGate?.at]);
 
   const applyAndReport = (action: PlaybackAction) => {
-    if (!found || streamViewer) {
+    if (!found || streamViewer || browseRef.current || restoringUrl.current) {
       return;
     }
     if (snapshot.mode === 'site') {
       siteRef.current.applyPlayback(action);
-    } else if (snapshot.mode === 'stream') {
-      // Хост управляет своим файлом: пауза и seek меняют сам видеопоток.
-      localRef.current?.apply(action);
-      setLocalView((current) => ({
-        ...current,
-        playing:
-          action.kind === 'play' ? true : action.kind === 'pause' ? false : current.playing,
-        time: action.kind === 'seek' ? (action.t ?? current.time) : current.time,
-        rate: action.kind === 'rate' ? (action.rate ?? current.rate) : current.rate,
-      }));
     } else {
+      // UI/медиасессия получают подтверждённое состояние из событий <video>.
+      if (action.kind === 'play') onPlayed();
       localRef.current?.apply(action);
-      setLocalView((current) => ({
-        ...current,
-        playing:
-          action.kind === 'play' ? true : action.kind === 'pause' ? false : current.playing,
-        time: action.kind === 'seek' ? (action.t ?? current.time) : current.time,
-        rate: action.kind === 'rate' ? (action.rate ?? current.rate) : current.rate,
-      }));
     }
     reportAction(action, sampleFromView(view, action));
   };
@@ -2051,32 +2010,14 @@ export function RoomScreen({
     applyAndReport({ kind: view.playing ? 'pause' : 'play' });
   };
 
-  // Кнопки PiP и уведомления вызывают те же обработчики, что и панель.
-  pipHandlers.current = { toggle: togglePlay, mic: toggleMic, leave };
-
-  // Возврат из фона/PiP: если система поставила видео на паузу, продолжаем.
-  resumePlaybackRef.current = () => {
-    if (useRoomStore.getState().phase !== 'joined') {
-      return;
-    }
-    if (modeRef.current === 'site') {
-      const video = siteRef.current.status.video;
-      if (video.playing || !video.found) {
-        return;
-      }
-      siteRef.current.applyPlayback({ kind: 'play' });
-      reportAction(
-        { kind: 'play' },
-        { playing: true, time: video.time, rate: video.rate, duration: video.duration },
-      );
-      return;
-    }
-    const local = localRef.current;
-    if (!local || local.sample().playing) {
-      return;
-    }
-    local.apply({ kind: 'play' });
-    reportAction({ kind: 'play' }, { ...local.sample(), playing: true });
+  // Кнопки PiP, уведомления и медиаплеера вызывают те же обработчики, что и панель.
+  pipHandlers.current = {
+    toggle: togglePlay,
+    play: () => applyAndReport({ kind: 'play' }),
+    pause: () => applyAndReport({ kind: 'pause' }),
+    seek: (seconds) => applyAndReport({ kind: 'seek', t: seconds }),
+    mic: toggleMic,
+    leave,
   };
 
   const seekBy = (seconds: number) => {
@@ -2135,6 +2076,7 @@ export function RoomScreen({
       notifyRef.current('Не понял адрес сайта');
       return;
     }
+    restoringUrl.current = '';
     void siteRef.current.openUrl(url).then(() => {
       clientRef.current?.publishSiteUrl(url);
     });
@@ -2194,11 +2136,9 @@ export function RoomScreen({
     queueIndexRef.current = index;
     setQueueIndex(index);
     clientRef.current?.publishQueue(queueRef.current, index);
-    roomUrlRef.current = item.url;
-    browseRef.current = false;
-    setBrowse(false);
+    restoringUrl.current = '';
+    exitBrowse(false);
     setWindowRect(null);
-    void setBrowseInset(false);
     setQueueOpen(false);
     lastWindowSig.current = '';
     void siteRef.current.openUrl(item.url).then(() => {
@@ -2250,6 +2190,8 @@ export function RoomScreen({
       notifyRef.current('Ссылку выбирает хост комнаты');
       return;
     }
+    confirmHref.current = null;
+    setCandidateHref(null);
     void siteRef.current.openUrl(YOUTUBE_URL);
   };
 
@@ -2262,12 +2204,13 @@ export function RoomScreen({
       notifyRef.current('Ссылку выбирает хост комнаты');
       return;
     }
-    browseStartUrl.current = urlRef.current;
-    if (!roomUrlRef.current) {
-      roomUrlRef.current = urlRef.current;
-    }
+    roomUrlRef.current = restoringUrl.current || lastPublishedUrl.current || urlRef.current || BLANK_URL;
+    restoringUrl.current = '';
+    confirmHref.current = null;
+    setCandidateHref(null);
     browseRef.current = true;
     setBrowse(true);
+    setFullscreen(false);
     setWindowControls(false);
     setQueueOpen(false);
     setModerationOpen(false);
@@ -2278,35 +2221,35 @@ export function RoomScreen({
     chatState.setOpen(false);
     chatState.setEmojiOpen(false);
     lastWindowSig.current = '';
-    void sendSiteCommand({ cmd: 'setWindow', on: false });
+    void sendSiteCommand({ cmd: 'setBrowse', on: true });
     // Сайт под строкой состояния: поиск YouTube/Google не должен прятаться
     // за часами и батареей.
     void setBrowseInset(true);
     if (!/^https:\/\/(www\.)?google\./i.test(urlRef.current)) {
       void siteRef.current.openUrl(GOOGLE_URL);
     }
-    notifyRef.current('Найдите видео на сайте — вернёмся в комнату автоматически');
+    notifyRef.current('Откройте ролик и нажмите «Смотреть в комнате»');
   };
 
-  /** Возврат в комнату из поиска: без выбранного видео — прежняя страница. */
-  const exitBrowse = (restore = true): void => {
-    if (!browseRef.current) {
-      return;
-    }
+  const confirmBrowse = (): void => {
+    if (!browseRef.current || !candidateHref) return;
+    confirmHref.current = candidateHref;
+    void sendSiteCommand({ cmd: 'confirmSelection', href: candidateHref });
+  };
+
+  /** Отмена поиска никогда не передаёт предпросмотр в комнату. */
+  const exitBrowse = (restore: boolean): void => {
+    if (!browseRef.current) return;
     browseRef.current = false;
+    confirmHref.current = null;
+    setCandidateHref(null);
     setBrowse(false);
     setWindowRect(null);
-    // Снимаем сдвиг сайта: окно видео снова считается в полноэкранных
-    // координатах, кадр переставим после возврата layout (эффект ниже).
+    void sendSiteCommand({ cmd: 'setBrowse', on: false });
     void setBrowseInset(false);
-    if (returnTimer.current !== null) {
-      window.clearTimeout(returnTimer.current);
-      returnTimer.current = null;
-    }
-    const target = roomUrlRef.current;
-    const current = urlRef.current;
-    if (restore && target && target !== current && !siteRef.current.status.video.found) {
-      void siteRef.current.openUrl(target);
+    if (restore && roomUrlRef.current !== urlRef.current) {
+      restoringUrl.current = roomUrlRef.current;
+      void siteRef.current.openUrl(restoringUrl.current);
     }
     lastWindowSig.current = '';
     useChatStore.getState().setOpen(true);
@@ -2314,31 +2257,14 @@ export function RoomScreen({
 
   const handleWindowRect = useCallback((rect: VideoWindowRect): void => {
     lastRectRef.current = rect;
-    if (modeRef.current !== 'site' || browseRef.current) {
-      return;
-    }
-    setWindowRect(rect);
-    const x = Math.round(rect.x);
-    const y = Math.round(rect.y);
-    const w = Math.round(rect.w);
-    const h = Math.round(rect.h);
-    if (w <= 0 || h <= 0) {
-      return;
-    }
-    const signature = `${x}:${y}:${w}:${h}`;
-    if (signature === lastWindowSig.current) {
-      return;
-    }
+    if (modeRef.current !== 'site' || browseRef.current) return;
+    const radius = fullscreenRef.current ? 0 : WINDOW_RADIUS;
+    const dpr = window.devicePixelRatio || 1;
+    const signature = `${rect.x}:${rect.y}:${rect.w}:${rect.h}:${radius}:${dpr}`;
+    if (signature === lastWindowSig.current) return;
     lastWindowSig.current = signature;
-    void sendSiteCommand({
-      cmd: 'setWindow',
-      on: true,
-      x,
-      y,
-      w,
-      h,
-      radius: WINDOW_RADIUS,
-    });
+    setWindowRect(rect);
+    void sendSiteCommand({ cmd: 'setWindow', on: true, ...rect, radius, dpr });
   }, []);
 
   const handleWindowTap = (): void => {
@@ -2362,56 +2288,9 @@ export function RoomScreen({
     return () => setRegionSyncPaused(false);
   }, [pipActive]);
 
-  // Поиск: пока меню скрыто, страница показывается целиком (без рамки окна).
   useEffect(() => {
-    if (snapshot.mode !== 'site') {
-      return;
-    }
-    if (browse) {
-      lastWindowSig.current = '';
-      void sendSiteCommand({ cmd: 'setWindow', on: false });
-    }
-  }, [browse, snapshot.mode]);
-
-  // Возврат из поиска: сайт уже без сдвига под строку состояния — возвращаем
-  // рамку окна. Небольшая задержка нужна, чтобы нативный layout успел сняться.
-  useEffect(() => {
-    if (browse || snapshot.mode !== 'site') {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      const rect = lastRectRef.current;
-      if (!rect || browseRef.current) {
-        return;
-      }
-      lastWindowSig.current = '';
-      handleWindowRect(rect);
-    }, 450);
-    return () => window.clearTimeout(timer);
-  }, [browse, snapshot.mode, handleWindowRect]);
-
-  // Новая страница (навигация) теряет frame-класс: ставим окно заново.
-  useEffect(() => {
-    if (browse || snapshot.mode !== 'site') {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      const rect = lastRectRef.current;
-      if (!rect) {
-        return;
-      }
-      lastWindowSig.current = '';
-      handleWindowRect(rect);
-    }, 900);
-    return () => window.clearTimeout(timer);
-  }, [site.status.url, site.status.hookReady, browse, snapshot.mode, handleWindowRect]);
-
-  // После PiP возвращаем окно: системный слой мог перерисовать страницу.
-  useEffect(() => {
-    if (!pipActive) {
-      lastWindowSig.current = '';
-    }
-  }, [pipActive]);
+    void setVideoFullscreen(fullscreen && !pipActive && !browse);
+  }, [fullscreen, pipActive, browse]);
 
   // Хост публикует очередь при смене состава: поздний гость получит актуальный
   // список (welcome его не несёт).
@@ -2426,14 +2305,13 @@ export function RoomScreen({
   // Уход из комнаты: снимаем рамку страницы, чтобы сайт не остался обрезанным.
   useEffect(
     () => () => {
-      if (returnTimer.current !== null) {
-        window.clearTimeout(returnTimer.current);
-      }
       if (controlsTimer.current !== null) {
         window.clearTimeout(controlsTimer.current);
       }
+      void sendSiteCommand({ cmd: 'setBrowse', on: false });
       void sendSiteCommand({ cmd: 'setWindow', on: false });
       void setBrowseInset(false);
+      void setVideoFullscreen(false);
     },
     [],
   );
@@ -2455,15 +2333,15 @@ export function RoomScreen({
     <div
       className={`hw-app hw-app--room hw-app--${snapshot.mode}${
         pipActive ? ' hw-app--pip' : ''
-      }${browse ? ' hw-app--browsing' : ''}`}
+      }${browse ? ' hw-app--browsing' : ''}${fullscreen ? ' hw-app--fullscreen' : ''}`}
     >
       {/* Закрываем сайт зелёным фоном: прозрачным остаётся только окно видео.
           В поиске сайт показывается целиком, поэтому фон не рендерим. */}
-      {snapshot.mode === 'site' && !pipActive && !browse && (
+      {snapshot.mode === 'site' && !pipActive && !browse && !fullscreen && (
         <RoomBackdrop hole={siteVideo.found ? windowRect : null} />
       )}
 
-      {!pipActive && !browse && (
+      {!pipActive && !browse && !fullscreen && (
         <RoomBar
           code={code}
           title={snapshot.title}
@@ -2491,11 +2369,11 @@ export function RoomScreen({
           onToggleZones={onToggleZones}
           onOpenMembers={() => setModerationOpen((value) => !value)}
           onPip={enterPipMode}
-          pipAvailable={pipSupported && settings.pipEnabled}
+          pipAvailable={pipSupported && settings.pipEnabled && found}
         />
       )}
 
-      {!pipActive && !browse && selfHost && (
+      {!pipActive && !browse && !fullscreen && selfHost && (
         <JoinRequests
           requests={snapshot.joinRequests}
           onAccept={acceptJoin}
@@ -2503,7 +2381,7 @@ export function RoomScreen({
         />
       )}
 
-      {!pipActive && !browse && snapshot.mode === 'stream' && role === 'host' && (
+      {!pipActive && !browse && !fullscreen && snapshot.mode === 'stream' && role === 'host' && (
         <div className="hw-streambar" aria-live="polite">
           <Icon name="broadcast" size={16} />
           <span className="hw-streambar-text">
@@ -2521,7 +2399,7 @@ export function RoomScreen({
         </div>
       )}
 
-      {!pipActive && !browse && snapshot.mode === 'site' && (
+      {!pipActive && !browse && !fullscreen && snapshot.mode === 'site' && (
         <TopBar
           status={site.status}
           zonesOpen={zonesOpen}
@@ -2548,7 +2426,11 @@ export function RoomScreen({
         />
       )}
 
-      <div className={`hw-mid${pipActive ? ' hw-mid--pip' : ''}`}>
+      <div
+        className={`hw-mid${pipActive ? ' hw-mid--pip' : ''}${
+          fullscreen ? ' hw-mid--fullscreen' : ''
+        }`}
+      >
         {snapshot.mode === 'site' ? (
           <main
             className={`hw-stage${
@@ -2578,6 +2460,7 @@ export function RoomScreen({
                 controlsOpen={windowControls}
                 queueCount={queue.length}
                 browserAvailable={selfHost}
+                fullscreen={fullscreen}
                 onRect={handleWindowRect}
                 onTap={handleWindowTap}
                 onToggleControls={() => setWindowControls((value) => !value)}
@@ -2587,6 +2470,7 @@ export function RoomScreen({
                 onSearch={enterBrowse}
                 onQueue={() => setQueueOpen(true)}
                 onAddToQueue={addCurrentToQueue}
+                onToggleFullscreen={() => setFullscreen((value) => !value)}
               />
             )}
           </main>
@@ -2628,7 +2512,20 @@ export function RoomScreen({
           />
         )}
 
-        {!pipActive && !browse && chat.open && (
+        {!pipActive && !browse && snapshot.mode !== 'site' && found && (
+          <button
+            type="button"
+            className="hw-fullscreen-fab"
+            data-hw-region="fullscreen"
+            onClick={() => setFullscreen((value) => !value)}
+            aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}
+            title={fullscreen ? 'Свернуть' : 'На весь экран'}
+          >
+            <Icon name={fullscreen ? 'minimize' : 'maximize'} size={18} />
+          </button>
+        )}
+
+        {!pipActive && !browse && !fullscreen && chat.open && (
           <ChatPanel
             messages={chat.messages}
             images={chat.images}
@@ -2655,7 +2552,7 @@ export function RoomScreen({
         )}
       </div>
 
-      {!pipActive && !browse && (
+      {!pipActive && !browse && !fullscreen && (
         <FloatingReactions
           reactions={chat.reactions}
           onDone={(key) => useChatStore.getState().dropReaction(key)}
@@ -2664,6 +2561,7 @@ export function RoomScreen({
 
       {!pipActive &&
         !browse &&
+        !fullscreen &&
         settings.ageGate &&
         site.status.ageGate?.detected &&
         !ageGateHidden && (
@@ -2687,7 +2585,7 @@ export function RoomScreen({
         </div>
       )}
 
-      {!pipActive && !browse && (
+      {!pipActive && !browse && !fullscreen && (
         <ChatDock
           lastMessage={lastMessage}
           unread={chat.unread}
@@ -2714,7 +2612,7 @@ export function RoomScreen({
         />
       )}
 
-      {!pipActive && !browse && (
+      {!pipActive && !browse && !fullscreen && (
         <BottomBar
           view={view}
           label={label}
@@ -2742,7 +2640,12 @@ export function RoomScreen({
       )}
 
       {!pipActive && browse && (
-        <BrowseOverlay onBack={() => exitBrowse(true)} onYoutube={openYoutubeBrowse} />
+        <BrowseOverlay
+          canConfirm={candidateHref !== null}
+          onBack={() => exitBrowse(true)}
+          onYoutube={openYoutubeBrowse}
+          onConfirm={confirmBrowse}
+        />
       )}
 
       {!pipActive && (

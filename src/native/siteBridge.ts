@@ -56,6 +56,11 @@ export async function setBrowseInset(on: boolean): Promise<void> {
   await navigateSite(on ? 'browse-inset-on' : 'browse-inset-off');
 }
 
+/** Иммерсивный просмотр, не пересоздающий WebView или плеер. */
+export async function setVideoFullscreen(on: boolean): Promise<void> {
+  await navigateSite(on ? 'video-fullscreen-on' : 'video-fullscreen-off');
+}
+
 /** Прямоугольники React-слоя для роутинга касаний. */
 export async function sendTapRegions(payload: RegionPayload): Promise<void> {
   await callPlugin('site_regions', { payload });

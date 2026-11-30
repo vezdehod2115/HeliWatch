@@ -31,11 +31,11 @@ export async function updateSession(input: SessionPayloadInput): Promise<void> {
 }
 
 /** Комната закрыта: сервис, WakeLock и автовход в PiP выключаются. */
-export async function stopSession(): Promise<void> {
+export async function stopSession(code: string): Promise<void> {
   if (!isNativeRuntime()) {
     return;
   }
-  await callPlugin('session_stop');
+  await callPlugin('session_stop', { code });
 }
 
 /** Экран не гаснет, пока идёт воспроизведение (FLAG_KEEP_SCREEN_ON). */

@@ -83,6 +83,13 @@ interface AudioCapture {
   track: MediaStreamTrack | null;
 }
 
+function releaseAudioCapture(audio: AudioCapture | null): void {
+  if (!audio) return;
+  // Отсоединять нужно исходящее ребро source → destination, а не сам выход.
+  audio.source.disconnect(audio.destination);
+  audio.track?.stop();
+}
+
 interface AudioGraph {
   context: AudioContext;
   source: MediaElementAudioSourceNode;
@@ -141,6 +148,7 @@ function tryDirectVideo(video: CaptureElement): MediaStream | null {
   try {
     const stream = method.call(video);
     if (stream.getVideoTracks().length === 0) {
+      for (const track of stream.getTracks()) track.stop();
       return null;
     }
     return stream;
@@ -217,7 +225,7 @@ export async function captureVideo(video: HTMLVideoElement): Promise<VideoCaptur
   if (!videoTrack) {
     // Без размеров кадра canvas не нарисует: ждём metadata у элемента.
     if (size.width < 2 || size.height < 2) {
-      audio?.destination.disconnect();
+      releaseAudioCapture(audio);
       throw new Error('Видео ещё не загрузило кадр: подождите секунду и нажмите play');
     }
     canvas = startCanvasVideo(video, size.width, size.height);
@@ -227,7 +235,7 @@ export async function captureVideo(video: HTMLVideoElement): Promise<VideoCaptur
 
   if (!videoTrack) {
     canvas?.stop();
-    audio?.destination.disconnect();
+    releaseAudioCapture(audio);
     throw new Error('Этот файл не отдаёт видео: кодек не поддерживается WebView');
   }
 
@@ -268,9 +276,8 @@ export async function captureVideo(video: HTMLVideoElement): Promise<VideoCaptur
       }
       if (audio) {
         try {
-          // Источник и контекст остаются: их переиспользует следующий файл.
-          // Отключаем только destination этого захвата.
-          audio.destination.disconnect();
+          // Сам граф воспроизведения остаётся; удаляется выход в старый поток.
+          releaseAudioCapture(audio);
         } catch {
           // Узел уже отключён.
         }

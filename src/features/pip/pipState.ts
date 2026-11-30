@@ -133,7 +133,15 @@ export interface SessionPayloadInput {
   message?: string;
   videoWidth?: number;
   videoHeight?: number;
-  /** Автовход в PiP из настроек (§4.8, этап 7). По умолчанию включён. */
+  /** Позиция и длительность в секундах; в нативный слой уходят миллисекунды. */
+  position?: number;
+  duration?: number;
+  playbackRate?: number;
+  hasMedia: boolean;
+  canControl?: boolean;
+  canSeek?: boolean;
+  voiceActive?: boolean;
+  /** Автовход в PiP из настроек. По умолчанию включён. */
   pipEnabled?: boolean;
 }
 
@@ -148,26 +156,62 @@ export interface SessionPayload {
   message: string;
   videoWidth: number;
   videoHeight: number;
+  positionMs: number;
+  durationMs: number;
+  playbackRate: number;
+  hasMedia: boolean;
+  canControl: boolean;
+  canSeek: boolean;
+  voiceActive: boolean;
   pipEnabled: boolean;
 }
 
+function toMs(seconds: number | undefined): number {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return 0;
+  }
+  return Math.min(24 * 60 * 60 * 1000, Math.round(seconds * 1000));
+}
+
 export function sessionPayload(input: SessionPayloadInput): SessionPayload {
+  const { hasMedia } = input;
+  const durationMs = hasMedia ? toMs(input.duration) : 0;
+  const positionMs = hasMedia ? toMs(input.position) : 0;
+  const rate = input.playbackRate ?? 1;
+  const canControl = hasMedia && input.canControl !== false;
+  const dimension = (value = 0): number => Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
   return {
     code: input.code,
     title: (input.title ?? '').slice(0, 80),
     mode: input.mode,
     roomActive: input.roomActive,
-    playing: input.playing,
+    playing: hasMedia && input.playing,
     micOn: input.micOn,
     message: (input.message ?? '').replace(/\s+/g, ' ').slice(0, 140),
-    videoWidth: Math.max(0, Math.round(input.videoWidth ?? 0)),
-    videoHeight: Math.max(0, Math.round(input.videoHeight ?? 0)),
+    videoWidth: hasMedia ? dimension(input.videoWidth) : 0,
+    videoHeight: hasMedia ? dimension(input.videoHeight) : 0,
+    positionMs: durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs,
+    durationMs,
+    playbackRate: Number.isFinite(rate) && rate > 0 ? Math.min(4, rate) : 1,
+    hasMedia,
+    canControl,
+    canSeek: canControl && durationMs > 0 && input.canSeek !== false,
+    voiceActive: input.voiceActive ?? input.micOn,
     pipEnabled: input.pipEnabled !== false,
   };
 }
 
-/** Одинаковый снимок не нужно отправлять в Kotlin повторно. */
+/**
+ * Одинаковый снимок не нужно отправлять в Kotlin повторно.
+ *
+ * Позиция меняется каждую секунду; при воспроизведении округляем её до 2 секунд —
+ * системный плеер сам экстраполирует время, а при паузе/перемотке позиция важна
+ * точно, поэтому пауза сравнивает миллисекунды как есть.
+ */
 export function sessionSignature(payload: SessionPayload): string {
+  const position = payload.playing
+    ? Math.floor(payload.positionMs / 2000)
+    : payload.positionMs;
   return [
     payload.code,
     payload.title,
@@ -178,6 +222,13 @@ export function sessionSignature(payload: SessionPayload): string {
     payload.message,
     payload.videoWidth,
     payload.videoHeight,
-    payload.pipEnabled ? '1' : '0',
-  ].join('|');
+    position,
+    payload.durationMs,
+    payload.playbackRate,
+    payload.hasMedia,
+    payload.canControl,
+    payload.canSeek,
+    payload.voiceActive,
+    payload.pipEnabled,
+  ].map((value) => JSON.stringify(value)).join('|');
 }

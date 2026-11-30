@@ -4,10 +4,12 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +23,12 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlin.math.ceil
+import kotlin.math.floor
+import androidx.lifecycle.Lifecycle
 import app.tauri.plugin.JSObject
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -52,6 +60,7 @@ object HeliWatchBridge {
   private var backCallback: OnBackPressedCallback? = null
   private var backArmedUntil = 0L
   private var backCaptured = false
+  private var roomFullscreen = false
 
   /**
    * Системный пикер файла/фото открыт. Activity уходит в onPause, но комнату и
@@ -59,9 +68,6 @@ object HeliWatchBridge {
    */
   private var fileChooserOpen = false
 
-  /** Пауза из-за фона/PiP: после возврата надо самим возобновить воспроизведение. */
-  private var pausedByBackground = false
-  private var playingBeforePause = false
   private val deepLinkPattern = Regex("""heliwatch://(?:r/)?([0-9A-Za-z]{6})""", RegexOption.IGNORE_CASE)
   /** Этап 7: приглашение в друзья `heliwatch://f/<userId>` (base64url ключа). */
   private val friendLinkPattern = Regex("""heliwatch://f/([A-Za-z0-9_-]{60,200})""", RegexOption.IGNORE_CASE)
@@ -119,6 +125,7 @@ object HeliWatchBridge {
     }
 
     tauriRef = tauriWebView
+    tauriWebView.settings.mediaPlaybackRequiresUserGesture = false
     transparent(tauriWebView)
 
     val site = SiteWebViewFactory.create(host, NativeBridge(::onPageMessage))
@@ -154,8 +161,7 @@ object HeliWatchBridge {
     tauriWebView.isFocusableInTouchMode = true
     transparent(tauriWebView)
 
-    // PiP и таймеры: контроллер знает пропорции текущего видео из session_pip_update.
-    pipRef = PiPController(host, { containerRef }) { inPip -> onPipModeChanged(inPip) }
+    pipRef = PiPController(host, container, { !fileChooserOpen }, ::onPipModeChanged)
     TimerGuard.register(site, tauriWebView)
 
     // Пока React не прислал инжект, показываем прозрачную заглушку.
@@ -197,6 +203,15 @@ object HeliWatchBridge {
   }
 
   fun navigate(action: String) {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      mainHandler.post { navigate(action) }
+      return
+    }
+    if (action == "video-fullscreen-on" || action == "video-fullscreen-off") {
+      roomFullscreen = action == "video-fullscreen-on"
+      updateSystemBars()
+      return
+    }
     // React открыл панель (чат/эмодзи/фото): системный back сначала закрывает её.
     if (action == "back-capture-on") {
       backCaptured = true
@@ -231,6 +246,20 @@ object HeliWatchBridge {
     container.setSiteInsetTop(if (top) statusBarHeight() else 0)
   }
 
+  private fun updateSystemBars() {
+    val activity = activityRef?.get() ?: return
+    if (activity.isInPictureInPictureMode) return
+    val window = activity.window
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    val bars = WindowInsetsCompat.Type.systemBars()
+    if (roomFullscreen || containerRef?.isFullscreen == true) {
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(bars)
+    } else {
+      controller.show(bars)
+    }
+  }
+
   private fun statusBarHeight(): Int {
     val activity = activityRef?.get() ?: return 0
     val resId = activity.resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -250,11 +279,34 @@ object HeliWatchBridge {
     if (cmd == null) {
       return
     }
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      mainHandler.post { runPageCommand(cmd) }
+      return
+    }
     val site = siteRef ?: return
+    val on = cmd.optBoolean("on")
+    when (cmd.optString("cmd")) {
+      "setWindow" -> containerRef?.setSiteFrame(if (on) siteFrame(cmd, site) else null)
+      "setBrowse" -> if (on) containerRef?.setSiteFrame(null)
+    }
     val json = cmd.toString()
     val script =
       "(function(){try{return !!(window.__heliwatch&&window.__heliwatch.apply($json));}catch(e){return false;}})();"
     site.evaluateJavascript(script, null)
+  }
+
+  private fun siteFrame(cmd: JSObject, site: WebView): Rect? {
+    val x = cmd.optDouble("x")
+    val y = cmd.optDouble("y")
+    val w = cmd.optDouble("w")
+    val h = cmd.optDouble("h")
+    if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite() || w <= 0 || h <= 0) return null
+    val dpr = cmd.optDouble("dpr").takeIf { it.isFinite() && it in 0.5..8.0 }
+      ?: site.resources.displayMetrics.density.toDouble()
+    return Rect(
+      ceil(x * dpr).toInt(), ceil(y * dpr).toInt(),
+      floor((x + w) * dpr).toInt(), floor((y + h) * dpr).toInt(),
+    )
   }
 
   fun updateRegions(payload: JSObject?) {
@@ -332,6 +384,7 @@ object HeliWatchBridge {
     // Пикер — не уход из комнаты: помечаем onPause как «выбор фото/файла»,
     // чтобы не усыплять сайт и не терять воспроизведение.
     fileChooserOpen = true
+    pipRef?.apply()
     pendingFileCallback = callback
     val intent = try {
       params.createIntent()
@@ -342,6 +395,7 @@ object HeliWatchBridge {
     if (intent == null) {
       pendingFileCallback = null
       fileChooserOpen = false
+      pipRef?.apply()
       return false
     }
     return try {
@@ -350,6 +404,7 @@ object HeliWatchBridge {
     } catch (error: Exception) {
       pendingFileCallback = null
       fileChooserOpen = false
+      pipRef?.apply()
       emitError("Не удалось открыть выбор файла: ${error.message}")
       false
     }
@@ -359,6 +414,7 @@ object HeliWatchBridge {
     val callback = pendingFileCallback
     pendingFileCallback = null
     fileChooserOpen = false
+    pipRef?.apply()
     if (callback == null) {
       return
     }
@@ -373,6 +429,7 @@ object HeliWatchBridge {
 
   fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
     containerRef?.showFullscreen(view, callback)
+    updateSystemBars()
     emitEvent(JSObject().apply {
       put("t", "fullscreen")
       put("on", true)
@@ -381,6 +438,7 @@ object HeliWatchBridge {
 
   fun hideFullscreen() {
     containerRef?.hideFullscreen()
+    updateSystemBars()
     emitEvent(JSObject().apply {
       put("t", "fullscreen")
       put("on", false)
@@ -389,10 +447,6 @@ object HeliWatchBridge {
 
   fun onActivityPause() {
     TimerGuard.setForeground(false)
-    // Запоминаем «играло ли» для возврата: системный пикер фото/файла и PiP
-    // могут поставить <video> на паузу, а пользователь этого не просил.
-    playingBeforePause = SessionState.playing
-    pausedByBackground = true
     // Пока комната активна, сайт не усыпляем: видео должно играть в PiP, в фоне
     // и во время выбора фото в чате (системный пикер ставит Activity на паузу).
     if (!SessionState.roomActive) {
@@ -435,15 +489,10 @@ object HeliWatchBridge {
     TimerGuard.setForeground(true)
     siteRef?.onResume()
     pipRef?.apply()
-    if (pausedByBackground) {
-      pausedByBackground = false
-      // Пока Activity была на паузе, WebView мог сам поставить видео на паузу.
-      // Возвращаем воспроизведение, если до ухода оно шло (PiP/фон/пикер).
-      if (playingBeforePause && !SessionState.playing) {
-        emitEvent(JSObject().apply {
-          put("t", "resume-playback")
-        })
-      }
+    // Do not resume based on onPause/onResume: that would undo a user/remote pause
+    // or Chromium's own response to a loss of audio focus.
+    activityRef?.get()?.applicationContext?.let { context ->
+      SessionService.sync(context, retry = true)?.let(::onServiceError)
     }
     emitEvent(JSObject().apply {
       put("t", "app-state")
@@ -460,8 +509,13 @@ object HeliWatchBridge {
   // ---------- PiP (этап 4) ----------
 
   fun updatePip(state: JSObject?) {
-    // PiPController сам разбирает снимок и обновляет SessionState.
-    pipRef?.update(state)
+    if (state == null || !isRoomSnapshot(state)) return
+    SessionState.updatePip(
+      state.optInt("videoWidth", -1).takeIf { it >= 0 },
+      state.optInt("videoHeight", -1).takeIf { it >= 0 },
+      state.booleanOrNull("pipEnabled"),
+    )
+    pipRef?.apply()
   }
 
   fun enterPip(): JSObject = JSObject().apply {
@@ -499,6 +553,8 @@ object HeliWatchBridge {
     if (inPip) {
       // PiP-окно живёт поверх других приложений: таймеры и видео не усыпляем.
       siteRef?.onResume()
+    } else {
+      updateSystemBars()
     }
     emitEvent(JSObject().apply {
       put("t", "pip-mode")
@@ -520,44 +576,54 @@ object HeliWatchBridge {
   // ---------- Комната в фоне: сервис, уведомление, экран ----------
 
   fun startSession(activity: Activity, state: JSObject?): JSObject {
-    state?.let { applySessionState(it) }
-    SessionState.roomActive = true
     val context = activity.applicationContext
-    if (!HeliWatchPermissions.hasNotifications(context)) {
-      // Android 13+: без разрешения уведомление не видно, но сервис работает.
-      HeliWatchPermissions.requestNotifications(activity)
+    val code = state?.optString("code")?.trim().orEmpty()
+    val error = if (state == null || code.isBlank() || code.length > 64 || state.booleanOrNull("roomActive") == false) {
+      "Сначала войдите в комнату"
+    } else {
+      if (SessionState.roomActive && SessionState.code != code) stopSession()
+      SessionState.begin(code)
+      applySessionState(state)
+      pipRef?.apply()
+      SessionService.sync(context, retry = true)
     }
-    val error = SessionService.start(context)
-    pipRef?.apply()
     return JSObject().apply {
       put("ok", error == null)
-      if (error != null) {
-        put("error", error)
-      }
+      if (error != null) put("error", error)
+      // Only the runtime permission for ordinary notifications; media sessions are exempt.
       put("notifications", HeliWatchPermissions.hasNotifications(context))
     }
   }
 
   fun updateSession(state: JSObject?) {
-    state?.let { applySessionState(it) }
-    val context = activityRef?.get()?.applicationContext ?: return
-    SessionService.update(context)
+    if (state == null || !isRoomSnapshot(state)) return
+    if (state.booleanOrNull("roomActive") == false) {
+      stopSession()
+      return
+    }
+    applySessionState(state)
+    pipRef?.apply()
+    activityRef?.get()?.applicationContext?.let { context ->
+      SessionService.sync(context)?.let(::onServiceError)
+    }
   }
 
-  fun stopSession() {
-    SessionState.roomActive = false
-    val context = activityRef?.get()?.applicationContext
-    if (context != null) {
-      SessionService.stop(context)
-    }
-    // Комната закончилась (в том числе кнопкой в уведомлении): если открыто
-    // PiP-окно, оно больше не показывает видео — выходим из него.
+  fun stopSession(code: String? = null) {
+    if (code != null && SessionState.code != code.trim()) return
+    SessionState.reset()
+    activityRef?.get()?.applicationContext?.let { SessionService.sync(it) }
+    // Disable auto-entry and actions on all supported Android versions before dismissing PiP.
+    pipRef?.apply()
     pipRef?.exit()
-    pipRef?.release()
     setSiteInset(false)
     setKeepScreenOn(false)
     setSitePipClass(false)
-    SessionState.reset()
+  }
+
+  internal fun isRoomVisible(): Boolean {
+    val activity = activityRef?.get() ?: return false
+    return !activity.isFinishing && !activity.isDestroyed &&
+      (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || activity.isInPictureInPictureMode)
   }
 
   fun setKeepScreenOn(on: Boolean) {
@@ -581,54 +647,103 @@ object HeliWatchBridge {
       put("notifications", context != null && HeliWatchPermissions.hasNotifications(context))
       put("mic", context != null && HeliWatchPermissions.hasAudio(context))
       put("serviceRunning", SessionService.isRunning)
+      put("mediaSessionActive", SessionService.mediaSessionActive)
       put("roomActive", SessionState.roomActive)
       put("sdk", Build.VERSION.SDK_INT)
     }
   }
 
-  /** Кнопки PiP и уведомления приходят из MediaActionReceiver. */
-  fun onMediaAction(action: String, source: String) {
-    emitEvent(JSObject().apply {
+  /** System events target a specific room and must never be queued into the next one. */
+  internal fun onMediaAction(action: String, source: String, roomId: String) {
+    if (!SessionState.isCurrent(roomId)) return
+    when (action) {
+      MediaActionReceiver.ACTION_PLAY, MediaActionReceiver.ACTION_PAUSE -> if (!SessionState.canControl) return
+      MediaActionReceiver.ACTION_MIC -> {
+        val context = activityRef?.get() ?: return
+        if (!HeliWatchPermissions.hasAudio(context)) return
+        if (!SessionState.micOn && !isRoomVisible() && !SessionService.hasMicrophoneType) {
+          onServiceError("Чтобы включить микрофон в фоне, сначала откройте HeliWatch")
+          return
+        }
+      }
+      MediaActionReceiver.ACTION_LEAVE -> Unit
+      else -> return
+    }
+    emitMediaAction(action, source)
+  }
+
+  internal fun onMediaSeek(positionMs: Long, roomId: String) {
+    if (!SessionState.isCurrent(roomId) || !SessionState.canSeek) return
+    emitMediaAction(
+      MediaActionReceiver.ACTION_SEEK,
+      MediaActionReceiver.SOURCE_MEDIA_SESSION,
+      positionMs.coerceIn(0L, SessionState.playback.durationMs),
+    )
+  }
+
+  private fun emitMediaAction(action: String, source: String, positionMs: Long? = null) {
+    val plugin = pluginRef ?: return
+    if (!plugin.hasSiteListener()) return
+    val event = JSObject().apply {
       put("t", "pip-action")
       put("action", action)
       put("source", source)
-    })
-  }
-
-  fun onServiceError(message: String) {
-    emitError(message)
-  }
-
-  private fun applySessionState(state: JSObject) {
-    SessionState.update(
-      code = state.getString("code", SessionState.code),
-      title = state.getString("title", SessionState.title),
-      mode = state.getString("mode", SessionState.mode),
-      playing = if (state.has("playing")) state.optBoolean("playing", SessionState.playing) else null,
-      micOn = if (state.has("micOn")) state.optBoolean("micOn", SessionState.micOn) else null,
-      message = if (state.has("message")) state.optString("message", SessionState.message) else null,
-      width = state.optInt("videoWidth", 0).takeIf { it > 0 },
-      height = state.optInt("videoHeight", 0).takeIf { it > 0 },
-      pipEnabled = if (state.has("pipEnabled")) state.optBoolean("pipEnabled", SessionState.pipEnabled) else null,
-    )
-    if (state.has("roomActive")) {
-      SessionState.roomActive = state.optBoolean("roomActive", SessionState.roomActive)
+      put("code", SessionState.code)
+      if (positionMs != null) put("position", positionMs)
     }
+    plugin.trigger(HeliWatchPlugin.EVENT, event)
   }
 
-  fun destroy() {
+  internal fun onServiceError(message: String) = emitError(message)
+
+  private fun isRoomSnapshot(state: JSObject): Boolean = SessionState.roomActive &&
+    (!state.has("code") || state.optString("code").trim() == SessionState.code)
+
+  private fun JSObject.booleanOrNull(key: String): Boolean? = opt(key) as? Boolean
+
+  // `positionMs`/`durationMs` are canonical. Accept the early seconds payload as a fallback only.
+  private fun JSObject.timeMs(key: String): Long? {
+    val ms = if (has("${key}Ms")) optDouble("${key}Ms") else optDouble(key) * 1_000.0
+    return ms.takeIf { it.isFinite() && it >= 0 }?.toLong()
+  }
+
+  private fun applySessionState(state: JSObject) = SessionState.update(
+    nowMs = SystemClock.elapsedRealtime(),
+    title = state.getString("title", null),
+    mode = state.getString("mode", null)?.takeIf { it == "local" || it == "stream" || it == "site" },
+    playing = state.booleanOrNull("playing"),
+    voiceActive = state.booleanOrNull("voiceActive"),
+    micOn = state.booleanOrNull("micOn"),
+    width = state.optInt("videoWidth", -1).takeIf { it >= 0 },
+    height = state.optInt("videoHeight", -1).takeIf { it >= 0 },
+    pipEnabled = state.booleanOrNull("pipEnabled"),
+    positionMs = state.timeMs("position"),
+    durationMs = state.timeMs("duration"),
+    playbackRate = state.optDouble("playbackRate").takeIf { it.isFinite() },
+    hasMedia = state.booleanOrNull("hasMedia"),
+    canControl = state.booleanOrNull("canControl"),
+    canSeek = state.booleanOrNull("canSeek"),
+  )
+
+  fun destroy(activity: AppCompatActivity) {
+    if (activityRef?.get() !== activity) return
+    roomFullscreen = false
+    backCaptured = false
     containerRef?.hideFullscreen()
+    updateSystemBars()
     backCallback?.remove()
     backCallback = null
-    pendingFileCallback?.onReceiveValue(null)
-    pendingFileCallback = null
+    cancelPendingFileChooser()
     stopSession()
+    pipRef?.release()
     pipRef = null
     siteRef?.destroy()
     siteRef = null
     containerRef = null
     tauriRef = null
     pluginRef = null
+    fileLauncher = null
+    activityRef = null
     pendingEvents.clear()
     TimerGuard.clear()
   }
@@ -651,7 +766,11 @@ object HeliWatchBridge {
     backCallback?.remove()
     val callback = object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        if (backCaptured) {
+        if (containerRef?.isFullscreen == true) {
+          hideFullscreen()
+          return
+        }
+        if (backCaptured || roomFullscreen) {
           // Панель React открыта: отдаём back ей, историю сайта не трогаем.
           emitEvent(JSObject().apply {
             put("t", "back-overlay")
@@ -690,12 +809,12 @@ object HeliWatchBridge {
     val source = hookSource ?: return
     val script = PageHook.wrap(source)
     webView.evaluateJavascript(script) { result ->
-      val ok = result != null && (result.contains("ok") || result.contains("already"))
+      val ok = result == "\"ok\"" || result == "\"already\""
+      if (ok && activityRef?.get()?.isInPictureInPictureMode == true) setSitePipClass(true)
       emitEvent(JSObject().apply {
         put("t", "hook")
         put("ready", ok)
         put("href", webView.url ?: "")
-        put("videoCount", 0)
       })
     }
   }

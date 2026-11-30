@@ -1,105 +1,167 @@
 package dev.heliwatch
 
-/**
- * Состояние активной комнаты, общее для PiP и foreground-сервиса.
- *
- * Живёт в процессе приложения: React присылает снимок (`session_start` /
- * `session_update`), Kotlin использует его для окна PiP, уведомления и
- * WakeLock'а. Источник истины по-прежнему React — здесь только копия,
- * чтобы системные колбэки (кнопки PiP, уведомление) отвечали без JS.
- */
-object SessionState {
-  /** Комната открыта: можно входить в PiP и держать сервис. */
-  var roomActive = false
+import java.util.UUID
 
-  var code = ""
-  var title = ""
-  var mode = "site"
-  var playing = false
-
-  /** Микрофон реально передаёт звук (включён и не замьючен). */
-  var micOn = false
-
-  /** Последнее сообщение чата: строка в PiP-окне и в уведомлении. */
-  var message = ""
-
-  var videoWidth = 16
-  var videoHeight = 9
-
-  /** Окно PiP прямо сейчас на экране. */
-  var pipActive = false
-
-  /** Настройка «автовход в PiP» (этап 7): false — PiP не открывается сам. */
-  var pipEnabled = true
+/** Monotonic anchor for the player's last sample, independent of the notification refresh rate. */
+internal data class PlaybackProgress(
+  val playing: Boolean = false,
+  val positionMs: Long = 0,
+  val durationMs: Long = 0,
+  val rate: Float = 1f,
+  val sampledAtMs: Long = 0,
+) {
+  fun positionAt(nowMs: Long): Long {
+    val elapsed = (nowMs - sampledAtMs).coerceAtLeast(0)
+    val position = positionMs.toDouble() + if (playing) elapsed * rate.toDouble() else 0.0
+    return position.toLong().coerceIn(0, durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+  }
 
   fun update(
-    code: String? = null,
+    nowMs: Long,
+    playing: Boolean?,
+    positionMs: Long?,
+    durationMs: Long?,
+    rate: Double?,
+  ): PlaybackProgress {
+    val nextPlaying = playing ?: this.playing
+    val nextDuration = durationMs?.takeIf { it >= 0 } ?: this.durationMs
+    val nextRate = rate?.takeIf { it.isFinite() && it > 0 }?.coerceIn(0.01, 16.0)?.toFloat() ?: this.rate
+    val position = positionMs?.takeIf { it >= 0 }
+    if (position == null && nextPlaying == this.playing && nextRate == this.rate &&
+      nextDuration == this.durationMs
+    ) {
+      return this
+    }
+    val current = (position ?: positionAt(nowMs)).coerceIn(0, nextDuration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    return PlaybackProgress(nextPlaying, current, nextDuration, nextRate, nowMs)
+  }
+}
+
+/** Copy of the web player's state. Only the Android main thread reads/writes it. */
+internal object SessionState {
+  // A process-local counter would let a stale PendingIntent match after a process restart.
+  var roomId: String? = null
+    private set
+  var code = ""
+    private set
+  var title = ""
+    private set
+  var mode = "site"
+    private set
+  var voiceActive = false
+    private set
+  var micOn = false
+    private set
+  var playback = PlaybackProgress()
+    private set
+  var pipEnabled = true
+    private set
+
+  private var videoWidth = 0
+  private var videoHeight = 0
+  private var mediaAvailable: Boolean? = null
+  private var legacyMediaSize = false
+  private var controlsEnabled = true
+  private var seekEnabled = true
+
+  val roomActive: Boolean get() = roomId != null
+  val hasMedia: Boolean get() = mediaAvailable ?: (
+    playback.playing || playback.durationMs > 0 || legacyMediaSize
+  )
+  val playing: Boolean get() = hasMedia && playback.playing
+  val canControl: Boolean get() = hasMedia && controlsEnabled
+  val canSeek: Boolean get() = canControl && seekEnabled && playback.durationMs > 0
+  val needsService: Boolean get() = roomActive && (hasMedia || voiceActive)
+
+  fun begin(code: String) {
+    if (roomActive && this.code == code) return
+    reset()
+    this.code = code
+    roomId = UUID.randomUUID().toString()
+  }
+
+  fun isCurrent(id: String?): Boolean = id != null && roomId == id
+
+  fun update(
+    nowMs: Long,
     title: String? = null,
     mode: String? = null,
     playing: Boolean? = null,
+    voiceActive: Boolean? = null,
     micOn: Boolean? = null,
-    message: String? = null,
     width: Int? = null,
     height: Int? = null,
     pipEnabled: Boolean? = null,
+    positionMs: Long? = null,
+    durationMs: Long? = null,
+    playbackRate: Double? = null,
+    hasMedia: Boolean? = null,
+    canControl: Boolean? = null,
+    canSeek: Boolean? = null,
   ) {
-    if (code != null) {
-      this.code = code
-    }
-    if (title != null) {
-      this.title = title
-    }
-    if (mode != null) {
+    if (!roomActive) return
+    if (title != null) this.title = title.trim().take(160)
+    if (mode != null && mode != this.mode) {
       this.mode = mode
+      videoWidth = 0
+      videoHeight = 0
+      playback = PlaybackProgress()
+      mediaAvailable = null
+      legacyMediaSize = false
+      controlsEnabled = true
+      seekEnabled = true
     }
-    if (playing != null) {
-      this.playing = playing
+    if (voiceActive != null || micOn != null) {
+      this.voiceActive = voiceActive ?: micOn ?: false
+      this.micOn = this.voiceActive && (micOn ?: this.micOn)
     }
-    if (micOn != null) {
-      this.micOn = micOn
-    }
-    if (message != null) {
-      this.message = message
-    }
-    if (width != null && width > 0) {
-      this.videoWidth = width
-    }
-    if (height != null && height > 0) {
-      this.videoHeight = height
-    }
-    if (pipEnabled != null) {
-      this.pipEnabled = pipEnabled
+    if (width != null && height != null) legacyMediaSize = width > 0 && height > 0
+    updatePip(width, height, pipEnabled)
+    if (hasMedia != null) mediaAvailable = hasMedia
+    if (canControl != null) controlsEnabled = canControl
+    if (canSeek != null) seekEnabled = canSeek
+    playback = if (mediaAvailable == false) {
+      PlaybackProgress()
+    } else {
+      playback.update(nowMs, playing, positionMs, durationMs, playbackRate)
     }
   }
 
-  /** Пропорции текущего видео с разумными границами Android PiP (0.42…2.39). */
-  fun aspectRatio(): Float {
-    val width = videoWidth.coerceAtLeast(1)
-    val height = videoHeight.coerceAtLeast(1)
-    val aspect = width.toFloat() / height.toFloat()
-    return aspect.coerceIn(MIN_ASPECT, MAX_ASPECT)
+  fun updatePip(width: Int?, height: Int?, enabled: Boolean?) {
+    if (!roomActive) return
+    if (width != null) videoWidth = width.coerceAtLeast(0)
+    if (height != null) videoHeight = height.coerceAtLeast(0)
+    if (enabled != null) pipEnabled = enabled
   }
 
-  fun notificationText(): String {
-    val state = if (playing) "смотрим" else "на паузе"
-    val mic = if (micOn) ", микрофон включён" else ""
-    return "Комната $code · $state$mic"
+  fun aspectRatio(): Float = if (videoWidth > 0 && videoHeight > 0) {
+    (videoWidth.toFloat() / videoHeight).coerceIn(0.42f, 2.39f)
+  } else {
+    16f / 9f
+  }
+
+  fun mediaTitle(): String = title.ifBlank { "Комната $code" }
+
+  fun modeLabel(): String = when (mode) {
+    "local" -> "Локальный файл"
+    "stream" -> "Файл хоста"
+    else -> "Сайт"
   }
 
   fun reset() {
-    roomActive = false
+    roomId = null
     code = ""
     title = ""
     mode = "site"
-    playing = false
+    voiceActive = false
     micOn = false
-    message = ""
-    videoWidth = 16
-    videoHeight = 9
-    pipActive = false
+    playback = PlaybackProgress()
     pipEnabled = true
+    videoWidth = 0
+    videoHeight = 0
+    mediaAvailable = null
+    legacyMediaSize = false
+    controlsEnabled = true
+    seekEnabled = true
   }
-
-  const val MIN_ASPECT = 0.42f
-  const val MAX_ASPECT = 2.39f
 }

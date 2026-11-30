@@ -30,10 +30,11 @@ async function updateCargo(relativePath) {
     /(\[package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/,
     `$1${version}$2`,
   );
-  if (next === content) {
-    throw new Error(`не удалось обновить версию в ${relativePath}`);
+  if (next !== content) {
+    await writeFile(filePath, next, 'utf8');
+  } else if (!content.includes(`\nversion = "${version}"`)) {
+    throw new Error(`не найдена версия в ${relativePath}`);
   }
-  await writeFile(filePath, next, 'utf8');
   process.stdout.write(`[version] ${relativePath}: ${version}\n`);
 }
 

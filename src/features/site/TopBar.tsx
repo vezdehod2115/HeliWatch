@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { displayUrl, normalizeUrl } from '../../native/siteBridge';
 import type { NavAction, SiteStatus } from '../../features/site/types';
 import { BrandMark, Icon } from '../../app/icons';
+import { DEV_TOOLS } from '../../app/flags';
 
 interface TopBarProps {
   status: SiteStatus;
@@ -138,16 +139,18 @@ export function TopBar({
             <Icon name="search" size={18} />
           </button>
 
-          <button
-            type="button"
-            className={`hw-iconbtn${zonesOpen ? ' is-active' : ''}`}
-            onClick={onToggleZones}
-            aria-pressed={zonesOpen}
-            aria-label="Показать зоны касания"
-            title="Зоны касания"
-          >
-            <Icon name="bug" size={17} />
-          </button>
+          {DEV_TOOLS ? (
+            <button
+              type="button"
+              className={`hw-iconbtn${zonesOpen ? ' is-active' : ''}`}
+              onClick={onToggleZones}
+              aria-pressed={zonesOpen}
+              aria-label="Показать зоны касания"
+              title="Зоны касания"
+            >
+              <Icon name="bug" size={17} />
+            </button>
+          ) : null}
         </div>
       </header>
     );
@@ -162,13 +165,15 @@ export function TopBar({
           <span className="hw-brand-version">{__APP_VERSION__}</span>
         </div>
         <div className="hw-chips">
-          <button
-            type="button"
-            className={`hw-chip${isTestPage ? ' is-active' : ''}`}
-            onClick={onTestPage}
-          >
-            Тест
-          </button>
+          {DEV_TOOLS ? (
+            <button
+              type="button"
+              className={`hw-chip${isTestPage ? ' is-active' : ''}`}
+              onClick={onTestPage}
+            >
+              Тест
+            </button>
+          ) : null}
           <button
             type="button"
             className={`hw-chip${isYoutube ? ' is-active' : ''}`}
@@ -176,16 +181,18 @@ export function TopBar({
           >
             YouTube
           </button>
-          <button
-            type="button"
-            className={`hw-iconbtn${zonesOpen ? ' is-active' : ''}`}
-            onClick={onToggleZones}
-            aria-pressed={zonesOpen}
-            aria-label="Показать зоны касания"
-            title="Зоны касания"
-          >
-            <Icon name="bug" size={18} />
-          </button>
+          {DEV_TOOLS ? (
+            <button
+              type="button"
+              className={`hw-iconbtn${zonesOpen ? ' is-active' : ''}`}
+              onClick={onToggleZones}
+              aria-pressed={zonesOpen}
+              aria-label="Показать зоны касания"
+              title="Зоны касания"
+            >
+              <Icon name="bug" size={18} />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -226,7 +233,7 @@ export function TopBar({
           }}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          placeholder={addressLocked ? 'Адрес задаёт хост' : 'youtube.com или test'}
+          placeholder={addressLocked ? 'Адрес задаёт хост' : 'youtube.com'}
           inputMode="url"
           autoComplete="off"
           autoCapitalize="off"

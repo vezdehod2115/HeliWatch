@@ -1,5 +1,5 @@
 import { normalizeRoomCode, parseFriendInput } from '../../net/protocol';
-import type { SiteEvent, SiteStatus, VideoInfo } from './types';
+import { EMPTY_STATUS, type SiteEvent, type SiteStatus, type VideoInfo } from './types';
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -37,7 +37,7 @@ function applyPageEvent(
         video: {
           ...state.video,
           count,
-          found: count > 0,
+          found: state.video.found && count > 0,
         },
       };
     }
@@ -45,7 +45,7 @@ function applyPageEvent(
       const count = num(data.count, state.video.count);
       const duration = num(data.duration, state.video.duration);
       const video: VideoInfo = {
-        found: count > 0,
+        found: bool(data.found, count > 0),
         count,
         playing: bool(data.playing, state.video.playing),
         time: clampTime(num(data.time, state.video.time), duration),
@@ -111,21 +111,24 @@ function applyPageEvent(
 /** Чистое преобразование event → state: так проще тестировать на этапе 2. */
 export function applySiteEvent(state: SiteStatus, event: SiteEvent): SiteStatus {
   switch (event.t) {
-    case 'nav':
+    case 'nav': {
+      const loading = bool(event.loading, state.loading);
       return {
         ...state,
         url: str(event.url, state.url),
+        video: loading ? EMPTY_STATUS.video : state.video,
         title: str(event.title, state.title),
         canGoBack: bool(event.canGoBack, state.canGoBack),
         canGoForward: bool(event.canGoForward, state.canGoForward),
-        loading: bool(event.loading, state.loading),
+        loading,
       };
+    }
     case 'hook': {
       const count = num(event.videoCount, state.video.count);
       return {
         ...state,
         hookReady: bool(event.ready, state.hookReady),
-        video: { ...state.video, count, found: count > 0 },
+        video: { ...state.video, count },
       };
     }
     case 'tap':

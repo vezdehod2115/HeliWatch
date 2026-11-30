@@ -2,6 +2,7 @@ package dev.heliwatch
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebChromeClient
@@ -31,6 +32,7 @@ class HeliWatchContainer(
 
   /** PiP: касания не маршрутизируются, окно разворачивает система. */
   private var pipMode = false
+  private var siteFrame: Rect? = null
 
   val isFullscreen: Boolean
     get() = fullscreenView != null
@@ -65,7 +67,7 @@ class HeliWatchContainer(
         }
         val child = childFor(target) ?: return true
         child.requestFocus()
-        child.dispatchTouchEvent(ev)
+        dispatchToChild(child, ev)
         return true
       }
 
@@ -76,7 +78,7 @@ class HeliWatchContainer(
         if (target == WebViewTapRouter.Target.BLOCKED) {
           return true
         }
-        childFor(target)?.dispatchTouchEvent(ev)
+        childFor(target)?.let { dispatchToChild(it, ev) }
         return true
       }
 
@@ -88,7 +90,7 @@ class HeliWatchContainer(
           return super.dispatchTouchEvent(ev)
         }
         if (target != WebViewTapRouter.Target.BLOCKED) {
-          childFor(target)?.dispatchTouchEvent(ev)
+          childFor(target)?.let { dispatchToChild(it, ev) }
         }
         return true
       }
@@ -108,6 +110,7 @@ class HeliWatchContainer(
   fun setPipMode(on: Boolean, keepReact: Boolean = true) {
     pipMode = on
     gestureTarget = null
+    updateSiteClip()
     if (fullscreenView != null) {
       return
     }
@@ -133,9 +136,41 @@ class HeliWatchContainer(
     siteWebView.layoutParams = params
   }
 
+  /** Не даём WebView рисовать за пределами окна, даже если сайт переопределил CSS. */
+  fun setSiteFrame(frame: Rect?) {
+    siteFrame = frame
+    updateSiteClip()
+  }
+
+  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+    super.onLayout(changed, left, top, right, bottom)
+    updateSiteClip()
+  }
+
+  private fun updateSiteClip() {
+    siteWebView.clipBounds = if (pipMode) null else siteFrame?.let { rect ->
+      Rect(rect).apply {
+        offset(-siteWebView.left, -siteWebView.top)
+        if (!intersect(0, 0, siteWebView.width, siteWebView.height)) setEmpty()
+      }
+    }
+  }
+
+  private fun dispatchToChild(child: WebView, event: MotionEvent) {
+    // Ручной dispatchTouchEvent обходит преобразование координат ViewGroup.
+    val dx = (scrollX - child.left).toFloat()
+    val dy = (scrollY - child.top).toFloat()
+    event.offsetLocation(dx, dy)
+    try {
+      child.dispatchTouchEvent(event)
+    } finally {
+      event.offsetLocation(-dx, -dy)
+    }
+  }
+
   fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
     if (fullscreenView != null) {
-      fullscreenCallback?.onCustomViewHidden()
+      callback.onCustomViewHidden()
       return
     }
     fullscreenView = view
@@ -151,11 +186,13 @@ class HeliWatchContainer(
 
   fun hideFullscreen() {
     val view = fullscreenView ?: return
+    val callback = fullscreenCallback
     fullscreenView = null
     fullscreenCallback = null
     removeView(view)
     siteWebView.visibility = View.VISIBLE
-    tauriWebView.visibility = View.VISIBLE
+    tauriWebView.visibility = if (pipMode && SessionState.mode == "site") View.GONE else View.VISIBLE
+    callback?.onCustomViewHidden()
   }
 
   fun destroy() {

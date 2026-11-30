@@ -3,6 +3,7 @@ import { HomeScreen } from '../features/lobby/HomeScreen';
 import { type RoomSetup } from '../features/lobby/types';
 import { RoomScreen } from '../features/room/RoomScreen';
 import { DebugZones } from '../features/site/DebugZones';
+import { DEV_TOOLS } from './flags';
 import { useSiteController } from '../features/site/useSiteController';
 import { FriendsScreen } from '../features/friends/FriendsScreen';
 import { DmScreen } from '../features/dm/DmScreen';
@@ -410,7 +411,7 @@ export function Shell() {
         />
       )}
 
-      {zonesOpen && (
+      {DEV_TOOLS && zonesOpen && (
         <DebugZones
           payload={regionPayload}
           tap={site.status.lastTap}

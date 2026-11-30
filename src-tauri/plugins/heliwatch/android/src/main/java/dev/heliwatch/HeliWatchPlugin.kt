@@ -42,7 +42,7 @@ class HeliWatchPlugin(
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
-    HeliWatchBridge.destroy()
+    HeliWatchBridge.destroy(activity)
   }
 
   /** React подписался на события? Нужно, чтобы не терять самые ранние из них. */
@@ -98,51 +98,61 @@ class HeliWatchPlugin(
     invoke.resolve(HeliWatchBridge.info())
   }
 
-  // ---------- Этап 4: фон, PiP, сервис ----------
+  // ---------- Фоновое воспроизведение и PiP ----------
 
-  /** Снимок комнаты для PiP: пропорции видео, состояние кнопок, сообщение. */
   @Command
-  fun pipUpdate(invoke: Invoke) {
+  fun pipUpdate(invoke: Invoke) = onMain(invoke) {
     HeliWatchBridge.updatePip(invoke.getArgs().getJSObject("state"))
     invoke.resolve()
   }
 
-  /** Ручной вход в PiP из панели комнаты. */
   @Command
-  fun pipEnter(invoke: Invoke) {
+  fun pipEnter(invoke: Invoke) = onMain(invoke) {
     invoke.resolve(HeliWatchBridge.enterPip())
   }
 
-  /** Комната открыта: foreground-сервис, запрос уведомлений, автовход в PiP. */
   @Command
-  fun sessionStart(invoke: Invoke) {
-    invoke.resolve(
-      HeliWatchBridge.startSession(hostActivity, invoke.getArgs().getJSObject("state")),
-    )
+  fun sessionStart(invoke: Invoke) = onMain(invoke) {
+    invoke.resolve(HeliWatchBridge.startSession(hostActivity, invoke.getArgs().getJSObject("state")))
   }
 
   @Command
-  fun sessionUpdate(invoke: Invoke) {
+  fun sessionUpdate(invoke: Invoke) = onMain(invoke) {
     HeliWatchBridge.updateSession(invoke.getArgs().getJSObject("state"))
     invoke.resolve()
   }
 
   @Command
-  fun sessionStop(invoke: Invoke) {
-    HeliWatchBridge.stopSession()
+  fun sessionStop(invoke: Invoke) = onMain(invoke) {
+    HeliWatchBridge.stopSession(invoke.getArgs().getString("code", null))
     invoke.resolve()
   }
 
   @Command
-  fun sessionInfo(invoke: Invoke) {
+  fun sessionInfo(invoke: Invoke) = onMain(invoke) {
     invoke.resolve(HeliWatchBridge.sessionInfo())
   }
 
-  /** Экран не гаснет, пока идёт воспроизведение (FLAG_KEEP_SCREEN_ON). */
   @Command
-  fun keepScreenOn(invoke: Invoke) {
+  fun keepScreenOn(invoke: Invoke) = onMain(invoke) {
     HeliWatchBridge.setKeepScreenOn(invoke.getArgs().getBoolean("on", false))
     invoke.resolve()
+  }
+
+  /** SessionState and PiP must be serialized with Activity, Service and media callbacks. */
+  private fun onMain(invoke: Invoke, command: () -> Unit) {
+    hostActivity.runOnUiThread {
+      if (hostActivity.isDestroyed) {
+        invoke.reject("Окно HeliWatch закрыто")
+        return@runOnUiThread
+      }
+      try {
+        command()
+      } catch (error: Exception) {
+        Log.e("HeliWatch", "Room command failed: ${invoke.command}", error)
+        invoke.reject(error.message ?: "Команда не выполнена")
+      }
+    }
   }
 
   companion object {

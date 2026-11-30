@@ -108,6 +108,7 @@ describe('sessionPayload', () => {
     title: '  Комната  ',
     mode: 'site' as const,
     roomActive: true,
+    hasMedia: true,
     playing: true,
     micOn: false,
     message: 'привет\nвсем',
@@ -149,5 +150,32 @@ describe('sessionPayload', () => {
     const disabled = sessionPayload({ ...base, pipEnabled: false });
     expect(disabled.pipEnabled).toBe(false);
     expect(sessionSignature(disabled)).not.toBe(sessionSignature(sessionPayload(base)));
+  });
+
+  it('позиция и длительность уходят в медиаплеер (этап 9)', () => {
+    const payload = sessionPayload({ ...base, position: 61.5, duration: 300 });
+    expect(payload.positionMs).toBe(61500);
+    expect(payload.durationMs).toBe(300000);
+    expect(sessionPayload({ ...base, position: -4 }).positionMs).toBe(0);
+    expect(sessionPayload({ ...base, duration: Number.NaN }).durationMs).toBe(0);
+  });
+
+  it('не предлагает перемотку эфира и сбрасывает позицию при удалении источника', () => {
+    const media = { ...base, position: 35, duration: 60, playbackRate: 1.5 };
+    expect(sessionPayload(media)).toMatchObject({ canSeek: true, playbackRate: 1.5 });
+    expect(sessionPayload({ ...media, canControl: false })).toMatchObject({ canSeek: false });
+    expect(sessionPayload({ ...media, duration: 0 })).toMatchObject({ canSeek: false });
+    expect(sessionPayload({ ...media, hasMedia: false, voiceActive: true })).toMatchObject({
+      playing: false, hasMedia: false, canControl: false, positionMs: 0, durationMs: 0, voiceActive: true,
+    });
+  });
+
+  it('пока играем, подпись не дёргается каждую секунду; на паузе позиция точная', () => {
+    const playing = sessionPayload({ ...base, position: 10, duration: 300 });
+    const playingLater = sessionPayload({ ...base, position: 10.5, duration: 300 });
+    expect(sessionSignature(playingLater)).toBe(sessionSignature(playing));
+    const paused = sessionPayload({ ...base, playing: false, position: 10 });
+    const pausedLater = sessionPayload({ ...base, playing: false, position: 10.5 });
+    expect(sessionSignature(pausedLater)).not.toBe(sessionSignature(paused));
   });
 });

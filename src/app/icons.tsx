@@ -22,6 +22,8 @@ export type IconName =
   | 'history'
   | 'broadcast'
   | 'pip'
+  | 'maximize'
+  | 'minimize'
   | 'lock'
   | 'door'
   | 'crown'
@@ -214,6 +216,24 @@ export function Icon({ name, size = 20 }: IconProps) {
         <svg {...common}>
           <rect x="3" y="5" width="18" height="14" rx="2.6" />
           <rect x="12" y="11" width="7" height="6" rx="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'maximize':
+      return (
+        <svg {...common}>
+          <path d="M4 9V4h5" />
+          <path d="M20 15v5h-5" />
+          <path d="M15 4h5v5" />
+          <path d="M9 20H4v-5" />
+        </svg>
+      );
+    case 'minimize':
+      return (
+        <svg {...common}>
+          <path d="M9 4v5H4" />
+          <path d="M15 20v-5h5" />
+          <path d="M20 9h-5V4" />
+          <path d="M4 15h5v5" />
         </svg>
       );
     case 'lock':

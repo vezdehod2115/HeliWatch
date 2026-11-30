@@ -18,6 +18,9 @@
   var VERSION = 1;
   var REMOTE_GUARD_MS = 800;
   var TIME_UPDATE_MS = 1000;
+  var SELECTION_SCAN_MS = 120;
+  var MIN_SELECTION_AREA = 0.16;
+  var lastHref = location.href;
   /* Динамический акцент (§2.5): кадр 16×16 раз в ~1.3 с. */
   var FRAME_SIZE = 16;
   var FRAME_INTERVAL_MS = 1300;
@@ -32,6 +35,8 @@
     'timeupdate',
     'ratechange',
     'loadedmetadata',
+    'emptied',
+    'resize',
     'durationchange',
     'ended',
     'volumechange',
@@ -43,7 +48,8 @@
     video: null,
     applyingUntil: 0,
     lastTimePost: 0,
-    pipStyle: false,
+    volume: 1,
+    frameVideo: null,
     frameStyle: false,
     /* PiP: полноэкранный кадр поверх страницы, без панелей сайта. */
     pipMode: false,
@@ -58,6 +64,10 @@
     ageGate: true,
     ageGateSeen: null,
     ageGateAt: 0,
+    browsing: false,
+    selection: null,
+    selectionTimer: null,
+    confirmed: null,
   };
 
   function now() {
@@ -85,23 +95,214 @@
   }
 
   function pickVideo() {
+    // До смены страницы/источника продолжаем управлять подтверждённым роликом.
+    var confirmed = state.confirmed;
+    if (
+      confirmed && confirmed.href === location.href && confirmed.video.isConnected &&
+      videoSource(confirmed.video) === confirmed.src
+    ) {
+      return confirmed.video;
+    }
+    state.confirmed = null;
+    if ((state.frame || state.pipMode) && state.video && state.video.isConnected && state.video.readyState >= 1) {
+      return state.video;
+    }
     var videos;
     try {
       videos = document.querySelectorAll('video');
     } catch (error) {
       return null;
     }
-    var first = null;
+    var best = null;
+    var bestScore = -1;
     for (var i = 0; i < videos.length; i += 1) {
       var video = videos[i];
-      if (!first) {
-        first = video;
+      var score = 0;
+      try {
+        if (!video.paused && video.readyState >= 1) {
+          score += 4;
+        }
+        if (!video.muted) {
+          score += 2;
+        }
+        score += videoArea(video) * 10;
+        if (video.videoWidth) {
+          score += 1;
+        }
+      } catch (error) {
+        /* элемент мог исчезнуть */
       }
-      if (!video.paused || video.readyState >= 1) {
-        return video;
+      if (score > bestScore) {
+        bestScore = score;
+        best = video;
       }
     }
-    return first;
+    return best;
+  }
+
+  /** Доля площади страницы, которую занимает видео: превью и мини-плеер — мелкие. */
+  function videoArea(video) {
+    try {
+      var rect = video.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return 0;
+      }
+      var width = Math.max(1, window.innerWidth);
+      var height = Math.max(1, window.innerHeight);
+      return Math.min(1, (rect.width * rect.height) / (width * height));
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  function videoSource(video) {
+    return String(video.currentSrc || video.src || '');
+  }
+
+  function isVideoPage() {
+    var host = location.hostname;
+    if (/(^|\.)google\./i.test(host)) {
+      return false;
+    }
+    if (/(^|\.)youtube\.com$/i.test(host)) {
+      // У результатов и ленты бывают большие автоплей-превью, это не плеер.
+      return (/^\/watch\/?$/.test(location.pathname) && /(?:\?|&)v=[^&]+/.test(location.search)) ||
+        /^\/(shorts|live|embed)\/[^/]+/.test(location.pathname);
+    }
+    return true;
+  }
+
+  /** Для выбора важна видимая часть, а не полный размер плеера за экраном. */
+  function visibleVideoArea(video) {
+    try {
+      var rect = video.getBoundingClientRect();
+      var viewport = window.visualViewport;
+      var x = viewport ? viewport.offsetLeft : 0;
+      var y = viewport ? viewport.offsetTop : 0;
+      var width = viewport ? viewport.width : window.innerWidth;
+      var height = viewport ? viewport.height : window.innerHeight;
+      var w = Math.max(0, Math.min(rect.right, x + width) - Math.max(rect.left, x));
+      var h = Math.max(0, Math.min(rect.bottom, y + height) - Math.max(rect.top, y));
+      var area = (w * h) / Math.max(1, width * height);
+      if (!(area >= MIN_SELECTION_AREA)) {
+        return 0;
+      }
+      if (typeof video.checkVisibility === 'function') {
+        return video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ? area : 0;
+      }
+      var style = window.getComputedStyle(video);
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return 0;
+      }
+      // На старом WebView checkVisibility ещё нет, а opacity не наследуется.
+      for (var node = video; node; node = node.parentElement) {
+        if (window.getComputedStyle(node).opacity === '0') {
+          return 0;
+        }
+      }
+      return area;
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  function pickSelectionCandidate() {
+    if (state.pipMode || state.frame || !isVideoPage()) {
+      return null;
+    }
+    var videos = document.querySelectorAll('video');
+    var best = null;
+    var bestArea = 0;
+    for (var i = 0; i < videos.length; i += 1) {
+      var video = videos[i];
+      if (video.readyState < 1 || video.videoWidth < 160 || video.videoHeight <= 0) {
+        continue;
+      }
+      var src = videoSource(video);
+      if (!src) {
+        continue;
+      }
+      var area = visibleVideoArea(video);
+      if (area > bestArea || (area > 0 && area === bestArea && best.video.paused && !video.paused)) {
+        bestArea = area;
+        best = { video: video, src: src };
+      }
+    }
+    return best;
+  }
+
+  /** Звук комнаты: снять mute, который сайт ставит автоплею. */
+  function ensureSound(video) {
+    try {
+      if (video.volume !== state.volume) video.volume = state.volume;
+      if (video.muted) video.muted = false;
+    } catch (error) {
+      /* no-op */
+    }
+  }
+
+  function refreshSelection(force) {
+    if (!state.browsing) {
+      return null;
+    }
+    reportNavigation();
+    var candidate = pickSelectionCandidate();
+    var next = {
+      href: location.href,
+      video: candidate ? candidate.video : null,
+      src: candidate ? candidate.src : '',
+    };
+    var previous = state.selection;
+    if (!force && previous &&
+      previous.href === next.href && previous.video === next.video && previous.src === next.src) {
+      return previous;
+    }
+    state.selection = next;
+    post({ t: 'selection', selectable: !!next.video, href: next.href });
+    return next;
+  }
+
+  function queueSelectionScan() {
+    if (!state.browsing || state.pipMode || state.frame || state.selectionTimer !== null) {
+      return;
+    }
+    state.selectionTimer = setTimeout(function () {
+      state.selectionTimer = null;
+      refreshSelection(false);
+    }, SELECTION_SCAN_MS);
+  }
+
+  function setBrowse(on) {
+    state.browsing = on;
+    if (on) {
+      state.frame = null;
+      renderFrame();
+      refreshSelection(true);
+    } else {
+      clearTimeout(state.selectionTimer);
+      state.selectionTimer = null;
+      state.selection = null;
+    }
+    return true;
+  }
+
+  /** Только кнопка приложения может подтвердить ранее показанный и всё ещё видимый ролик. */
+  function confirmSelection(cmd) {
+    var previous = state.selection;
+    var current = refreshSelection(false);
+    if (!current || !current.video || (typeof cmd.href === 'string' && cmd.href !== current.href) ||
+      !previous || previous.href !== current.href ||
+      previous.video !== current.video || previous.src !== current.src) {
+      if (current && current === previous) {
+        refreshSelection(true);
+      }
+      return false;
+    }
+    state.confirmed = current;
+    ensureSound(current.video);
+    attachVideo(current.video);
+    post(snapshot({ event: 'selected', href: current.href, src: current.src.slice(0, 2048) }));
+    return true;
   }
 
   function snapshot(extra) {
@@ -109,7 +310,8 @@
     var payload = {
       t: 'video',
       count: countVideos(),
-      playing: video ? !video.paused : false,
+      found: !!(video && video.readyState >= 1 && video.videoWidth > 0),
+      playing: !!(video && !video.paused && !video.ended),
       time: video ? video.currentTime || 0 : 0,
       duration: video && isFinite(video.duration) ? video.duration : 0,
       rate: video ? video.playbackRate || 1 : 1,
@@ -138,6 +340,11 @@
 
   function onMediaEvent(event) {
     var type = event && event.type ? event.type : 'update';
+    if ((state.frame || state.pipMode) && state.video &&
+      (type === 'playing' || type === 'loadedmetadata' ||
+        (type === 'volumechange' && (state.video.muted || (state.volume > 0 && state.video.volume === 0))))) {
+      ensureSound(state.video);
+    }
     // События, вызванные нашей же командой, не должны уходить обратно.
     if (
       isRemoteGuard() &&
@@ -176,6 +383,7 @@
     }
     detachVideo();
     state.video = video;
+    applyFrameAncestors(video);
     if (!video) {
       emitVideo('lost');
       return;
@@ -183,21 +391,23 @@
     for (var i = 0; i < VIDEO_EVENTS.length; i += 1) {
       video.addEventListener(VIDEO_EVENTS[i], onMediaEvent, true);
     }
-    // Страница могла пересоздать <video> (YouTube SPA, переключение ролика):
-    // возвращаем кадру/окну актуальный элемент.
-    applyFrameAncestors(video);
+    if (state.frame || state.pipMode) ensureSound(video);
     emitVideo('found');
   }
 
   function scan() {
-    var video = pickVideo();
-    if (!video) {
-      if (state.video) {
-        attachVideo(null);
-      }
-      return;
+    reportNavigation();
+    attachVideo(pickVideo());
+    queueSelectionScan();
+  }
+
+  function reportNavigation() {
+    if (!state.pipMode && location.href !== lastHref) {
+      lastHref = location.href;
+      state.confirmed = null;
+      state.selection = null;
+      reportPage();
     }
-    attachVideo(video);
   }
 
   function reportPage() {
@@ -225,26 +435,26 @@
       var style = document.createElement('style');
       style.id = '__heliwatch_frame';
       style.textContent =
-        'html.hw-pip,html.hw-pip body,html.hw-framed body{background:transparent !important;overflow:hidden !important;}' +
-        // Тот же цвет, что у .hw-room-backdrop: углы закруглённого видео не
-        // должны отличаться от зелёного фона комнаты.
-        'html.hw-framed{background:#06201d !important;overflow:hidden !important;}' +
-        'html.hw-framed body > *{visibility:hidden !important;}' +
-        'html.hw-framed body video,html.hw-pip body video{visibility:visible !important;position:fixed !important;' +
-        'left:var(--hw-vx,0px) !important;top:var(--hw-vy,0px) !important;' +
-        'width:var(--hw-vw,100vw) !important;height:var(--hw-vh,100vh) !important;' +
-        'right:auto !important;bottom:auto !important;min-width:0 !important;min-height:0 !important;' +
-        'max-width:none !important;max-height:none !important;margin:0 !important;padding:0 !important;' +
-        'object-fit:contain !important;background:#000 !important;' +
-        'border-radius:var(--hw-vr,0px) !important;z-index:2147483647 !important;}' +
-        'html.hw-framed body video::-webkit-media-controls,html.hw-pip body video::-webkit-media-controls{display:none !important;}' +
-        'html.hw-framed .hw-frame-plain{transform:none !important;filter:none !important;' +
-        'perspective:none !important;contain:none !important;will-change:auto !important;' +
-        'opacity:1 !important;}' +
-        'html.hw-pip .ytp-chrome-bottom,html.hw-pip .ytp-chrome-top,' +
-        'html.hw-pip .ytp-gradient-bottom,html.hw-pip .ytp-gradient-top,' +
-        'html.hw-pip .ytp-pause-overlay,html.hw-pip .ytp-unmute,' +
-        'html.hw-pip .hw-pip-hide{display:none !important;opacity:0 !important;}';
+        'html.hw-framed,html.hw-framed body{overflow:hidden !important;}' +
+        'html.hw-framed{background:#06201d !important;}' +
+        'html.hw-framed.hw-pip{background:#000 !important;}' +
+        'html.hw-framed body{background:transparent !important;}' +
+        'html.hw-framed body *:not(.hw-frame-video){visibility:hidden !important;}' +
+        'html.hw-framed body video.hw-frame-video{visibility:visible !important;position:fixed !important;' +
+        'inset:var(--hw-vy) auto auto var(--hw-vx) !important;' +
+        'width:var(--hw-vw) !important;height:var(--hw-vh) !important;' +
+        'min-width:0 !important;min-height:0 !important;max-width:none !important;max-height:none !important;' +
+        'margin:0 !important;padding:0 !important;border:0 !important;box-sizing:border-box !important;' +
+        'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
+        'zoom:1 !important;object-fit:contain !important;object-position:center !important;' +
+        'background:#000 !important;overflow:hidden !important;' +
+        'border-radius:var(--hw-vr) !important;z-index:2147483647 !important;}' +
+        'html.hw-framed video.hw-frame-video::-webkit-media-controls{display:none !important;}' +
+        'html.hw-framed.hw-frame-plain,html.hw-framed .hw-frame-plain{' +
+        'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
+        'filter:none !important;backdrop-filter:none !important;perspective:none !important;contain:none !important;' +
+        'container-type:normal !important;content-visibility:visible !important;will-change:auto !important;' +
+        'clip-path:none !important;mask:none !important;opacity:1 !important;}';
       (document.head || document.documentElement).appendChild(style);
       state.frameStyle = true;
     } catch (error) {
@@ -252,72 +462,57 @@
     }
   }
 
-  function ensurePipStyle() {
-    ensureFrameStyle();
-    state.pipStyle = true;
-  }
-
-  function clearFrameAncestors() {
+  function applyFrameAncestors(video) {
+    if (!state.frame && !state.pipMode) video = null;
+    if (state.frameVideo === video && (!video || state.frameAncestors[0] === video.parentElement)) return;
+    if (state.frameVideo) state.frameVideo.classList.remove('hw-frame-video');
     for (var i = 0; i < state.frameAncestors.length; i += 1) {
-      try {
-        state.frameAncestors[i].classList.remove('hw-frame-plain');
-      } catch (error) {
-        /* узел мог исчезнуть */
-      }
+      state.frameAncestors[i].classList.remove('hw-frame-plain');
     }
     state.frameAncestors = [];
-  }
-
-  /**
-   * Предки видео с transform/filter создают containing block для fixed —
-   * сбрасываем их, иначе окно «прилипает» к контейнеру плеера, а не к экрану.
-   */
-  function applyFrameAncestors(video) {
-    clearFrameAncestors();
-    if (!video || (!state.frame && !state.pipMode)) {
-      return;
-    }
-    var node = video.parentElement;
-    var depth = 0;
-    while (node && node !== document.documentElement && depth < 40) {
-      try {
-        node.classList.add('hw-frame-plain');
-        state.frameAncestors.push(node);
-      } catch (error) {
-        break;
-      }
-      node = node.parentElement;
-      depth += 1;
+    state.frameVideo = video;
+    if (!video) return;
+    video.classList.add('hw-frame-video');
+    // Такие предки создают containing block для position:fixed.
+    for (var node = video.parentElement; node; node = node.parentElement) {
+      node.classList.add('hw-frame-plain');
+      state.frameAncestors.push(node);
     }
   }
 
   function renderFrame() {
     var root = document.documentElement;
-    var frame = state.pipMode ? { x: 0, y: 0, w: 0, h: 0, r: 0 } : state.frame;
-    if (!frame) {
+    var frame = state.frame;
+    if (!frame && !state.pipMode) {
       root.classList.remove('hw-framed');
       root.classList.remove('hw-pip');
-      clearFrameAncestors();
+      applyFrameAncestors(null);
       return;
     }
     ensureFrameStyle();
     root.classList.add('hw-framed');
+    var viewport = window.visualViewport;
+    var left = viewport ? viewport.offsetLeft : 0;
+    var top = viewport ? viewport.offsetTop : 0;
     if (state.pipMode) {
       root.classList.add('hw-pip');
-      root.style.setProperty('--hw-vx', '0px');
-      root.style.setProperty('--hw-vy', '0px');
-      root.style.setProperty('--hw-vw', '100vw');
-      root.style.setProperty('--hw-vh', '100vh');
+      root.style.setProperty('--hw-vx', left + 'px');
+      root.style.setProperty('--hw-vy', top + 'px');
+      root.style.setProperty('--hw-vw', viewport ? viewport.width + 'px' : '100vw');
+      root.style.setProperty('--hw-vh', viewport ? viewport.height + 'px' : '100vh');
       root.style.setProperty('--hw-vr', '0px');
     } else {
       root.classList.remove('hw-pip');
-      root.style.setProperty('--hw-vx', Math.round(frame.x) + 'px');
-      root.style.setProperty('--hw-vy', Math.round(frame.y) + 'px');
-      root.style.setProperty('--hw-vw', Math.round(frame.w) + 'px');
-      root.style.setProperty('--hw-vh', Math.round(frame.h) + 'px');
-      root.style.setProperty('--hw-vr', (frame.r || 0) + 'px');
+      // Layout viewport сайта может отличаться от viewport React; пересчитываем
+      // исходную рамку и при масштабировании или сдвиге visual viewport.
+      var ratio = frame.dpr / ((window.devicePixelRatio || 1) * (viewport && viewport.scale || 1));
+      root.style.setProperty('--hw-vx', (left + frame.x * ratio) + 'px');
+      root.style.setProperty('--hw-vy', (top + frame.y * ratio) + 'px');
+      root.style.setProperty('--hw-vw', (frame.w * ratio) + 'px');
+      root.style.setProperty('--hw-vh', (frame.h * ratio) + 'px');
+      root.style.setProperty('--hw-vr', (frame.r * ratio) + 'px');
     }
-    applyFrameAncestors(state.video || pickVideo());
+    applyFrameAncestors(state.video);
   }
 
   function setPipMode(on) {
@@ -333,6 +528,8 @@
         startObserver();
       }
       renderFrame();
+      if (on && state.video) ensureSound(state.video);
+      refreshSelection(false);
       return true;
     } catch (error) {
       return false;
@@ -352,31 +549,18 @@
         if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) {
           return false;
         }
-        // Координаты приходят в CSS-пикселях экрана, а страница с
-        // useWideViewPort может быть отмасштабирована (десктопный layout).
-        // Переводим прямоугольник в систему координат layout viewport.
-        var viewport = window.visualViewport;
-        var scaleX = viewport && viewport.width > 0 ? window.innerWidth / viewport.width : 1;
-        var scaleY = viewport && viewport.height > 0 ? window.innerHeight / viewport.height : 1;
-        if (!isFinite(scaleX) || scaleX <= 0) {
-          scaleX = 1;
-        }
-        if (!isFinite(scaleY) || scaleY <= 0) {
-          scaleY = 1;
-        }
-        x = x * scaleX + (viewport ? viewport.offsetLeft : 0);
-        y = y * scaleY + (viewport ? viewport.offsetTop : 0);
-        w = w * scaleX;
-        h = h * scaleY;
-        state.frame = {
-          x: x,
-          y: y,
-          w: w,
-          h: h,
-          r: (Number(cmd.radius) || 0) * Math.min(scaleX, scaleY),
-        };
+        state.frame = { x: x, y: y, w: w, h: h, r: Number(cmd.radius) || 0,
+          dpr: Number(cmd.dpr) || window.devicePixelRatio || 1 };
       }
       renderFrame();
+      // В окне комнаты звук не должен остаться выключенным страницей.
+      if (on) {
+        var framed = state.video || pickVideo();
+        if (framed) {
+          ensureSound(framed);
+        }
+      }
+      refreshSelection(false);
       return true;
     } catch (error) {
       return false;
@@ -573,6 +757,29 @@
   }
 
   function boot() {
+    try {
+      // Только наблюдаем: ни события указателя, ни drag, ни навигацию не перехватываем.
+      var passiveCapture = { passive: true, capture: true };
+      document.addEventListener('scroll', queueSelectionScan, passiveCapture);
+      document.addEventListener('loadedmetadata', queueSelectionScan, passiveCapture);
+      document.addEventListener('emptied', queueSelectionScan, passiveCapture);
+      document.addEventListener('resize', queueSelectionScan, passiveCapture);
+      window.addEventListener('popstate', scan);
+      window.addEventListener('hashchange', scan);
+      // При pinch-zoom/панораме fixed-кадр надо пересчитать: иначе видео
+      // уезжает за пределы окна комнаты.
+      var viewport = window.visualViewport;
+      if (viewport) {
+        viewport.addEventListener('resize', renderFrame);
+        viewport.addEventListener('scroll', renderFrame);
+        viewport.addEventListener('resize', queueSelectionScan, { passive: true });
+        viewport.addEventListener('scroll', queueSelectionScan, { passive: true });
+      }
+      window.addEventListener('resize', renderFrame);
+      window.addEventListener('resize', queueSelectionScan, { passive: true });
+    } catch (error) {
+      /* no-op */
+    }
     scan();
     startObserver();
     setInterval(scan, 2500);
@@ -588,16 +795,10 @@
     boot();
   }
 
-  // SPA-навигация (YouTube): пересканировать видео после смены URL.
-  var lastHref = location.href;
+  // pushState/replaceState в SPA не вызывают popstate.
   setInterval(function () {
-    if (state.pipMode) {
-      return;
-    }
-    if (location.href !== lastHref) {
-      lastHref = location.href;
+    if (!state.pipMode && location.href !== lastHref) {
       scan();
-      reportPage();
     }
   }, 1500);
 
@@ -624,6 +825,12 @@
           }
           return true;
         }
+        if (name === 'setBrowse') {
+          return setBrowse(!!cmd.on);
+        }
+        if (name === 'confirmSelection') {
+          return confirmSelection(cmd);
+        }
         if (name === 'setWindow') {
           // Видео-окно комнаты: не требует, чтобы видео уже нашлось.
           return setWindowMode(!!cmd.on, cmd);
@@ -632,16 +839,27 @@
           return setPipMode(!!cmd.on);
         }
         var video = state.video || pickVideo();
-        if (!video) {
+        if (name === 'setVolume') {
+          if (!isFinite(Number(cmd.volume))) return false;
+          state.volume = Math.min(1, Math.max(0, Number(cmd.volume)));
+          if (video && !state.browsing) ensureSound(video);
+          return true;
+        }
+        if (!video || state.browsing) {
           post({ t: 'note', message: 'На странице не найдено видео' });
           return false;
         }
         state.applyingUntil = now() + REMOTE_GUARD_MS;
         if (name === 'play') {
+          // Автоплей сайт часто начинает без звука: в комнате звук обязателен.
+          ensureSound(video);
           var promise = video.play();
           if (promise && typeof promise.catch === 'function') {
-            promise.catch(function () {
-              post({ t: 'note', message: 'Браузер заблокировал воспроизведение' });
+            promise.then(function () { emitVideo('remote-play'); }, function (error) {
+              emitVideo('remote-play');
+              if (!error || error.name !== 'AbortError') {
+                post({ t: 'note', message: 'Сайт не смог запустить видео' });
+              }
             });
           }
         } else if (name === 'pause') {
@@ -664,15 +882,6 @@
             return false;
           }
           video.playbackRate = rate;
-        } else if (name === 'setVolume') {
-          // Ducking из React (§2.5): пока кто-то говорит, звук видео тише.
-          var volume = Number(cmd.volume);
-          if (!isFinite(volume)) {
-            return false;
-          }
-          video.volume = Math.min(1, Math.max(0, volume));
-        } else if (name === 'mute') {
-          video.muted = !!cmd.muted;
         } else {
           return false;
         }

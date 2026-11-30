@@ -1,39 +1,47 @@
 import { Icon } from '../../app/icons';
 
 interface BrowseOverlayProps {
+  canConfirm: boolean;
   onBack: () => void;
-  /** Быстрый переход на YouTube, не выходя из режима поиска. */
   onYoutube: () => void;
+  onConfirm: () => void;
 }
 
-/**
- * Режим поиска (этап 8.2): меню комнаты скрыты, сайт занимает весь экран.
- *
- * Из React остаётся только компактная панель внизу слева: «В комнату» и
- * «YouTube». Поисковой строки, чипов и подсказок больше нет — они налезали на
- * шапку сайта. Поиск идёт на самом сайте; выбранный ролик вернёт в комнату.
- */
-export function BrowseOverlay({ onBack, onYoutube }: BrowseOverlayProps) {
+/** Навигация остаётся на сайте; в комнату попадает только подтверждённое видео. */
+export function BrowseOverlay({ canConfirm, onBack, onYoutube, onConfirm }: BrowseOverlayProps) {
   return (
-    <div className="hw-browse-actions" data-hw-region="browse">
+    <div className="hw-browse-actions">
       <button
         type="button"
-        className="hw-browse-fab"
-        onClick={onBack}
-        aria-label="Вернуться в комнату"
+        className="hw-browse-fab hw-browse-confirm"
+        data-hw-region="browse-confirm"
+        onClick={onConfirm}
+        disabled={!canConfirm}
       >
-        <Icon name="back" size={18} />
-        <span>В комнату</span>
+        <Icon name="video" size={16} />
+        <span>Смотреть в комнате</span>
       </button>
-      <button
-        type="button"
-        className="hw-browse-fab"
-        onClick={onYoutube}
-        aria-label="Открыть YouTube"
-      >
-        <Icon name="play" size={16} />
-        <span>YouTube</span>
-      </button>
+      <div className="hw-browse-row">
+        <button
+          type="button"
+          className="hw-browse-fab"
+          data-hw-region="browse-cancel"
+          onClick={onBack}
+          aria-label="Отменить выбор и вернуться в комнату"
+        >
+          <Icon name="back" size={16} />
+          <span>Отмена</span>
+        </button>
+        <button
+          type="button"
+          className="hw-browse-fab"
+          data-hw-region="browse-youtube"
+          onClick={onYoutube}
+        >
+          <Icon name="play" size={16} />
+          <span>YouTube</span>
+        </button>
+      </div>
     </div>
   );
 }
