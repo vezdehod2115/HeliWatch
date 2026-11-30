@@ -21,6 +21,8 @@
   var REMOTE_GUARD_MS = 800;
   var TIME_UPDATE_MS = 1000;
   var SELECTION_SCAN_MS = 120;
+  var FRAME_REPAIR_MS = 32;
+  var FRAME_PROPERTIES = ['--hw-vx', '--hw-vy', '--hw-vw', '--hw-vh', '--hw-vr'];
   var MIN_SELECTION_AREA = 0.16;
   var lastHref = location.href;
   /* Динамический акцент (§2.5): кадр 16×16 раз в ~1.3 с. */
@@ -52,7 +54,12 @@
     lastTimePost: 0,
     volume: 1,
     frameVideo: null,
-    frameStyle: false,
+    frameStyle: null,
+    frameRoot: null,
+    frameHost: null,
+    frameValues: null,
+    frameObserver: null,
+    frameRepair: null,
     /* PiP: полноэкранный кадр поверх страницы, без панелей сайта. */
     pipMode: false,
     /* Видео-окно комнаты: {x, y, w, h, r} в CSS-пикселях страницы. */
@@ -413,7 +420,7 @@
     }
     detachVideo();
     state.video = video;
-    applyFrameAncestors(video);
+    if (state.frame || state.pipMode) renderFrame();
     if (!video) {
       emitVideo('lost');
       return;
@@ -457,92 +464,168 @@
    * экран, в комнате — центральное окно, вокруг которого React рисует панели.
    * Инжект не перезагружается, позиция обновляется CSS-переменными.
    */
-  function ensureFrameStyle() {
-    if (state.frameStyle) {
-      return;
+  var FRAME_CSS =
+    'html.hw-framed,html.hw-framed body{overflow:hidden !important;}' +
+    'html.hw-framed{background:#06201d !important;}' +
+    'html.hw-framed.hw-pip{background:#000 !important;}' +
+    'html.hw-framed body{background:transparent !important;}' +
+    'html.hw-framed body *:not(.hw-frame-video){visibility:hidden !important;}' +
+    'html.hw-framed body video.hw-frame-video{visibility:visible !important;position:fixed !important;' +
+    'inset:var(--hw-vy) auto auto var(--hw-vx) !important;' +
+    'width:var(--hw-vw) !important;height:var(--hw-vh) !important;' +
+    'min-width:0 !important;min-height:0 !important;max-width:none !important;max-height:none !important;' +
+    'margin:0 !important;padding:0 !important;border:0 !important;box-sizing:border-box !important;' +
+    'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
+    'zoom:1 !important;object-fit:contain !important;object-position:center !important;' +
+    'background:#000 !important;overflow:hidden !important;' +
+    'border-radius:var(--hw-vr) !important;z-index:2147483647 !important;}' +
+    'html.hw-framed video.hw-frame-video::-webkit-media-controls{display:none !important;}' +
+    'html.hw-framed.hw-frame-plain,html.hw-framed .hw-frame-plain{' +
+    'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
+    'filter:none !important;backdrop-filter:none !important;perspective:none !important;contain:none !important;' +
+    'container-type:normal !important;content-visibility:visible !important;will-change:auto !important;' +
+    'clip-path:none !important;mask:none !important;opacity:1 !important;}';
+
+  function ensureFrameStyle(host) {
+    if (!state.frameStyle) {
+      state.frameStyle = document.createElement('style');
+      state.frameStyle.id = '__heliwatch_frame';
     }
-    try {
-      var style = document.createElement('style');
-      style.id = '__heliwatch_frame';
-      style.textContent =
-        'html.hw-framed,html.hw-framed body{overflow:hidden !important;}' +
-        'html.hw-framed{background:#06201d !important;}' +
-        'html.hw-framed.hw-pip{background:#000 !important;}' +
-        'html.hw-framed body{background:transparent !important;}' +
-        'html.hw-framed body *:not(.hw-frame-video){visibility:hidden !important;}' +
-        'html.hw-framed body video.hw-frame-video{visibility:visible !important;position:fixed !important;' +
-        'inset:var(--hw-vy) auto auto var(--hw-vx) !important;' +
-        'width:var(--hw-vw) !important;height:var(--hw-vh) !important;' +
-        'min-width:0 !important;min-height:0 !important;max-width:none !important;max-height:none !important;' +
-        'margin:0 !important;padding:0 !important;border:0 !important;box-sizing:border-box !important;' +
-        'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
-        'zoom:1 !important;object-fit:contain !important;object-position:center !important;' +
-        'background:#000 !important;overflow:hidden !important;' +
-        'border-radius:var(--hw-vr) !important;z-index:2147483647 !important;}' +
-        'html.hw-framed video.hw-frame-video::-webkit-media-controls{display:none !important;}' +
-        'html.hw-framed.hw-frame-plain,html.hw-framed .hw-frame-plain{' +
-        'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
-        'filter:none !important;backdrop-filter:none !important;perspective:none !important;contain:none !important;' +
-        'container-type:normal !important;content-visibility:visible !important;will-change:auto !important;' +
-        'clip-path:none !important;mask:none !important;opacity:1 !important;}';
-      (document.head || document.documentElement).appendChild(style);
-      state.frameStyle = true;
-    } catch (error) {
-      /* старая страница — просто класс, без стиля */
+    var style = state.frameStyle;
+    if (style.textContent !== FRAME_CSS) style.textContent = FRAME_CSS;
+    if (style.parentNode !== host) host.appendChild(style);
+  }
+
+  function frameVideo() {
+    return state.video && state.video.isConnected ? state.video : null;
+  }
+
+  function sameFramePath(video) {
+    if (state.frameVideo !== video) return false;
+    var i = 0;
+    for (var node = video && video.parentElement; node; node = node.parentElement) {
+      if (node !== state.frameAncestors[i++]) return false;
     }
+    return i === state.frameAncestors.length;
   }
 
   function applyFrameAncestors(video) {
-    if (!state.frame && !state.pipMode) video = null;
-    if (state.frameVideo === video && (!video || state.frameAncestors[0] === video.parentElement)) return;
-    if (state.frameVideo) state.frameVideo.classList.remove('hw-frame-video');
-    for (var i = 0; i < state.frameAncestors.length; i += 1) {
-      state.frameAncestors[i].classList.remove('hw-frame-plain');
+    var changed = !sameFramePath(video);
+    if (changed) {
+      if (state.frameVideo && state.frameVideo !== video) state.frameVideo.classList.remove('hw-frame-video');
+      var ancestors = [];
+      // Any ancestor, not just the immediate parent, can establish a fixed containing block.
+      for (var node = video && video.parentElement; node; node = node.parentElement) ancestors.push(node);
+      state.frameAncestors.forEach(function (old) {
+        if (ancestors.indexOf(old) === -1) old.classList.remove('hw-frame-plain');
+      });
+      state.frameAncestors = ancestors;
+      state.frameVideo = video;
     }
-    state.frameAncestors = [];
-    state.frameVideo = video;
-    if (!video) return;
-    video.classList.add('hw-frame-video');
-    // Такие предки создают containing block для position:fixed.
-    for (var node = video.parentElement; node; node = node.parentElement) {
-      node.classList.add('hw-frame-plain');
-      state.frameAncestors.push(node);
+    if (video && !video.classList.contains('hw-frame-video')) video.classList.add('hw-frame-video');
+    state.frameAncestors.forEach(function (node) {
+      if (!node.classList.contains('hw-frame-plain')) node.classList.add('hw-frame-plain');
+    });
+    return changed;
+  }
+
+  function onFrameMutation(records) {
+    if (state.frameRepair !== null) return;
+    var root = state.frameRoot;
+    var style = state.frameStyle;
+    var damaged = root !== document.documentElement || style.parentNode !== (document.head || root);
+    for (var i = 0; i < records.length && !damaged; i += 1) {
+      var record = records[i];
+      var target = record.target;
+      if (target === style || record.type === 'characterData') {
+        damaged = style.textContent !== FRAME_CSS;
+      } else if (record.type === 'childList') {
+        damaged = !sameFramePath(frameVideo());
+      } else if (record.attributeName === 'style') {
+        damaged = FRAME_PROPERTIES.some(function (property, index) {
+          return root.style.getPropertyValue(property) !== state.frameValues[index];
+        });
+      } else if (target === state.frameVideo) {
+        damaged = !target.classList.contains('hw-frame-video');
+      } else {
+        damaged = (target === root && (!root.classList.contains('hw-framed') ||
+          root.classList.contains('hw-pip') !== state.pipMode)) ||
+          (state.frameAncestors.indexOf(target) !== -1 && !target.classList.contains('hw-frame-plain'));
+      }
     }
+    // Site churn and our own writes do not schedule work unless a frame invariant actually broke.
+    if (!damaged) return;
+    state.frameRepair = setTimeout(function () {
+      state.frameRepair = null;
+      // PiP suspends the document-wide media observer; a detached active video still needs a scan.
+      if (state.video && !state.video.isConnected) scan();
+      renderFrame();
+    }, FRAME_REPAIR_MS);
+  }
+
+  function observeFrame(root, host, pathChanged) {
+    var observer = state.frameObserver;
+    if (!observer) {
+      if (typeof MutationObserver === 'undefined') return;
+      observer = state.frameObserver = new MutationObserver(onFrameMutation);
+    } else if (state.frameRoot === root && state.frameHost === host && !pathChanged) {
+      return;
+    }
+    observer.disconnect();
+    observer.observe(document, { childList: true });
+    observer.observe(root, { childList: true, attributeFilter: ['class', 'style'] });
+    if (host !== root) observer.observe(host, { childList: true });
+    observer.observe(state.frameStyle, { childList: true, characterData: true, subtree: true });
+    if (state.frameVideo) observer.observe(state.frameVideo, { attributeFilter: ['class'] });
+    state.frameAncestors.forEach(function (node) {
+      if (node !== root) observer.observe(node, { childList: true, attributeFilter: ['class'] });
+    });
+  }
+
+  function clearFrameRoot(root) {
+    root.classList.remove('hw-framed');
+    root.classList.remove('hw-pip');
+    FRAME_PROPERTIES.forEach(function (property) { root.style.removeProperty(property); });
   }
 
   function renderFrame() {
+    clearTimeout(state.frameRepair);
+    state.frameRepair = null;
     var root = document.documentElement;
     var frame = state.frame;
-    if (!frame && !state.pipMode) {
-      root.classList.remove('hw-framed');
-      root.classList.remove('hw-pip');
+    if (!root || (!frame && !state.pipMode)) {
+      if (state.frameObserver) state.frameObserver.disconnect();
+      if (state.frameRoot) clearFrameRoot(state.frameRoot);
+      state.frameObserver = state.frameRoot = state.frameHost = state.frameValues = null;
       applyFrameAncestors(null);
       return;
     }
-    ensureFrameStyle();
-    root.classList.add('hw-framed');
+    if (state.frameRoot && state.frameRoot !== root) clearFrameRoot(state.frameRoot);
+    var host = document.head || root;
+    ensureFrameStyle(host);
+    if (!root.classList.contains('hw-framed')) root.classList.add('hw-framed');
+    if (root.classList.contains('hw-pip') !== state.pipMode) root.classList.toggle('hw-pip', state.pipMode);
     var viewport = window.visualViewport;
     var left = viewport ? viewport.offsetLeft : 0;
     var top = viewport ? viewport.offsetTop : 0;
+    var values;
     if (state.pipMode) {
-      root.classList.add('hw-pip');
-      root.style.setProperty('--hw-vx', left + 'px');
-      root.style.setProperty('--hw-vy', top + 'px');
-      root.style.setProperty('--hw-vw', viewport ? viewport.width + 'px' : '100vw');
-      root.style.setProperty('--hw-vh', viewport ? viewport.height + 'px' : '100vh');
-      root.style.setProperty('--hw-vr', '0px');
+      values = [left + 'px', top + 'px', viewport ? viewport.width + 'px' : '100vw',
+        viewport ? viewport.height + 'px' : '100vh', '0px'];
     } else {
-      root.classList.remove('hw-pip');
       // Layout viewport сайта может отличаться от viewport React; пересчитываем
       // исходную рамку и при масштабировании или сдвиге visual viewport.
       var ratio = frame.dpr / ((window.devicePixelRatio || 1) * (viewport && viewport.scale || 1));
-      root.style.setProperty('--hw-vx', (left + frame.x * ratio) + 'px');
-      root.style.setProperty('--hw-vy', (top + frame.y * ratio) + 'px');
-      root.style.setProperty('--hw-vw', (frame.w * ratio) + 'px');
-      root.style.setProperty('--hw-vh', (frame.h * ratio) + 'px');
-      root.style.setProperty('--hw-vr', (frame.r * ratio) + 'px');
+      values = [(left + frame.x * ratio) + 'px', (top + frame.y * ratio) + 'px',
+        (frame.w * ratio) + 'px', (frame.h * ratio) + 'px', (frame.r * ratio) + 'px'];
     }
-    applyFrameAncestors(state.video);
+    FRAME_PROPERTIES.forEach(function (property, index) {
+      if (root.style.getPropertyValue(property) !== values[index]) root.style.setProperty(property, values[index]);
+    });
+    state.frameValues = values;
+    observeFrame(root, host, applyFrameAncestors(frameVideo()));
+    state.frameRoot = root;
+    state.frameHost = host;
   }
 
   function setPipMode(on) {

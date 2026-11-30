@@ -456,8 +456,8 @@ function backgroundTone(base: Rgb, color: Rgb, weight: number): string {
 /** Общие точки градиента, из которых CSS выводит оттенки фона и панелей. */
 export function accentCssVariables(accent: AccentColor): Record<string, string> {
   return {
-    '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, accent.rgb, 0.22),
-    '--hw-ambient-end': backgroundTone({ r: 4, g: 8, b: 14 }, accent.rgb, 0.06),
+    '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, accent.rgb, 0.17),
+    '--hw-ambient-end': backgroundTone({ r: 4, g: 8, b: 14 }, accent.rgb, 0.045),
   };
 }
 

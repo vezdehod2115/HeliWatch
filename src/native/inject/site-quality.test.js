@@ -12,7 +12,7 @@ function element() {
     removeEventListener(type) { listeners.delete(type); },
     emit(type) { listeners.get(type)?.({ type }); },
     classList: { add: classes.add.bind(classes), remove: classes.delete.bind(classes), contains: classes.has.bind(classes) },
-    style: { setProperty() {} },
+    style: { getPropertyValue() { return ''; }, setProperty() {}, removeProperty() {} },
     appendChild() {},
   };
 }

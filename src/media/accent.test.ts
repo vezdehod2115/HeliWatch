@@ -107,8 +107,8 @@ describe('акцент: события и CSS', () => {
 
   it('меняет общие точки фона и панелей, а не фирменный цвет действий', () => {
     expect(accentCssVariables(FALLBACK_ACCENT)).toEqual({
-      '--hw-ambient-start': '#1f3e39',
-      '--hw-ambient-end': '#0a1619',
+      '--hw-ambient-start': '#1a3330',
+      '--hw-ambient-end': '#091216',
     });
     const red = accentCssVariables(correctAccent({ r: 210, g: 40, b: 40 }));
     const blue = accentCssVariables(correctAccent({ r: 30, g: 60, b: 220 }));
@@ -137,11 +137,13 @@ describe('акцент: события и CSS', () => {
     }
   });
 
-  it('обе точки градиента читаются даже с приглушённым текстом', () => {
+  it('даже самый яркий кадр даёт тёмное оформление с запасом контраста', () => {
     const dim = hexToRgb('#9ab6ae')!;
     // Белый ограничивает максимальную яркость по каждому RGB-каналу.
-    for (const hex of Object.values(accentCssVariables({ ...FALLBACK_ACCENT, rgb: { r: 255, g: 255, b: 255 } }))) {
-      expect(contrastRatio(hexToRgb(hex)!, dim)).toBeGreaterThanOrEqual(4.5);
+    const brightest = accentCssVariables({ ...FALLBACK_ACCENT, rgb: { r: 255, g: 255, b: 255 } });
+    expect(brightest).toEqual({ '--hw-ambient-start': '#32353a', '--hw-ambient-end': '#0f1319' });
+    for (const hex of Object.values(brightest)) {
+      expect(contrastRatio(hexToRgb(hex)!, dim)).toBeGreaterThanOrEqual(5.5);
     }
   });
 

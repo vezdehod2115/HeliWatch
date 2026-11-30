@@ -3,6 +3,7 @@ import { BottomBar } from '../site/BottomBar';
 import { TopBar } from '../site/TopBar';
 import { RoomBar } from './RoomBar';
 import { VideoWindow, type VideoWindowRect } from './VideoWindow';
+import { siteWindowRect } from './videoWindowGeometry';
 import { RoomBackdrop } from './RoomBackdrop';
 import { RoomQueue } from './RoomQueue';
 import { BrowseOverlay } from './BrowseOverlay';
@@ -310,7 +311,6 @@ export function RoomScreen({
     replay: boolean;
   } | null>(null);
   const guestSiteSyncUrl = useRef('');
-  const lastRectRef = useRef<VideoWindowRect | null>(null);
   const nextQueueRef = useRef<() => void>(() => undefined);
   const chatOpenedOnce = useRef(false);
 
@@ -1578,13 +1578,6 @@ export function RoomScreen({
           typeof event.data === 'object' && event.data !== null
             ? (event.data as Record<string, unknown>)
             : {};
-        if (event.event === 'hook-ready') {
-          if (lastRectRef.current) {
-            lastWindowSig.current = '';
-            handleWindowRect(lastRectRef.current);
-          }
-          return;
-        }
         if (event.event === 'note' && queueLaunch.current?.playRequested) queueLaunch.current = null;
         if (event.event !== 'video' || queueLaunch.current || guestSiteSyncUrl.current) return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
@@ -2235,9 +2228,7 @@ export function RoomScreen({
       replay: sameSiteQueueUrl(item.url, lastPublishedUrl.current),
     };
     lastPublishedUrl.current = item.url;
-    setWindowRect(null);
     setQueueOpen(false);
-    lastWindowSig.current = '';
     // Источник уже передан участникам до запуска в WebView плеера.
     void siteRef.current.openUrl(item.url);
     notifyRef.current(`Открываем: ${item.title}`);
@@ -2322,20 +2313,25 @@ export function RoomScreen({
     void closeBrowseSite(search.id);
     setCandidateHref(null);
     setBrowse(false);
-    lastWindowSig.current = '';
     if (restoreChat) useChatStore.getState().setOpen(chatBeforeBrowse.current);
   };
 
-  const handleWindowRect = useCallback((rect: VideoWindowRect): void => {
-    lastRectRef.current = rect;
+  const handleWindowRect = useCallback((rect: VideoWindowRect | null): void => {
     if (roomMediaStopped.current || modeRef.current !== 'site' || browseRef.current) return;
+    if (!rect) {
+      // Don't punch a hole for a collapsed box, or expose the whole site by clearing the native clip.
+      setWindowRect(null);
+      return;
+    }
+    setWindowRect((previous) => previous?.x === rect.x && previous.y === rect.y &&
+      previous.w === rect.w && previous.h === rect.h ? previous : rect);
     const radius = fullscreenRef.current ? 0 : WINDOW_RADIUS;
-    const dpr = window.devicePixelRatio || 1;
-    const signature = `${rect.x}:${rect.y}:${rect.w}:${rect.h}:${radius}:${dpr}`;
+    const frame = siteWindowRect(rect, window.devicePixelRatio, window.visualViewport);
+    const signature = `${frame.x}:${frame.y}:${frame.w}:${frame.h}:${radius}:${frame.dpr}`;
     if (signature === lastWindowSig.current) return;
     lastWindowSig.current = signature;
-    setWindowRect(rect);
-    void sendSiteCommand({ cmd: 'setWindow', on: true, ...rect, radius, dpr });
+    // The native player keeps the latest rect across documents; hook-ready never replays old React layout.
+    void sendSiteCommand({ cmd: 'setWindow', on: true, ...frame, radius });
   }, []);
 
   const handleWindowTap = (): void => {
@@ -2395,7 +2391,7 @@ export function RoomScreen({
       {/* Закрываем сайт зелёным фоном: прозрачным остаётся только окно видео.
           В поиске сайт показывается целиком, поэтому фон не рендерим. */}
       {snapshot.mode === 'site' && !pipActive && !browse && !fullscreen && (
-        <RoomBackdrop hole={siteVideo.found ? windowRect : null} />
+        <RoomBackdrop hole={!waiting && siteVideo.found ? windowRect : null} />
       )}
 
       {!pipActive && !browse && !fullscreen && (
@@ -2690,7 +2686,6 @@ export function RoomScreen({
           onSeek={seekBy}
           onSeekTo={(seconds) => applyAndReport({ kind: 'seek', t: seconds })}
           onRate={setRate}
-           onOpenQuality={quality.enabled ? quality.show : undefined}
           onReload={site.reload}
           onSyncToMe={syncToMe}
           canSync={snapshot.phase === 'joined' && found}

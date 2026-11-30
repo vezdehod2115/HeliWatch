@@ -8,15 +8,16 @@ import type { SiteQualityController } from './useSiteQuality';
 
 const noop = () => undefined;
 const windowProps = {
-  found: true, playing: true, time: 2, duration: 20, title: 'Видео',
+  found: true, playing: true, time: 2, duration: 20, title: 'Тестовый ролик',
   controlsOpen: false, queueCount: 0, browserAvailable: false,
   onRect: noop, onTap: noop, onToggleControls: noop, onTogglePlay: noop, onSeekTo: noop,
   onSeekBy: noop, onSearch: noop, onQueue: noop, onAddToQueue: noop, onOpenQuality: noop,
+  onToggleFullscreen: noop,
 };
 const bottomProps = {
   view: { found: true, playing: true, time: 2, duration: 20, rate: 1 },
   label: 'Видео', collapsed: false, canSync: false, onToggleCollapsed: noop, onTogglePlay: noop,
-  onSeek: noop, onSeekTo: noop, onRate: noop, onSyncToMe: noop, onOpenQuality: noop,
+  onSeek: noop, onSeekTo: noop, onRate: noop, onSyncToMe: noop,
 };
 const initial = createQualityDialog(1, 'https://m.youtube.com/watch?v=a');
 const ready = {
@@ -30,22 +31,33 @@ const dialog = (state: SiteQualityController['state'], open = true) => renderToS
 );
 
 describe('элементы управления локальным качеством', () => {
-  it('показывает кнопку хосту и гостю даже без панели транспорта, в том числе поверх fullscreen', () => {
-    const host = renderToStaticMarkup(<VideoWindow {...windowProps} isHost viewOnly={false} />);
-    const guest = renderToStaticMarkup(<VideoWindow {...windowProps} isHost={false} viewOnly fullscreen />);
-    expect(host).toContain('aria-label="Качество видео"');
-    expect(guest).toContain('aria-label="Качество видео"');
-    expect(guest).toContain('is-fullscreen');
-    expect(guest).not.toContain('hw-videowindow-controls');
-    expect(renderToStaticMarkup(<VideoWindow {...windowProps} found={false} isHost viewOnly={false} />))
-      .not.toContain('aria-label="Качество видео"');
+  it.each([false, true])('название, качество и переключатель видны только вместе с панелью (fullscreen=%s)', (fullscreen) => {
+    const fullLabel = fullscreen ? 'Выйти из полного экрана' : 'На весь экран';
+    for (const isHost of [true, false]) {
+      const hidden = renderToStaticMarkup(<VideoWindow {...windowProps} isHost={isHost} viewOnly={false} fullscreen={fullscreen} />);
+      const open = renderToStaticMarkup(<VideoWindow {...windowProps} controlsOpen isHost={isHost} viewOnly={false} fullscreen={fullscreen} />);
+      for (const marker of ['Тестовый ролик', 'aria-label="Качество видео"', `aria-label="${fullLabel}"`, 'hw-videowindow-controls']) {
+        expect(hidden).not.toContain(marker);
+        expect(open).toContain(marker);
+      }
+    }
   });
 
-  it('в нижней панели выбор локален для сайта, даже если транспорт заблокирован', () => {
-    expect(renderToStaticMarkup(<BottomBar {...bottomProps} mode="site" viewOnly />)).toContain('aria-haspopup="dialog"');
-    for (const mode of ['local', 'stream'] as const) {
+  it('не дублирует качество в нижней панели и не показывает управление у пустого или пассивного окна', () => {
+    for (const mode of ['site', 'local', 'stream'] as const) {
       expect(renderToStaticMarkup(<BottomBar {...bottomProps} mode={mode} />)).not.toContain('aria-haspopup="dialog"');
     }
+    expect(renderToStaticMarkup(<VideoWindow {...windowProps} found={false} controlsOpen isHost viewOnly={false} />))
+      .not.toContain('aria-label="Качество видео"');
+    expect(renderToStaticMarkup(<VideoWindow {...windowProps} controlsOpen isHost={false} viewOnly />))
+      .not.toContain('hw-videowindow-top');
+  });
+
+  it('оставляет кнопку запуска у видео на паузе, не открывая остальные элементы', () => {
+    const html = renderToStaticMarkup(<VideoWindow {...windowProps} playing={false} isHost viewOnly={false} />);
+    expect(html).toContain('aria-label="Играть"');
+    expect(html).not.toContain('hw-videowindow-top');
+    expect(html).not.toContain('hw-videowindow-controls');
   });
 
   it('тап по кнопке не сворачивает транспорт окна видео', () => {

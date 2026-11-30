@@ -1,7 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import { Icon } from '../../app/icons';
 import { formatTime, type PlaybackView } from '../../app/playback';
-import { SiteQualityButton } from './quality/SiteQuality';
 
 interface BottomBarProps {
   view: PlaybackView;
@@ -15,7 +14,6 @@ interface BottomBarProps {
   onSeekTo: (seconds: number) => void;
   onRate: (rate: number) => void;
   onReload?: () => void;
-  onOpenQuality?: () => void;
   /** «Синхронизировать ко мне»: взять управление и разослать своё время. */
   onSyncToMe: () => void;
   canSync: boolean;
@@ -38,7 +36,6 @@ export function BottomBar({
   onSeekTo,
   onRate,
   onReload,
-  onOpenQuality,
   onSyncToMe,
   canSync,
   driverLabel,
@@ -95,7 +92,6 @@ export function BottomBar({
                 эфир
               </span>
             )}
-            {mode === 'site' && found && onOpenQuality && <SiteQualityButton onOpen={onOpenQuality} />}
             <button
               type="button"
               className="hw-collapsebtn"

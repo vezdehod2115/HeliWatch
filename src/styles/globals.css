@@ -335,6 +335,7 @@
     transform var(--duration-base) var(--ease-hw),
     border-radius var(--duration-base) var(--ease-hw),
     padding var(--duration-base) var(--ease-hw);
+  background: linear-gradient(var(--hw-gradient-angle), var(--hw-player-shade), var(--hw-player-scrim));
 }
 
 .hw-bottombar.is-collapsed {
@@ -1221,7 +1222,7 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--hw-surface-gradient);
+  background: var(--hw-player-shade);
   border: 1px solid var(--hw-surface-line-strong);
   color: var(--color-hw-accent);
   box-shadow: var(--shadow-hw-glow);
@@ -1238,9 +1239,9 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: 999px;
-  background: var(--hw-surface-gradient);
+  background: var(--hw-player-shade);
   border: 1px solid var(--hw-surface-line);
-  color: var(--color-hw-muted);
+  color: var(--color-hw-ink);
   font-size: 11px;
   pointer-events: auto;
 }
@@ -2280,9 +2281,9 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: 999px;
-  background: var(--hw-surface-gradient);
+  background: var(--hw-player-shade);
   border: 1px solid var(--hw-surface-line);
-  color: var(--color-hw-muted);
+  color: var(--color-hw-ink);
   font-size: 11px;
   pointer-events: none;
 }
@@ -3557,15 +3558,12 @@
 }
 
 .hw-videowindow.is-fullscreen .hw-videowindow-controls {
-  left: calc(var(--hw-safe-left) + 8px);
-  right: calc(var(--hw-safe-right) + 8px);
-  bottom: calc(var(--hw-safe-bottom) + 8px);
-  max-width: 560px;
-  margin-inline: auto;
+  padding: 22px calc(10px + var(--hw-safe-right)) calc(8px + var(--hw-safe-bottom))
+    calc(10px + var(--hw-safe-left));
 }
 
 .hw-videowindow.is-fullscreen .hw-videowindow-top {
-  padding: calc(8px + var(--hw-safe-top)) calc(10px + var(--hw-safe-right)) 8px
+  padding: calc(8px + var(--hw-safe-top)) calc(10px + var(--hw-safe-right)) 16px
     calc(10px + var(--hw-safe-left));
 }
 
@@ -3587,7 +3585,7 @@
   width: 38px;
   height: 38px;
   border-radius: 999px;
-  background: var(--hw-surface-gradient);
+  background: var(--hw-player-shade);
   border: 1px solid var(--hw-surface-line-strong);
   color: var(--color-hw-ink);
   box-shadow: var(--shadow-hw-panel);
@@ -3662,24 +3660,21 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 8px 10px 16px;
+  background: linear-gradient(180deg, var(--hw-player-shade) 66%, transparent);
   pointer-events: none;
 }
 
 .hw-videowindow-title {
-  flex: 0 1 auto;
+  flex: 1;
   min-width: 0;
-  margin-right: auto;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--hw-surface-line);
-  background: var(--hw-surface-gradient);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11.5px;
   font-weight: 650;
   color: #eaf7f2;
+  text-shadow: 0 1px 3px #000;
 }
 
 .hw-videowindow-chip {
@@ -3690,7 +3685,7 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 999px;
-  background: var(--hw-surface-gradient);
+  background: var(--hw-player-shade);
   border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-accent);
   font-size: 10.5px;
@@ -3705,7 +3700,7 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--hw-surface-gradient);
+  background: var(--hw-player-shade);
   border: 1px solid var(--hw-surface-line-strong);
   color: var(--color-hw-accent);
   box-shadow: var(--shadow-hw-glow);
@@ -3713,16 +3708,14 @@
 
 .hw-videowindow-controls {
   position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 6px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px 8px 5px;
-  border-radius: var(--radius-hw-xs);
-  border: 1px solid var(--hw-surface-line);
-  background: var(--hw-surface-gradient);
+  padding: 22px 10px 8px;
+  background: linear-gradient(0deg, var(--hw-player-scrim), var(--hw-player-fade) 60%, transparent);
   pointer-events: auto;
 }
 
@@ -3742,6 +3735,7 @@
   height: 34px;
   padding: 0 12px;
   font-size: 11.5px;
+  background: var(--hw-player-shade);
 }
 
 .hw-videowindow-playbtn {

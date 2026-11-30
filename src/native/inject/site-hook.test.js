@@ -27,6 +27,7 @@ class Target {
 
 function element(properties = {}) {
   const classes = new Set();
+  const declarations = new Map();
   return Object.assign(new Target(), {
     classList: {
       add: (name) => classes.add(name),
@@ -34,8 +35,14 @@ function element(properties = {}) {
       contains: (name) => classes.has(name),
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
     },
-    style: { setProperty: vi.fn(), removeProperty: vi.fn() },
-    appendChild: vi.fn(),
+    style: {
+      getPropertyValue: (name) => declarations.get(name) ?? '',
+      setProperty: vi.fn((name, value) => declarations.set(name, value)),
+      removeProperty: (name) => declarations.delete(name),
+    },
+    appendChild: vi.fn(function (child) {
+      child.parentNode = child.parentElement = this;
+    }),
   }, properties);
 }
 
@@ -75,6 +82,27 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     querySelectorAll: (selector) => selector === 'video' || selector === 'video,audio' ? videos : [],
     createElement: () => element({ getContext: () => null }),
   });
+  document.head.parentElement = document.body.parentElement = document.documentElement;
+  const observers = [];
+  class Observer {
+    targets = new Map();
+    constructor(notify) { this.notify = notify; observers.push(this); }
+    observe(target, options) { this.targets.set(target, options); }
+    disconnect() { this.targets.clear(); }
+  }
+  const mutate = (...records) => {
+    for (const observer of observers) {
+      const observed = records.filter(({ type, target, attributeName }) => {
+        for (let node = target; node; node = node.parentElement) {
+          const options = observer.targets.get(node);
+          if (!options || (node !== target && !options.subtree)) continue;
+          if (type === 'attributes' ? options.attributeFilter?.includes(attributeName) : options[type]) return true;
+        }
+        return false;
+      });
+      if (observed.length) observer.notify(observed);
+    }
+  };
   const window = Object.assign(new Target(), {
     innerWidth: 400,
     innerHeight: 800,
@@ -94,10 +122,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     setTimeout,
     clearTimeout,
     setInterval,
-    MutationObserver: class {
-      observe() {}
-      disconnect() {}
-    },
+    MutationObserver: Observer,
   });
   const hook = window.__heliwatch;
   return {
@@ -106,6 +131,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     location,
     hook,
     messages,
+    mutate,
     browse: (on = true) => hook.apply({ cmd: 'setBrowse', on }),
     confirm: (expectedHref = location.href) => hook.apply({ cmd: 'confirmSelection', href: expectedHref }),
     availability: () => messages.filter((message) => message.t === 'selection').at(-1),
@@ -369,11 +395,107 @@ describe('кадрирование и звук через site-hook', () => {
     const replacement = video();
     main.isConnected = false;
     videos.splice(1, 1, replacement);
-    page.hook.probe();
+    page.mutate({ type: 'childList', target: page.document.body });
     expect([main, preview, replacement].filter(framed)).toEqual([replacement]);
     expect(player.classList.contains('hw-frame-plain')).toBe(false);
     expect(page.hook.apply({ cmd: 'setWindow', on: false })).toBe(true);
     expect(framed(replacement)).toBe(false);
+  });
+
+  it('чинит весь путь предков при переносе обёртки, не привязывая видео заново', () => {
+    const oldBranch = element();
+    const nextBranch = element();
+    const wrapper = element({ parentElement: oldBranch });
+    const clip = video({ parentElement: wrapper });
+    const page = load({ videos: [clip] });
+    oldBranch.parentElement = nextBranch.parentElement = page.document.body;
+    expect(page.hook.apply(frame)).toBe(true);
+    expect(oldBranch.classList.contains('hw-frame-plain')).toBe(true);
+    const found = () => page.messages.filter(({ event }) => event === 'found');
+    const initial = found().length;
+
+    wrapper.parentElement = nextBranch; // video.parentElement is unchanged.
+    page.mutate({ type: 'childList', target: oldBranch });
+    vi.advanceTimersByTime(40);
+    expect(oldBranch.classList.contains('hw-frame-plain')).toBe(false);
+    expect(nextBranch.classList.contains('hw-frame-plain')).toBe(true);
+    expect(clip.parentElement).toBe(wrapper);
+    expect(clip.classList.contains('hw-frame-video')).toBe(true);
+    expect(found()).toHaveLength(initial);
+    expect(clip.listeners.get('loadedmetadata')).toHaveLength(1);
+  });
+
+  it('восстанавливает классы и CSS после сброса, игнорирует посторонние мутации и отменяет работу при выходе', () => {
+    const wrapper = element();
+    const clip = video({ parentElement: wrapper });
+    const page = load({ videos: [clip] });
+    const root = page.document.documentElement;
+    wrapper.parentElement = page.document.body;
+    expect(page.hook.apply(frame)).toBe(true);
+    const [style] = page.document.head.appendChild.mock.calls[0];
+    const css = style.textContent;
+    const baseline = vi.getTimerCount();
+    page.mutate({ type: 'attributes', target: wrapper, attributeName: 'class' },
+      { type: 'childList', target: wrapper });
+    expect(vi.getTimerCount()).toBe(baseline);
+
+    style.textContent = '';
+    style.parentNode = style.parentElement = null;
+    root.classList.remove('hw-framed');
+    root.style.removeProperty('--hw-vx');
+    root.style.setProperty('color', 'red');
+    wrapper.classList.remove('hw-frame-plain');
+    clip.classList.remove('hw-frame-video');
+    const resetRecords = [
+      { type: 'childList', target: page.document.head },
+      { type: 'attributes', target: root, attributeName: 'style' },
+      { type: 'attributes', target: clip, attributeName: 'class' },
+    ];
+    page.mutate(...resetRecords);
+    page.mutate(...resetRecords);
+    expect(vi.getTimerCount()).toBe(baseline + 1);
+    vi.advanceTimersByTime(40);
+    expect(style.parentNode).toBe(page.document.head);
+    expect(style.textContent).toBe(css);
+    expect(root.classList.contains('hw-framed')).toBe(true);
+    expect(root.style.getPropertyValue('--hw-vx')).toBe('20px');
+    expect(wrapper.classList.contains('hw-frame-plain')).toBe(true);
+    expect(clip.classList.contains('hw-frame-video')).toBe(true);
+    page.mutate(...resetRecords); // The same observer notifications from our own writes are inert.
+    expect(vi.getTimerCount()).toBe(baseline);
+
+    style.textContent = '';
+    page.mutate({ type: 'childList', target: style });
+    expect(vi.getTimerCount()).toBe(baseline + 1);
+    vi.advanceTimersByTime(40);
+    expect(style.textContent).toBe(css);
+
+    root.classList.remove('hw-framed');
+    page.mutate({ type: 'attributes', target: root, attributeName: 'class' });
+    expect(vi.getTimerCount()).toBe(baseline + 1);
+    expect(page.hook.apply({ cmd: 'setWindow', on: false })).toBe(true);
+    vi.advanceTimersByTime(40);
+    expect(vi.getTimerCount()).toBe(baseline);
+    expect(root.classList.contains('hw-framed')).toBe(false);
+    expect(root.style.getPropertyValue('--hw-vx')).toBe('');
+    expect(root.style.getPropertyValue('color')).toBe('red');
+    expect(clip.classList.contains('hw-frame-video')).toBe(false);
+  });
+
+  it('находит замену активного кадра в PiP без общего наблюдения за страницей', () => {
+    const wrapper = element();
+    const clip = video({ parentElement: wrapper });
+    const videos = [clip];
+    const page = load({ videos });
+    wrapper.parentElement = page.document.body;
+    expect(page.hook.setPip(true)).toBe(true);
+    clip.isConnected = false;
+    const replacement = video({ parentElement: wrapper });
+    videos[0] = replacement;
+    page.mutate({ type: 'childList', target: wrapper });
+    vi.advanceTimersByTime(40);
+    expect(clip.classList.contains('hw-frame-video')).toBe(false);
+    expect(replacement.classList.contains('hw-frame-video')).toBe(true);
   });
 
   it('считает исходную рамку заново при движении и зуме, в PiP берёт весь visualViewport', () => {

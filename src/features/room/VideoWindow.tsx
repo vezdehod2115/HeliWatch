@@ -1,14 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Icon } from '../../app/icons';
 import { formatTime } from '../../app/playback';
 import { SiteQualityButton } from '../site/quality/SiteQuality';
+import { observeVideoWindow, type VideoWindowRect } from './videoWindowGeometry';
 
-export interface VideoWindowRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+export type { VideoWindowRect } from './videoWindowGeometry';
 
 interface VideoWindowProps {
   /** На странице нашлось видео: в окне показывается кадр сайта. */
@@ -25,7 +21,7 @@ interface VideoWindowProps {
   browserAvailable: boolean;
   /** Полноэкранный просмотр: окно занимает весь экран комнаты. */
   fullscreen?: boolean;
-  onRect: (rect: VideoWindowRect) => void;
+  onRect: (rect: VideoWindowRect | null) => void;
   /** Тап по окну: открыть поиск (пусто) или показать/скрыть панель. */
   onTap: () => void;
   onToggleControls: () => void;
@@ -78,38 +74,11 @@ export function VideoWindow({
   const controlsVisible = found && controlsOpen && !viewOnly;
   const locked = viewOnly || !found;
 
-  // Прямоугольник окна в CSS-пикселях страницы: по нему page-hook ставит <video>.
-  useEffect(() => {
+  // Read the committed layout before painting the hole, including when only the fullscreen class changed.
+  useLayoutEffect(() => {
     const element = boxRef.current;
-    if (!element) {
-      return;
-    }
-    const report = (): void => {
-      const rect = element.getBoundingClientRect();
-      if (rect.width < 2 || rect.height < 2) {
-        return;
-      }
-      onRect({ x: rect.left, y: rect.top, w: rect.width, h: rect.height });
-    };
-    const observer =
-      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(report);
-    observer?.observe(element);
-    if (element.parentElement) observer?.observe(element.parentElement);
-    window.addEventListener('resize', report);
-    window.addEventListener('scroll', report, true);
-    window.visualViewport?.addEventListener('resize', report);
-    window.visualViewport?.addEventListener('scroll', report);
-    report();
-    const timer = window.setTimeout(report, 250);
-    return () => {
-      window.clearTimeout(timer);
-      observer?.disconnect();
-      window.removeEventListener('resize', report);
-      window.removeEventListener('scroll', report, true);
-      window.visualViewport?.removeEventListener('resize', report);
-      window.visualViewport?.removeEventListener('scroll', report);
-    };
-  }, [onRect]);
+    return element ? observeVideoWindow(element, onRect) : undefined;
+  }, [onRect, fullscreen]);
 
   const commitSeek = (): void => {
     if (dragValue !== null && !locked) {
@@ -168,37 +137,39 @@ export function VideoWindow({
 
       {found && (
         <>
-          <div className="hw-videowindow-top">
-            <span className="hw-videowindow-title">{title || 'Видео'}</span>
-            {onOpenQuality && <SiteQualityButton onOpen={onOpenQuality} />}
-            {onToggleFullscreen ? (
-              <button
-                type="button"
-                className="hw-videowindow-chip hw-videowindow-fullbtn"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onToggleFullscreen();
-                }}
-                aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}
-                title={fullscreen ? 'Свернуть' : 'На весь экран'}
-              >
-                <Icon name={fullscreen ? 'minimize' : 'maximize'} size={14} />
-              </button>
-            ) : null}
-            {queueCount > 0 ? (
-              <button
-                type="button"
-                className="hw-videowindow-chip"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onQueue();
-                }}
-                aria-label="Очередь видео"
-              >
-                <Icon name="list" size={13} /> {queueCount}
-              </button>
-            ) : null}
-          </div>
+          {controlsVisible && (
+            <div className="hw-videowindow-top">
+              <span className="hw-videowindow-title">{title || 'Видео'}</span>
+              {onOpenQuality && <SiteQualityButton onOpen={onOpenQuality} />}
+              {onToggleFullscreen ? (
+                <button
+                  type="button"
+                  className="hw-videowindow-chip hw-videowindow-fullbtn"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onToggleFullscreen();
+                  }}
+                  aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}
+                  title={fullscreen ? 'Свернуть' : 'На весь экран'}
+                >
+                  <Icon name={fullscreen ? 'minimize' : 'maximize'} size={14} />
+                </button>
+              ) : null}
+              {queueCount > 0 ? (
+                <button
+                  type="button"
+                  className="hw-videowindow-chip"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onQueue();
+                  }}
+                  aria-label="Очередь видео"
+                >
+                  <Icon name="list" size={13} /> {queueCount}
+                </button>
+              ) : null}
+            </div>
+          )}
 
           {!playing && !controlsVisible ? (
             <button

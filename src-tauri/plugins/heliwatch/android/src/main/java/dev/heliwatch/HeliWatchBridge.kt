@@ -53,6 +53,7 @@ object HeliWatchBridge {
   private var activityRef: WeakReference<AppCompatActivity>? = null
   private var containerRef: HeliWatchContainer? = null
   private var siteRef: WebView? = null
+  private val siteFrames = SiteFrameDelivery()
   private data class BrowsePage(val id: String, val view: WebView)
   private var browsePage: BrowsePage? = null
   private var tauriRef: WebView? = null
@@ -247,6 +248,7 @@ object HeliWatchBridge {
 
   /** The lower WebView survives React routes, so hiding it does not stop its media. */
   private fun closeSitePage() {
+    siteFrames.reset()
     val site = siteRef ?: return
     containerRef?.setSiteFrame(null)
     if (siteQuiescent) return
@@ -355,12 +357,25 @@ object HeliWatchBridge {
       siteRef ?: return
     }
     if (name == "setWindow") {
-      containerRef?.setSiteFrame(if (cmd.optBoolean("on")) siteFrame(cmd, target) else null)
+      val clip = if (cmd.optBoolean("on")) siteFrame(cmd, target) ?: return else null
+      siteFrames.desired = cmd.toString()
+      containerRef?.setSiteFrame(clip)
+      applySiteWindow(target)
+      return
     }
     val json = cmd.toString()
     val script =
       "(function(){try{return !!(window.__heliwatch&&window.__heliwatch.apply($json));}catch(e){return false;}})();"
     target.evaluateJavascript(script, null)
+  }
+
+  private fun applySiteWindow(site: WebView) {
+    val cmd = siteFrames.readyCommand ?: return
+    if (siteQuiescent) return
+    val document = siteFrames.document
+    // An evaluate queued before navigation must not apply to a different document's hook.
+    val script = "window.__heliwatchFrameDocument===$document&&window.__heliwatch.apply($cmd);"
+    site.evaluateJavascript(script, null)
   }
 
   private fun siteFrame(cmd: JSObject, site: WebView): Rect? {
@@ -398,6 +413,7 @@ object HeliWatchBridge {
 
   fun onPageStarted(webView: WebView, url: String?) {
     if (!isCurrentSite(webView) || (isBlankSite(webView) && url != BLANK_SITE_URL)) return
+    if (webView === siteRef) siteFrames.beginDocument()
     emitNav(webView, url, loading = true)
   }
 
@@ -515,10 +531,22 @@ object HeliWatchBridge {
       callback.onCustomViewHidden()
       return
     }
-    if (SessionState.roomActive && SessionState.mode == "site" && container.hasSiteFrame) {
-      // Use the room's fullscreen window for shared video, so chat and controls remain available.
+    if (SessionState.roomActive && SessionState.mode == "site") {
+      // A temporarily missing clip (navigation/rotation) isn't a reason to cover React with a custom view.
+      val document = siteFrames.document
+      val roomId = SessionState.roomId
       callback.onCustomViewHidden()
-      emitEvent(JSObject().apply { put("t", "room-fullscreen") })
+      if (siteFrames.ready && container.hasSiteFrame) {
+        mainHandler.post {
+          if (!siteQuiescent && containerRef === container && !container.isBrowsing && container.hasSiteFrame &&
+            siteFrames.ready && siteFrames.document == document && SessionState.roomId == roomId &&
+            activityRef?.get()?.isInPictureInPictureMode != true) {
+            pluginRef?.takeIf { it.hasSiteListener() }?.trigger(
+              HeliWatchPlugin.EVENT, JSObject().put("t", "room-fullscreen"),
+            )
+          }
+        }
+      }
       return
     }
     container.showFullscreen(view, callback)
@@ -530,7 +558,8 @@ object HeliWatchBridge {
   }
 
   fun hideFullscreen() {
-    containerRef?.hideFullscreen()
+    val container = containerRef?.takeIf { it.isFullscreen } ?: return
+    container.hideFullscreen()
     updateFullscreenUi()
     emitEvent(JSObject().apply {
       put("t", "fullscreen")
@@ -953,11 +982,19 @@ object HeliWatchBridge {
     val source = hookSource ?: return
     if (!isCurrentSite(webView)) return
     val search = webView === browsePage?.view
-    val script = PageHook.wrap("window.__heliwatchSearch = $search;\n$source")
+    val document = siteFrames.document
+    val hook = PageHook.wrap("window.__heliwatchSearch = $search;\n$source")
+    val script = if (search) hook else
+      "(function(){var result=$hook;" +
+        "if((result==='ok'||result==='already')&&!(window.__heliwatchFrameDocument>$document))" +
+        "window.__heliwatchFrameDocument=$document;return result;})();"
     webView.evaluateJavascript(script) { result ->
-      if (!isCurrentSite(webView)) return@evaluateJavascript
+      if (!isCurrentSite(webView) || (!search && document != siteFrames.document)) return@evaluateJavascript
       val ok = result == "\"ok\"" || result == "\"already\""
-      if (!search && ok && activityRef?.get()?.isInPictureInPictureMode == true) setSitePipClass(true)
+      if (!search && ok && siteFrames.markReady(document)) {
+        applySiteWindow(webView)
+        if (activityRef?.get()?.isInPictureInPictureMode == true) setSitePipClass(true)
+      }
       emitSiteEvent(webView, JSObject().apply {
         put("t", "hook")
         put("ready", ok)

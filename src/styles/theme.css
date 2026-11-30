@@ -13,21 +13,25 @@
 @property --hw-ambient-start {
   syntax: '<color>';
   inherits: true;
-  initial-value: #1f3e39;
+  initial-value: #1a3330;
 }
 
 @property --hw-ambient-end {
   syntax: '<color>';
   inherits: true;
-  initial-value: #0a1619;
+  initial-value: #091216;
 }
 
 :root {
   color-scheme: dark;
   /* Мятная палитра до первого кадра и в WebView без @property. */
-  --hw-ambient-start: #1f3e39;
-  --hw-ambient-end: #0a1619;
+  --hw-ambient-start: #1a3330;
+  --hw-ambient-end: #091216;
   --hw-gradient-angle: 155deg;
+  /* Полупрозрачные фоны над видео. Не используем opacity для всего блока. */
+  --hw-player-shade: rgb(2 14 13 / 0.72);
+  --hw-player-scrim: rgb(2 14 13 / 0.94);
+  --hw-player-fade: rgb(2 14 13 / 0.55);
   --hw-app-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
   --hw-surface-start: var(--hw-ambient-start);
   --hw-surface-end: var(--hw-ambient-end);
@@ -55,12 +59,15 @@
 
 @supports (color: color-mix(in srgb, white, black)) {
   :root {
-    /* Одна пара анимируемых цветов: панели чуть светлее, углубления темнее. */
-    --hw-surface-start: color-mix(in srgb, var(--hw-ambient-start) 84%, #414145);
-    --hw-surface-end: color-mix(in srgb, var(--hw-ambient-start) 35%, var(--hw-ambient-end));
+    /* Тёмные поверхности сохраняют оттенок кадра, не высветляя интерфейс. */
+    --hw-surface-start: color-mix(in srgb, var(--hw-ambient-start) 90%, #222629);
+    --hw-surface-end: color-mix(in srgb, var(--hw-ambient-start) 24%, var(--hw-ambient-end));
     --hw-surface-inset: color-mix(in srgb, var(--hw-ambient-start) 18%, var(--hw-ambient-end));
-    --hw-surface-line: color-mix(in srgb, var(--hw-ambient-start) 82%, #9a9da0);
-    --hw-surface-line-strong: color-mix(in srgb, var(--hw-ambient-start) 64%, #bdc1c4);
+    --hw-surface-line: color-mix(in srgb, var(--hw-ambient-start) 90%, #7b8584);
+    --hw-surface-line-strong: color-mix(in srgb, var(--hw-ambient-start) 75%, #9ca7a6);
+    --hw-player-shade: color-mix(in srgb, var(--hw-ambient-end) 72%, transparent);
+    --hw-player-scrim: color-mix(in srgb, var(--hw-ambient-end) 94%, transparent);
+    --hw-player-fade: color-mix(in srgb, var(--hw-ambient-end) 55%, transparent);
     --hw-player-fullscreen-gradient: linear-gradient(
       var(--hw-gradient-angle),
       color-mix(in srgb, var(--hw-ambient-start) 55%, #131416),
