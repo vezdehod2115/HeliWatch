@@ -255,6 +255,93 @@ describe('RoomClient: жизненный цикл канала', () => {
     }
   });
 
+  it('не застревает на открытом реле без хоста и позволяет начать поиск заново', async () => {
+    const channels = ['silent-nostr', 'silent-mqtt', 'silent-torrent', 'retry-nostr']
+      .map((id) => new FakeChannel(id));
+    // Даже WebRTC-канал с другим гостем не означает, что найден хост.
+    channels[1]!.link(new FakeChannel('other-guest'), false);
+    const leaves = channels.map((channel) => vi.spyOn(channel, 'leave'));
+    let attempt = 0;
+    const connect = vi.fn(async (_strategy: string, _roomId: string) => channels[attempt++]!);
+    const events: RoomEvent[] = [];
+    const client = new RoomClient({
+      code: generateRoomCode(), role: 'guest', mode: 'site', identity: await createIdentity(),
+      profile: profile('Гость'), connect, onEvent: (event) => events.push(event),
+    });
+    vi.useFakeTimers();
+    try {
+      await client.start();
+      await vi.advanceTimersByTimeAsync(23_999);
+      expect(client.phase).toBe('connecting');
+      expect(connect.mock.calls.map(([strategy]) => strategy)).toEqual(['nostr']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.phase).toBe('reconnecting');
+      await vi.advanceTimersByTimeAsync(54_000);
+      expect(connect.mock.calls.map(([strategy]) => strategy)).toEqual(['nostr', 'mqtt', 'torrent']);
+      expect(client.phase).toBe('unavailable');
+      expect(events).toContainEqual({ type: 'phase', phase: 'unavailable', message: expect.stringContaining('Хост не ответил') });
+      leaves.slice(0, 3).forEach((leave) => expect(leave).toHaveBeenCalledOnce());
+      expect(vi.getTimerCount()).toBe(0);
+
+      await Promise.all([client.retryConnection(), client.retryConnection()]);
+      expect(client.phase).toBe('connecting');
+      expect(connect.mock.calls.map(([strategy]) => strategy)).toEqual(['nostr', 'mqtt', 'torrent', 'nostr']);
+      const leaving = client.stop();
+      await vi.advanceTimersByTimeAsync(25);
+      await leaving;
+      expect(leaves[3]).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('не отключает пустую комнату хоста и отменяет переход на резерв, если пришёл стук', async () => {
+    const code = generateRoomCode();
+    const hostChannel = new FakeChannel('host-late');
+    const guestChannel = new FakeChannel('guest-waiting');
+    const connectHost = vi.fn(async () => hostChannel);
+    const connectGuest = vi.fn(async () => guestChannel);
+    let signalRequest!: () => void;
+    const requested = new Promise<void>((resolve) => { signalRequest = resolve; });
+    let signalJoined!: () => void;
+    const joined = new Promise<void>((resolve) => { signalJoined = resolve; });
+    const host = new RoomClient({
+      code, role: 'host', mode: 'site', identity: await createIdentity(),
+      profile: profile('Хост'), connect: connectHost, meta: { knock: true },
+      onEvent: (event) => { if (event.type === 'join-request') signalRequest(); },
+    });
+    const guest = new RoomClient({
+      code, role: 'guest', mode: 'site', identity: await createIdentity(),
+      profile: profile('Гость'), connect: connectGuest,
+      onEvent: (event) => { if (event.type === 'joined') signalJoined(); },
+    });
+    vi.useFakeTimers();
+    try {
+      await host.start();
+      await guest.start();
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(guest.phase).toBe('reconnecting');
+      expect(host.phase).toBe('joined');
+      hostChannel.link(guestChannel);
+      await requested;
+      expect(guest.phase).toBe('waiting');
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(guest.phase).toBe('waiting');
+      expect(connectHost).toHaveBeenCalledOnce();
+      expect(connectGuest).toHaveBeenCalledOnce();
+      expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+      await joined;
+      expect(guest.phase).toBe('joined');
+      const leaving = Promise.all([host.stop(), guest.stop()]);
+      await vi.advanceTimersByTimeAsync(25);
+      await leaving;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('входит даже если пира обнаружили до подписки и первое hello не было доставлено', async () => {
     const code = generateRoomCode();
     const hostChannel = new FakeChannel('host-already-there');

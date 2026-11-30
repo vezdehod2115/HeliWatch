@@ -35,6 +35,26 @@ function fakeRoom() {
 }
 
 describe('Trystero: сигналы комнаты и каналы данных', () => {
+  it('использует один расширенный набор Nostr-релеев для комнаты и лобби', async () => {
+    joinRoom.mockClear();
+    fakeRoom();
+    const lobby = await connectTrystero('nostr', 'heliwatch-lobby-v1');
+    fakeRoom();
+    const room = await connectTrystero('nostr', 'local-test');
+    const [lobbyCall, roomCall] = joinRoom.mock.calls;
+    const relayConfig = expect.objectContaining({ urls: [
+      'wss://nos.lol',
+      'wss://relay.snort.social',
+      'wss://relay.nostr.net',
+      'wss://nostrcity-club.fly.dev',
+      'wss://relay.nostr.blockhenge.com',
+    ] });
+    expect(lobbyCall).toEqual([expect.objectContaining({ appId: 'heliwatch-v1', relayConfig }), 'heliwatch-lobby-v1']);
+    expect(roomCall).toEqual([expect.objectContaining({ appId: 'heliwatch-v1', relayConfig }), 'local-test']);
+    lobby.leave();
+    room.leave();
+  });
+
   it('передаёт replay уже подключённых пиров, правильно маршрутизирует JSON и бинарные данные', async () => {
     const { room, actions } = fakeRoom();
     getRelaySockets.mockReturnValue({ a: { readyState: 1 }, b: { readyState: 0 }, c: null });

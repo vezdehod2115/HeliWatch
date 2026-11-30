@@ -804,7 +804,7 @@ export function RoomScreen({
       mode: initialMode ?? 'site',
       phase: 'connecting',
       selfUserId: identity.userId,
-      driverId: identity.userId,
+      driverId: role === 'host' ? identity.userId : null,
       hostUserId: role === 'host' ? identity.userId : null,
       title: setup?.title?.trim() || `Комната ${code}`,
       limit: setup?.limit ?? (initialMode === 'stream' ? 3 : 4),
@@ -1400,7 +1400,7 @@ export function RoomScreen({
           }
           break;
         case 'debug':
-          store.patch({ peerCount: event.peers, driverId: event.driverId });
+          store.patch({ peerCount: event.peers, driverId: store.phase === 'joined' ? event.driverId : null });
           break;
         default:
           break;
@@ -2407,6 +2407,7 @@ export function RoomScreen({
         : undefined;
 
   const connected = snapshot.phase === 'joined';
+  const unavailable = snapshot.phase === 'unavailable';
   const waiting = snapshot.phase === 'connecting' || snapshot.phase === 'waiting' || snapshot.phase === 'reconnecting';
   const lastMessage = chat.messages.length > 0 ? (chat.messages[chat.messages.length - 1] ?? null) : null;
   const typingNames = Object.values(chat.typing).map((peer) => peer.name);
@@ -2444,7 +2445,7 @@ export function RoomScreen({
           driverId={snapshot.driverId}
           seq={snapshot.playback?.seq ?? 0}
           drift={snapshot.drift}
-          hint={snapshot.hint}
+          hint={unavailable ? null : snapshot.hint}
           error={snapshot.error}
           zonesOpen={zonesOpen}
           onLeave={leave}
@@ -2515,11 +2516,12 @@ export function RoomScreen({
             }`}
           >
             {!pipActive && !browse && waiting && (
-              <div className="hw-roomwait" data-hw-region="roomwait">
+              <div className="hw-roomwait" data-hw-region="roomwait" role="status">
                 <span className="hw-spinner" aria-hidden="true" />
                 <strong>
                   {snapshot.phase === 'reconnecting' ? 'Переподключаемся…' :
-                    snapshot.phase === 'waiting' && !selfHost ? 'Ждём ответа хоста' : 'Подключаемся к комнате'}
+                    selfHost ? 'Открываем комнату…' :
+                    snapshot.phase === 'waiting' ? 'Ждём ответа хоста' : 'Ищем хоста комнаты…'}
                 </strong>
                 <span>Код {code}</span>
               </div>
@@ -2783,13 +2785,18 @@ export function RoomScreen({
       <SiteQualityDialog controller={quality} />
       <RemoteAudio streams={remoteStreams} volume={settings.voiceVolume} />
 
-      {(snapshot.phase === 'closed' || snapshot.phase === 'error') && (
+      {(unavailable || snapshot.phase === 'closed' || snapshot.phase === 'error') && (
         <div className="hw-roommsg" data-hw-region="roommsg">
-          <div className="hw-roommsg-card">
-            <Icon name={snapshot.phase === 'error' ? 'close' : 'users'} size={28} />
-            <h2>{snapshot.phase === 'error' ? 'Комната недоступна' : 'Комната закрыта'}</h2>
-            <p>{snapshot.error ?? 'Соединение завершено.'}</p>
-            <button type="button" className="hw-primary" onClick={leave}>
+          <div className="hw-roommsg-card" role="dialog" aria-labelledby="hw-roommsg-title">
+            <Icon name={snapshot.phase === 'closed' ? 'users' : 'close'} size={28} />
+            <h2 id="hw-roommsg-title">{snapshot.phase === 'closed' ? 'Комната закрыта' : 'Комната недоступна'}</h2>
+            <p>{(unavailable ? snapshot.hint : snapshot.error) ?? 'Соединение завершено.'}</p>
+            {unavailable && (
+              <button type="button" className="hw-primary" onClick={() => void clientRef.current?.retryConnection()}>
+                Повторить подключение
+              </button>
+            )}
+            <button type="button" className={unavailable ? 'hw-ghost' : 'hw-primary'} onClick={leave}>
               На главную
             </button>
           </div>

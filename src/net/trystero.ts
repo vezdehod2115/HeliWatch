@@ -48,22 +48,26 @@ const ICE_SERVERS: RTCIceServer[] = [
   },
 ];
 
-const ROOM_CONFIG: JoinRoomConfig = {
-  appId: APP_ID,
-  rtcConfig: {
-    iceServers: ICE_SERVERS,
-    iceCandidatePoolSize: 2,
-  },
-  relayConfig: {
-    warnOnRelayFailure: false,
-  },
-};
+// Trystero выбирает пять стандартных релеев по APP_ID; часть больше не
+// обслуживает сигналинг. Оставляем два рабочих из прежнего набора для
+// совместимости и добавляем реле разных операторов на стандартном порту WSS.
+const NOSTR_RELAYS = [
+  'wss://nos.lol',
+  'wss://relay.snort.social',
+  'wss://relay.nostr.net',
+  'wss://nostrcity-club.fly.dev',
+  'wss://relay.nostr.blockhenge.com',
+];
 
-/** Конфиг на каждое подключение: TURN из настроек мог измениться. */
-function roomConfig(): JoinRoomConfig {
+/** Один набор релеев для хоста, гостя и лобби; TURN берём из текущих настроек. */
+function roomConfig(strategy: StrategyId): JoinRoomConfig {
   return {
-    ...ROOM_CONFIG,
+    appId: APP_ID,
     rtcConfig: buildRtcConfig(ICE_SERVERS),
+    relayConfig: {
+      warnOnRelayFailure: false,
+      ...(strategy === 'nostr' ? { urls: NOSTR_RELAYS } : {}),
+    },
   };
 }
 
@@ -399,6 +403,6 @@ export async function connectTrystero(
   code: string,
 ): Promise<Channel> {
   const { module, getRelaySockets } = await loadStrategy(strategy);
-  const room = module.joinRoom(roomConfig(), code);
+  const room = module.joinRoom(roomConfig(strategy), code);
   return new TrysteroChannel(strategy, room, module.selfId, getRelaySockets);
 }

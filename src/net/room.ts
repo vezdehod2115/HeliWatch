@@ -112,6 +112,7 @@ export type RoomPhase =
   | 'waiting'
   | 'joined'
   | 'reconnecting'
+  | 'unavailable'
   | 'closed'
   | 'error';
 
@@ -247,6 +248,8 @@ interface PeerAuth {
 
 const MAX_SEEN_IDS = 128;
 const CONNECT_CHECK_MS = 8000;
+/** Даже с открытым релеем гость не должен вечно ждать приветствия хоста. */
+const HOST_DISCOVERY_TIMEOUT_MS = 24_000;
 const MONITOR_MS = 4000;
 const HEARTBEAT_MS = 5000;
 const RECONNECT_BASE_MS = 2000;
@@ -369,6 +372,8 @@ export class RoomClient {
   private monitorTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnects = 0;
+  private failedStrategies = 0;
+  private joinedOnce = false;
   private hintShown = false;
   private lastLocal: PlaybackSample | null = null;
   private lastLocalAt = 0;
@@ -541,6 +546,15 @@ export class RoomClient {
       // Хеш нужен и хосту (проверка join), и гостю (поле pwHash в join).
       this.passwordHashValue = await passwordHash(this.code, this.password);
     }
+    await this.openChannel();
+    if (!this.stopped) this.startTimers();
+  }
+
+  async retryConnection(): Promise<void> {
+    if (this.stopped || this.phaseValue !== 'unavailable') return;
+    this.strategyIndex = 0;
+    this.failedStrategies = 0;
+    this.reconnects = 0;
     await this.openChannel();
     if (!this.stopped) this.startTimers();
   }
@@ -1176,7 +1190,10 @@ export class RoomClient {
     }
     this.resetPeerState();
     const strategy = STRATEGIES[this.strategyIndex % STRATEGIES.length] ?? 'nostr';
+    this.hintShown = false;
+    this.emit({ type: 'hint', message: null });
     this.setPhase(this.selfIsHost ? 'waiting' : 'connecting');
+    this.emit({ type: 'strategy', strategy, relays: 0 });
     let channel: Channel;
     try {
       // Комната с паролем живёт в другом trystero-roomId (§4.8): код без
@@ -1187,7 +1204,6 @@ export class RoomClient {
     } catch (error) {
       if (this.stopped) return;
       console.warn(`[heliwatch] сигналинг ${strategy} недоступен`, error);
-      this.emit({ type: 'strategy', strategy, relays: 0 });
       this.scheduleReconnect(true);
       return;
     }
@@ -1197,8 +1213,6 @@ export class RoomClient {
     }
     this.channelValue = channel;
     this.selfPeerId = channel.selfId;
-    this.hintShown = false;
-    this.emit({ type: 'hint', message: null });
     this.bindChannel(channel);
     this.emit({ type: 'strategy', strategy: channel.strategy, relays: channel.relayCount() });
     this.emitMembers();
@@ -1285,7 +1299,7 @@ export class RoomClient {
     }
   }
 
-  private armConnectCheck(): void {
+  private armConnectCheck(elapsedMs = 0): void {
     if (!this.autoTimers || this.stopped || this.reconnectTimer) return;
     this.clearConnectCheck();
     this.connectCheckTimer = setTimeout(() => {
@@ -1293,28 +1307,26 @@ export class RoomClient {
       const channel = this.channelValue;
       if (this.stopped || !channel) return;
       const peers = channel.knownPeers().length;
-      if (peers === 0 && channel.relayCount() === 0) {
+      const waitedMs = elapsedMs + CONNECT_CHECK_MS;
+      const searching = this.phaseValue === 'connecting';
+      // Открытый сокет или связь с другим гостем не означают, что найден хост.
+      // Дедлайн не применяется к пустой комнате хоста и гостю, который уже стучится.
+      if ((peers === 0 && channel.relayCount() === 0) ||
+          (searching && waitedMs >= HOST_DISCOVERY_TIMEOUT_MS)) {
         this.scheduleReconnect(true);
         return;
       }
-      // Сокет — не подтверждение, что подписка работает или что найден хост.
-      if (!this.hintShown && (peers === 0 || (!this.selfIsHost && !this.hostUserId))) {
+      if (!this.hintShown && (searching || (this.selfIsHost && peers === 0))) {
         this.hintShown = true;
-        this.emit({ type: 'hint', message: this.noPeersHint() });
+        this.emit({ type: 'hint', message: this.selfIsHost ? 'В комнате пока нет других участников.' : this.noHostHint() });
       }
-      this.armConnectCheck();
+      this.armConnectCheck(searching ? waitedMs : 0);
     }, CONNECT_CHECK_MS);
   }
 
-  /**
-   * Подсказка «никого нет». У комнаты с паролем причина чаще всего — неверный
-   * пароль: сигналинг-комната у неё другая, и хост просто не находится.
-   */
-  private noPeersHint(): string {
-    if (this.password) {
-      return 'Никто не отвечает. Проверьте код и пароль: с неверным паролем комната не находится в сигналинге, а не отклоняет вход.';
-    }
-    return 'Пока никого нет. Проверьте код комнаты и сеть; при симметричном NAT может понадобиться TURN.';
+  private noHostHint(): string {
+    const details = this.password ? 'код, пароль и интернет-соединение' : 'код комнаты и интернет-соединение';
+    return `Хост не ответил. Убедитесь, что он остаётся в комнате, и проверьте ${details}.`;
   }
 
   private startTimers(): void {
@@ -1348,6 +1360,15 @@ export class RoomClient {
   private scheduleReconnect(advanceStrategy = false): void {
     if (this.stopped || this.reconnectTimer) return;
     this.clearConnectCheck();
+    // Ограничиваем первый поиск. После успешного входа сохраняем прежнее
+    // автоматическое восстановление сессии при обрыве сети.
+    const firstSearch = !this.selfIsHost && !this.joinedOnce;
+    if (advanceStrategy && firstSearch && this.failedStrategies + 1 >= STRATEGIES.length) {
+      this.clearTimers();
+      this.resetPeerState();
+      this.setPhase('unavailable', this.noHostHint());
+      return;
+    }
     this.setPhase('reconnecting');
     if (!this.autoTimers) return;
     this.reconnects += 1;
@@ -1355,11 +1376,15 @@ export class RoomClient {
       RECONNECT_MAX_MS,
       RECONNECT_BASE_MS * 2 ** Math.min(5, this.reconnects - 1),
     );
+    const action = advanceStrategy && firstSearch ? 'Резервный поиск' : 'Переподключение';
     this.hintShown = true;
-    this.emit({ type: 'hint', message: `Переподключение через ${Math.round(delay / 1000)} с…` });
+    this.emit({ type: 'hint', message: `${action} через ${Math.round(delay / 1000)} с…` });
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (advanceStrategy) this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
+      if (advanceStrategy) {
+        if (firstSearch) this.failedStrategies += 1;
+        this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
+      }
       void this.openChannel();
     }, delay);
   }
@@ -1832,9 +1857,12 @@ export class RoomClient {
     if (data.host && this.phaseValue !== 'joined' && this.hostUserId === null) {
       this.hostUserId = data.userId;
       this.hostCandidatePeerId = peer.peerId;
+      // Приветствие могло прийти в паузе перед переходом на резервный поиск.
+      this.clearReconnect();
       this.hintShown = true;
-      this.emit({ type: 'hint', message: 'Ожидаем ответ хоста…' });
+      this.emit({ type: 'hint', message: 'Ждём ответа. Если включён «стук», хост должен подтвердить вход.' });
       this.setPhase('waiting');
+      this.armConnectCheck();
       await this.sendJoin(peer.peerId, data.nonce);
     }
   }
@@ -2009,6 +2037,7 @@ export class RoomClient {
 
   private connectionRestored(): void {
     this.clearReconnect();
+    this.joinedOnce = true;
     this.reconnects = 0;
     if (this.phaseValue !== 'joined') this.setPhase('joined');
     if (this.hintShown) this.emit({ type: 'hint', message: null });

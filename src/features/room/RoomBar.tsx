@@ -41,6 +41,7 @@ const PHASE_LABELS: Record<RoomPhase, string> = {
   waiting: 'Ожидание',
   joined: 'В комнате',
   reconnecting: 'Переподключение',
+  unavailable: 'Нет ответа',
   closed: 'Закрыта',
   error: 'Ошибка',
 };
@@ -109,7 +110,7 @@ export function RoomBar({
           <strong>{code}</strong>
           <Icon name="copy" size={14} />
         </button>
-        <span className={`hw-dot${live ? ' is-live' : phase === 'error' ? ' is-busy' : ''}`} />
+        <span className={`hw-dot${live ? ' is-live' : phase === 'error' || phase === 'unavailable' ? ' is-busy' : ''}`} />
         <span className="hw-roomphase">
           {PHASE_LABELS[phase]}
           {live ? ` · ${members.length}/${limit}` : ''}
