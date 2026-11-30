@@ -45,6 +45,10 @@ object HeliWatchBridge {
   private const val MAX_PENDING_EVENTS = 64
   private const val BACK_ARM_MS = 2000L
   private const val MAX_HOOK_LENGTH = 512 * 1024
+  private const val BLANK_SITE_URL = "file:///android_asset/blank.html"
+
+  // JavascriptInterface can still deliver events from the outgoing page while blank loads.
+  @Volatile private var siteQuiescent = true
 
   private var activityRef: WeakReference<AppCompatActivity>? = null
   private var containerRef: HeliWatchContainer? = null
@@ -201,7 +205,26 @@ object HeliWatchBridge {
       emitError("Неподдерживаемый адрес: $url")
       return
     }
-    siteRef?.loadUrl(url)
+    val site = siteRef ?: return
+    siteQuiescent = url == BLANK_SITE_URL
+    site.loadUrl(url)
+  }
+
+  /** The lower WebView survives React routes, so hiding it does not stop its media. */
+  private fun closeSitePage() {
+    val site = siteRef ?: return
+    containerRef?.setSiteFrame(null)
+    if (siteQuiescent) return
+    siteQuiescent = true
+    site.stopLoading()
+    // Pause immediately; navigating away also stops iframe/Web Audio players outside this DOM.
+    site.evaluateJavascript(
+      "document.querySelectorAll('audio,video').forEach(function(media){media.pause();});",
+      null,
+    )
+    // Drop stale video/title state even before Chromium commits the blank page.
+    emitNav(site, BLANK_SITE_URL, loading = true)
+    site.loadUrl(BLANK_SITE_URL)
   }
 
   fun navigate(action: String) {
@@ -233,6 +256,7 @@ object HeliWatchBridge {
       return
     }
     val site = siteRef ?: return
+    if (siteQuiescent) return
     when (action) {
       "back" -> if (site.canGoBack()) site.goBack()
       "forward" -> if (site.canGoForward()) site.goForward()
@@ -350,20 +374,27 @@ object HeliWatchBridge {
   }
 
   fun onPageStarted(webView: WebView, url: String?) {
+    if (siteQuiescent && url != BLANK_SITE_URL) return
     emitNav(webView, url, loading = true)
   }
 
   fun onPageCommitVisible(webView: WebView, url: String?) {
+    if (siteQuiescent && url != BLANK_SITE_URL) return
     injectHook(webView)
   }
 
   fun onPageFinished(webView: WebView, url: String?) {
+    if (siteQuiescent) {
+      if (url != BLANK_SITE_URL) return
+      // Clear history after the blank navigation, so Back cannot resurrect the old player.
+      webView.clearHistory()
+    }
     emitNav(webView, url, loading = false)
     injectHook(webView)
   }
 
   fun onTitle(webView: WebView, title: String?) {
-    if (title.isNullOrBlank()) {
+    if (siteQuiescent || title.isNullOrBlank()) {
       return
     }
     emitEvent(JSObject().apply {
@@ -377,6 +408,7 @@ object HeliWatchBridge {
   }
 
   fun onPageError(message: String?) {
+    if (siteQuiescent) return
     emitError("Страница не загрузилась: ${message ?: "неизвестная ошибка"}")
   }
 
@@ -453,7 +485,7 @@ object HeliWatchBridge {
 
   fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
     val container = containerRef
-    if (container == null || activityRef?.get()?.isInPictureInPictureMode == true) {
+    if (siteQuiescent || container == null || activityRef?.get()?.isInPictureInPictureMode == true) {
       callback.onCustomViewHidden()
       return
     }
@@ -543,16 +575,37 @@ object HeliWatchBridge {
     pipRef?.apply()
   }
 
-  fun enterPip(): JSObject = JSObject().apply {
+  fun enterPip(reply: (JSObject) -> Unit) {
     val controller = pipRef
     if (controller == null) {
-      put("ok", false)
-      put("error", "PiP недоступен: контейнер ещё не готов")
-      return@apply
+      reply(JSObject().put("ok", false).put("error", "PiP недоступен: контейнер ещё не готов"))
+      return
     }
-    val ok = controller.enter()
-    put("ok", ok)
-    controller.lastError?.let { put("error", it) }
+    val roomId = SessionState.roomId
+    var replied = false
+    val enter = Runnable {
+      if (replied) return@Runnable
+      replied = true
+      val result = JSObject()
+      if (controller !== pipRef || roomId != SessionState.roomId) {
+        result.put("ok", false).put("error", "Комната уже закрыта")
+      } else {
+        result.put("ok", controller.enter())
+        controller.lastError?.let { result.put("error", it) }
+      }
+      reply(result)
+    }
+    if (!controller.supported || controller.isInPip || !SessionState.hasMedia || !SessionState.pipEnabled) {
+      enter.run()
+      return
+    }
+    // A button press can wait for the renderer to capture play intent before Android resizes it.
+    // The OS Home gesture cannot wait, so the Activity hooks still arm the guard there.
+    mainHandler.postDelayed(enter, 250L)
+    preparePipPlayback {
+      mainHandler.removeCallbacks(enter)
+      enter.run()
+    }
   }
 
   /** MainActivity.onUserLeaveHint: на Android 11 и ниже PiP входит отсюда. */
@@ -565,16 +618,26 @@ object HeliWatchBridge {
     pipRef?.onModeChanged(inPip)
   }
 
-  private fun preparePipPlayback() {
-    if (!SessionState.hasMedia) return
-    if (SessionState.mode == "site") {
-      siteRef?.evaluateJavascript("window.__heliwatch && window.__heliwatch.preparePipPlayback();", null)
-    } else {
-      tauriRef?.evaluateJavascript(
-        "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.prepare(" +
-          "document.querySelector('.hw-app--room .hw-mid video.hw-video'));", null,
-      )
+  private fun preparePipPlayback() = preparePipPlayback(null)
+
+  private fun preparePipPlayback(onReady: (() -> Unit)?) {
+    val siteMode = SessionState.mode == "site"
+    val webView = if (siteMode) siteRef else tauriRef
+    if (!SessionState.hasMedia || webView == null) {
+      onReady?.invoke()
+      return
     }
+    val script = if (siteMode) {
+      "window.__heliwatch && window.__heliwatch.preparePipPlayback();"
+    } else {
+      "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.prepare(" +
+        "document.querySelector('.hw-app--room .hw-mid video.hw-video'));"
+    }
+    runCatching { webView.evaluateJavascript(script, onReady?.let { ready -> ValueCallback { ready() } }) }
+      .onFailure {
+        Log.w(TAG, "preparePiPPlayback", it)
+        onReady?.invoke()
+      }
   }
 
   private fun resetPipPlayback(reportPause: Boolean) {
@@ -584,6 +647,11 @@ object HeliWatchBridge {
   }
 
   private fun onPipModeChanged(inPip: Boolean) {
+    if (inPip && !SessionState.roomActive) {
+      // Android can finish its transition after the user has already left the room.
+      pipRef?.exit()
+      return
+    }
     if (inPip) {
       TimerGuard.keepAlive()
       // Some Android versions deliver this callback before onPause.
@@ -656,9 +724,11 @@ object HeliWatchBridge {
   }
 
   fun stopSession(code: String? = null) {
-    if (code != null && SessionState.code != code.trim()) return
+    // An abandoned join can already have navigated the site but not started a native session.
+    if (code != null && SessionState.roomActive && SessionState.code != code.trim()) return
     roomFullscreen = false
     resetPipPlayback(reportPause = false)
+    closeSitePage()
     SessionState.reset()
     activityRef?.get()?.applicationContext?.let { SessionService.sync(it) }
     // Disable auto-entry and actions on all supported Android versions before dismissing PiP.
@@ -826,7 +896,7 @@ object HeliWatchBridge {
           return
         }
         val site = siteRef
-        if (site != null && site.canGoBack()) {
+        if (SessionState.roomActive && !siteQuiescent && site != null && site.canGoBack()) {
           site.goBack()
           return
         }
@@ -868,6 +938,7 @@ object HeliWatchBridge {
   }
 
   private fun onPageMessage(message: JSONObject) {
+    if (siteQuiescent) return
     val type = message.optString("t")
     if (type.isEmpty() || type.length > 32) {
       return
@@ -883,9 +954,9 @@ object HeliWatchBridge {
     emitEvent(JSObject().apply {
       put("t", "nav")
       put("url", url ?: webView.url ?: "")
-      put("title", webView.title ?: "")
-      put("canGoBack", webView.canGoBack())
-      put("canGoForward", webView.canGoForward())
+      put("title", if (siteQuiescent) "" else webView.title ?: "")
+      put("canGoBack", !siteQuiescent && webView.canGoBack())
+      put("canGoForward", !siteQuiescent && webView.canGoForward())
       put("loading", loading)
     })
   }

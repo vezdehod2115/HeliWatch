@@ -295,11 +295,32 @@ describe('переход сайта в Android PiP', () => {
     clip.pause();
     page.hook.setPip(true);
     page.window.__heliwatchPipPlayback.enter();
-    await vi.advanceTimersByTimeAsync(10);
+    // A resize can send a snapshot before the actual recovery call; it must not pause the room.
+    clip.emit('resize');
+    expect(page.messages.at(-1)).toMatchObject({ event: 'resize', playing: true });
+    await vi.advanceTimersByTimeAsync(200);
     expect(clip.play).toHaveBeenCalledOnce();
+    clip.pause();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(clip.play).toHaveBeenCalledTimes(2);
     expect(clip.currentTime).toBe(11);
     expect(page.messages.filter(({ event }) => event === 'play' || event === 'pause')).toEqual([]);
     expect(page.messages.at(-1)).toMatchObject({ event: 'playing', playing: true });
+  });
+
+  it('восстанавливает паузу перехода даже сразу после команды воспроизведения', async () => {
+    const clip = player();
+    clip.paused = true;
+    const page = load({ videos: [clip] });
+    expect(page.hook.apply({ cmd: 'play' })).toBe(true);
+    page.hook.preparePipPlayback();
+    page.hook.setPip(true);
+    page.window.__heliwatchPipPlayback.enter();
+    clip.pause();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(clip.play).toHaveBeenCalledTimes(2);
+    expect(clip.paused).toBe(false);
+    expect(page.messages.filter(({ event }) => event === 'play' || event === 'pause')).toEqual([]);
   });
 
   it('не отменяет команду паузы, полученную при входе в PiP', () => {

@@ -4,21 +4,29 @@
  * Здесь же живут переменные для анимаций и безопасных зон экрана.
  * Тема меняется в одном месте — этот файл.
  *
- * Акцент (`--hw-accent*`) — единственный токен, который меняется в рантайме:
- * этап 7 подставляет цвет из кадра видео (§2.5). Всё остальное статично.
+ * Кадр видео меняет только `--hw-ambient-*`; элементы управления не перекрашиваются.
  */
 @import 'tailwindcss';
 
-/* Плавная смена акцента: 700 мс по §2.5 (в Chromium custom property
- * интерполируется, если зарегистрирована через @property). */
-@property --hw-accent-rgb {
-  syntax: '<number>+';
+/* Зарегистрированные цвета градиента мягко интерполируются в Chromium. */
+@property --hw-ambient-start {
+  syntax: '<color>';
   inherits: true;
-  initial-value: 111 240 196;
+  initial-value: #1f3e39;
+}
+
+@property --hw-ambient-end {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0a1619;
 }
 
 :root {
   color-scheme: dark;
+  /* Мятная палитра до первого кадра и в WebView без @property. */
+  --hw-ambient-start: #1f3e39;
+  --hw-ambient-end: #0a1619;
+  --hw-app-gradient: linear-gradient(155deg, var(--hw-ambient-start), var(--hw-ambient-end));
   --hw-accent-rgb: 111 240 196;
   --hw-accent: rgb(var(--hw-accent-rgb));
   --hw-accent-soft: rgb(var(--hw-accent-rgb) / 0.12);
@@ -31,7 +39,9 @@
   --duration-base: 200ms;
   --duration-slow: 250ms;
   --ease-hw: cubic-bezier(0.22, 1, 0.36, 1);
-  transition: --hw-accent-rgb 700ms var(--ease-hw);
+  transition:
+    --hw-ambient-start 700ms var(--ease-hw),
+    --hw-ambient-end 700ms var(--ease-hw);
 }
 
 @theme {
@@ -40,8 +50,8 @@
   --color-hw-surface: #0b2b27;
   --color-hw-surface-soft: #103631;
   --color-hw-ink: #e9fffa;
-  --color-hw-muted: #9dbfb7;
-  --color-hw-dim: #63857d;
+  --color-hw-muted: #b1ccc5;
+  --color-hw-dim: #9ab6ae;
   --color-hw-accent: var(--hw-accent);
   --color-hw-accent-deep: var(--hw-accent-deep);
   --color-hw-accent-soft: var(--hw-accent-soft);

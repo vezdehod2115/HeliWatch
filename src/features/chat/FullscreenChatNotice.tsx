@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Icon } from '../../app/icons';
 import { useChatStore, type TypingPeer } from '../../stores/chat';
+import { Avatar } from '../profile/Avatar';
 import { subscribeFullscreenChat, type FullscreenChatPreview } from './fullscreenChat';
+import { useRoomChatAvatarResolver } from './roomChatAvatars';
 import './fullscreenChat.css';
 
 const EMPTY_TYPING: Record<string, TypingPeer> = {};
@@ -15,6 +17,7 @@ export function FullscreenChatNotice({
   selfUserId: string;
 }) {
   const [preview, setPreview] = useState<FullscreenChatPreview | null>(null);
+  const avatarFor = useRoomChatAvatarResolver();
   const typing = useChatStore((state) => state.roomCode === roomCode ? state.typing : EMPTY_TYPING);
 
   useEffect(() => subscribeFullscreenChat(roomCode, selfUserId, setPreview), [roomCode, selfUserId]);
@@ -29,7 +32,10 @@ export function FullscreenChatNotice({
       <div role="status" aria-live="polite" aria-atomic="true">
         {preview && (
           <div className="hw-fullscreen-chat__card" key={preview.id}>
-            <Icon name="chat" size={16} />
+            <Avatar
+              {...avatarFor({ from: preview.authorId, name: preview.author, color: preview.color })}
+              size={26}
+            />
             <div className="hw-fullscreen-chat__lines">
               <strong dir="auto">{preview.author}</strong>
               <span dir="auto">{preview.text}</span>

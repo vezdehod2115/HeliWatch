@@ -25,17 +25,19 @@ function RemoteAudioTrack({ stream, volume }: { stream: MediaStream; volume: num
     if (!audio) {
       return;
     }
+    let disposed = false;
     audio.srcObject = stream;
-    // В Tauri-WebView автозапуск разрешён, но на всякий случай повторяем
-    // попытку на первом касании — иначе слушатель остался бы без звука.
+    // Если автозапуск не разрешён, пробуем ещё раз на первом касании.
     const unlock = (): void => {
-      void audio.play().catch(() => undefined);
+      if (!disposed) void audio.play().catch(() => undefined);
     };
     void audio.play().catch(() => {
-      window.addEventListener('pointerdown', unlock, { once: true });
+      if (!disposed) window.addEventListener('pointerdown', unlock, { once: true });
     });
     return () => {
+      disposed = true;
       window.removeEventListener('pointerdown', unlock);
+      audio.pause();
       audio.srcObject = null;
     };
   }, [stream]);

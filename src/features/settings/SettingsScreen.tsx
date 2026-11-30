@@ -143,10 +143,9 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
           >
             <Icon name="broadcast" size={16} />
             <span>
-              <strong>Динамический акцент</strong>
+              <strong>Динамический фон</strong>
               <small>
-                цвет из кадра видео; при tainted canvas, паузе и вне комнаты —
-                мятный. По умолчанию включён.
+                Градиент приложения берёт цвет из видео. Без кадра используется мятный фон.
               </small>
             </span>
           </button>

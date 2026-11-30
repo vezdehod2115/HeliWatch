@@ -148,6 +148,7 @@ export class VoiceEngine {
 
   /** Запросить микрофон. Ошибку разбирает UI через describeVoiceError. */
   async start(): Promise<MediaStream> {
+    if (this.stopped) throw new DOMException('Комната закрыта', 'AbortError');
     if (this.localStream) {
       return this.localStream;
     }
@@ -155,6 +156,11 @@ export class VoiceEngine {
       throw new Error('Микрофон доступен только в приложении HeliWatch');
     }
     const stream = await navigator.mediaDevices.getUserMedia(VOICE_CONSTRAINTS);
+    if (this.stopped) {
+      // Android может вернуть разрешение на микрофон уже после ухода из комнаты.
+      for (const track of stream.getTracks()) track.stop();
+      throw new DOMException('Комната закрыта', 'AbortError');
+    }
     this.localStream = stream;
     this.attachLocalAnalyser(stream);
     return stream;

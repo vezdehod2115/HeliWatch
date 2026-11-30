@@ -6,6 +6,14 @@ import { VideoWindow, type VideoWindowRect } from './VideoWindow';
 import { RoomBackdrop } from './RoomBackdrop';
 import { RoomQueue } from './RoomQueue';
 import { BrowseOverlay } from './BrowseOverlay';
+import {
+  appendSiteQueueItem,
+  confirmedBrowseItem,
+  nextSiteQueueIndex,
+  sameSiteQueueUrl,
+  siteQueueIndex,
+  type BrowseQueueIntent,
+} from './siteQueue';
 import { LocalPlayer, type LocalPlayerHandle } from '../localplay/LocalPlayer';
 import {
   RemoteStreamPlayer,
@@ -40,7 +48,6 @@ import {
 import type { LocalProfile } from '../../db/repo/identity';
 import { LOBBY_ROOM_ID, roomLink } from '../../net/protocol';
 import {
-  QUEUE_MAX,
   actionFromVideoEvent,
   projectState,
   STREAM_MAX_VIEWERS,
@@ -48,6 +55,7 @@ import {
   type PlaybackAction,
   type PlaybackSample,
   type PlaybackState,
+  type QueueData,
   type QueueItem,
   type RoomMetaPayload,
   type RoomMode,
@@ -216,8 +224,12 @@ export function RoomScreen({
   const [candidateHref, setCandidateHref] = useState<string | null>(null);
   const [windowControls, setWindowControls] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [queueIndex, setQueueIndex] = useState(0);
-  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueOpen, setQueueOpenState] = useState(false);
+  const queueOpenRef = useRef(false);
+  const setQueueOpen = useCallback((open: boolean) => {
+    queueOpenRef.current = open;
+    setQueueOpenState(open);
+  }, []);
   /** Полноэкранный просмотр: сайт или файл на весь экран без панелей комнаты. */
   const [fullscreen, setFullscreen] = useState(false);
   /** Прямоугольник окна в координатах экрана: по нему вырезаем фон. */
@@ -240,6 +252,7 @@ export function RoomScreen({
   const lastLoadedUrl = useRef('');
   const lastPublishedUrl = useRef('');
   const leaving = useRef(false);
+  const roomMediaStopped = useRef(false);
   const backAtMount = useRef(site.status.backRootAt);
   const closeTimer = useRef<number | null>(null);
   const notifyRef = useRef(notify);
@@ -282,13 +295,19 @@ export function RoomScreen({
   const browseRef = useRef(false);
   const fullscreenRef = useRef(false);
   const urlRef = useRef('');
-  const confirmHref = useRef<string | null>(null);
+  const browseIntent = useRef<BrowseQueueIntent | null>(null);
   const restoringUrl = useRef('');
   const roomUrlRef = useRef('');
   const lastWindowSig = useRef('');
   const controlsTimer = useRef<number | null>(null);
-  const queueRef = useRef<QueueItem[]>([]);
-  const queueIndexRef = useRef(0);
+  const queueRef = useRef<QueueData>({ items: [], index: 0 });
+  const queueLaunch = useRef<{
+    url: string;
+    previousUrl: string;
+    playRequested: boolean;
+    replay: boolean;
+  } | null>(null);
+  const guestQueueSyncUrl = useRef('');
   const lastRectRef = useRef<VideoWindowRect | null>(null);
   const nextQueueRef = useRef<() => void>(() => undefined);
   const chatOpenedOnce = useRef(false);
@@ -304,8 +323,6 @@ export function RoomScreen({
   browseRef.current = browse;
   fullscreenRef.current = fullscreen;
   urlRef.current = site.status.url;
-  queueRef.current = queue;
-  queueIndexRef.current = queueIndex;
   /** Хост «по факту»: после передачи/миграции роль в снимке меняется. */
   const selfHost =
     snapshot.hostUserId !== null
@@ -344,7 +361,7 @@ export function RoomScreen({
           ? streamInfoRef.current?.fileName ?? state.playback?.src.fileName ?? file?.name
           : file?.name,
       mode,
-      roomActive: state.phase === 'joined' || state.phase === 'reconnecting',
+      roomActive: true, // Снимок отправляется только для открытой сессии, в том числе при переподключении.
       hasMedia,
       canControl: !streamGuest,
       playing: playback?.playing ?? remotePlaying,
@@ -373,7 +390,9 @@ export function RoomScreen({
 
   // Единственный снимок для Android MediaSession, фонового сервиса и PiP.
   useEffect(() => {
-    if (snapshot.phase !== 'joined' && !sessionStarted.current) return;
+    if (roomMediaStopped.current || snapshot.code !== code ||
+        snapshot.phase === 'closed' || snapshot.phase === 'error' ||
+        (!sessionStarted.current && snapshot.phase !== 'joined')) return;
     const input = buildSessionInput();
     const signature = sessionSignature(sessionPayload(input));
     if (signature === sessionSignatureRef.current) return;
@@ -394,10 +413,14 @@ export function RoomScreen({
   ]);
 
   const applyRemote = useCallback((action: PlaybackAction) => {
-    applyingRemoteUntil.current = Date.now() + 800;
     if (modeRef.current === 'site') {
-      if (!browseRef.current) siteRef.current.applyPlayback(action);
+      const target = guestQueueSyncUrl.current;
+      if (browseRef.current || queueLaunch.current ||
+          (target && siteQueueIndex(queueRef.current.items, target) >= 0)) return;
+      applyingRemoteUntil.current = Date.now() + 800;
+      siteRef.current.applyPlayback(action);
     } else {
+      applyingRemoteUntil.current = Date.now() + 800;
       localRef.current?.apply(action);
     }
   }, []);
@@ -449,14 +472,27 @@ export function RoomScreen({
       return;
     }
     lastLoadedUrl.current = url;
+    guestQueueSyncUrl.current = url;
     void siteRef.current.openUrl(url);
   }, []);
+
+  const stopRoomMedia = useCallback(() => {
+    if (roomMediaStopped.current) return;
+    roomMediaStopped.current = true;
+    localRef.current?.apply({ kind: 'pause' });
+    remoteRef.current?.stop();
+    streamEngineRef.current?.stop();
+    streamEngineRef.current = null;
+    voiceEngineRef.current?.stop();
+    void stopSession(code);
+  }, [code]);
 
   const leave = useCallback(() => {
     if (leaving.current) {
       return;
     }
     leaving.current = true;
+    stopRoomMedia();
     const client = clientRef.current;
     clientRef.current = null;
     lobbyRef.current?.stop();
@@ -465,7 +501,7 @@ export function RoomScreen({
       void client.stop(client.selfIsHost ? 'host-left' : 'left');
     }
     onLeaveRef.current();
-  }, []);
+  }, [stopRoomMedia]);
 
   // ---------- Чат: отправка ----------
 
@@ -670,7 +706,7 @@ export function RoomScreen({
   const toggleMic = useCallback(() => {
     const client = clientRef.current;
     const engine = voiceEngineRef.current;
-    if (!client || !engine) {
+    if (!client || !engine || roomMediaStopped.current) {
       return;
     }
     if (!engine.active) {
@@ -678,15 +714,18 @@ export function RoomScreen({
       void engine
         .start()
         .then((stream) => {
+          if (roomMediaStopped.current) return;
           client.attachVoice(stream);
           client.setMicMuted(false);
           setVoiceActive(true);
           setVoiceMuted(false);
         })
         .catch((error: unknown) => {
-          notifyRef.current(describeVoiceError(error));
+          if (!roomMediaStopped.current) notifyRef.current(describeVoiceError(error));
         })
-        .finally(() => setVoiceBusy(false));
+        .finally(() => {
+          if (!roomMediaStopped.current) setVoiceBusy(false);
+        });
       return;
     }
     const muted = !client.micMuted;
@@ -782,6 +821,7 @@ export function RoomScreen({
     // из store, а из SQLite читаем только недавние эмодзи.
     void (async () => {
       const recents = await readSetting<unknown>(SETTINGS_KEYS.emojiRecent, []);
+      if (roomMediaStopped.current) return;
       const store = useChatStore.getState();
       store.setSaveHistory(settings.chatHistory);
       store.setRecents(sanitizeRecent(recents));
@@ -872,6 +912,7 @@ export function RoomScreen({
     });
 
     const handleEvent = (event: RoomEvent) => {
+      if (clientRef.current !== client) return;
       const store = useRoomStore.getState();
       switch (event.type) {
         case 'phase':
@@ -894,6 +935,15 @@ export function RoomScreen({
           break;
         case 'host-changed': {
           store.patch({ hostUserId: event.hostUserId, epoch: event.epoch });
+          if (modeRef.current === 'site') {
+            lastPublishedUrl.current = client.playback.src.url ?? '';
+            lastLoadedUrl.current = '';
+            guestQueueSyncUrl.current = '';
+            if (!event.self) {
+              queueLaunch.current = null;
+              exitBrowse(true);
+            }
+          }
           if (event.self) {
             notifyRef.current('Вы теперь хост комнаты');
           } else {
@@ -998,7 +1048,7 @@ export function RoomScreen({
           if (event.meta.mode === 'site') {
             if (event.state.src.url) {
               lastPublishedUrl.current = event.state.src.url;
-              if (role === 'guest') {
+              if (!client.selfIsHost) {
                 loadSiteOnce(event.state.src.url);
               }
             }
@@ -1015,7 +1065,8 @@ export function RoomScreen({
             drift: event.drift,
           });
           if (
-            role === 'guest' &&
+            !client.selfIsHost &&
+            event.state.by === client.hostId &&
             event.state.src.mode === 'site' &&
             event.state.src.url
           ) {
@@ -1030,16 +1081,14 @@ export function RoomScreen({
           applyCorrection(event.action);
           break;
         case 'site-url':
-          if (role === 'guest') {
+          if (!client.selfIsHost) {
             loadSiteOnce(event.url);
           }
           break;
         case 'queue': {
-          // Очередь ведёт хост: у гостя — только отображение.
-          queueRef.current = event.items;
-          queueIndexRef.current = event.index;
+          if (clientRef.current !== client) break;
+          queueRef.current = { items: event.items, index: event.index };
           setQueue(event.items);
-          setQueueIndex(event.index);
           break;
         }
         case 'hint':
@@ -1287,6 +1336,8 @@ export function RoomScreen({
             typeof event.reason === 'string' && event.reason === 'host-left'
               ? 'host-left'
               : 'closed';
+          stopRoomMedia();
+          setRemoteStreams({});
           store.patch({ phase: 'closed' });
           if (closeTimer.current !== null) {
             window.clearTimeout(closeTimer.current);
@@ -1343,10 +1394,7 @@ export function RoomScreen({
       },
       password,
       isBanned: (userId) => blockedRef.current.has(userId),
-      initialUrl:
-        role === 'host' && (initialMode ?? 'site') === 'site'
-          ? siteRef.current.status.url || BLANK_URL
-          : undefined,
+      initialUrl: role === 'host' && (initialMode ?? 'site') === 'site' ? BLANK_URL : undefined,
     });
     clientRef.current = client;
     lastPublishedUrl.current = client.playback.src.url ?? '';
@@ -1354,12 +1402,11 @@ export function RoomScreen({
 
     return () => {
       clientRef.current = null;
+      stopRoomMedia();
       lobbyRef.current?.stop();
       lobbyRef.current = null;
-      if (client.phase !== 'closed' && client.phase !== 'error') {
-        // Новый хост (после миграции) уходит так же, как обычный хост.
-        void client.stop(client.selfIsHost ? 'host-left' : 'left');
-      }
+      // stop идемпотентен; после ошибки входа канал тоже нужно закрыть.
+      void client.stop(client.selfIsHost ? 'host-left' : 'left');
       if (correctionTimer.current !== null) {
         window.clearTimeout(correctionTimer.current);
         correctionTimer.current = null;
@@ -1372,21 +1419,16 @@ export function RoomScreen({
         window.clearTimeout(typingTimer.current);
         typingTimer.current = null;
       }
-      engine.stop();
       voiceEngineRef.current = null;
       duckingRef.current?.dispose();
       duckingRef.current = null;
-      // Голос закончился — возвращаем сайту полную громкость.
-      siteRef.current.setVolume(1);
-      // Комната закрыта: сервис, WakeLock и автовход в PiP выключаются.
-      void stopSession(code);
       // Статистика: закрываем сессию причиной, которую запомнили обработчики.
       const tracker = trackerRef.current;
       trackerRef.current = null;
       void tracker?.stop(endReasonRef.current);
       resetAccent();
       useChatStore.getState().reset();
-      setRemoteStreams({});
+      useRoomStore.getState().reset();
     };
     // Параметры комнаты фиксируются при монтировании: смена кода — новый экран.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1408,6 +1450,7 @@ export function RoomScreen({
   useEffect(
     () =>
       site.onEvent((event) => {
+        if (roomMediaStopped.current) return;
         // Динамический акцент (§2.5): кадр из site-hook. Не требует авторизации
         // комнаты — цвет можно считать сразу, но вне комнаты он не применяется.
         if (event.t === 'page' && event.event === 'frame') {
@@ -1457,25 +1500,26 @@ export function RoomScreen({
           }
           return;
         }
+        if (event.t === 'error' && queueLaunch.current) queueLaunch.current = null;
         if (event.t === 'nav' && browseRef.current) {
           const url = event.url;
           const loading = event.loading === true;
           setCandidateHref((current) => !loading && current === url ? current : null);
-          if (loading || confirmHref.current !== url) confirmHref.current = null;
+          if (loading || browseIntent.current?.href !== url) browseIntent.current = null;
           return;
         }
         if (event.t === 'back-overlay') {
-          // Системный back при открытой панели: закрываем верхнюю.
+          // Очередь поверх fullscreen: первый Back закрывает только меню.
+          if (queueOpenRef.current) {
+            setQueueOpen(false);
+            return;
+          }
           if (fullscreenRef.current) {
             setFullscreen(false);
             return;
           }
           if (browseRef.current) {
             exitBrowse(true);
-            return;
-          }
-          if (queueOpen) {
-            setQueueOpen(false);
             return;
           }
           if (moderationOpen) {
@@ -1518,23 +1562,35 @@ export function RoomScreen({
         }
         if (browseRef.current) {
           if (event.event === 'selection') {
-            setCandidateHref(data.selectable === true && typeof data.href === 'string' ? data.href : null);
+            const href = data.selectable === true && typeof data.href === 'string' ? data.href : null;
+            setCandidateHref(href);
+            if (href !== browseIntent.current?.href) browseIntent.current = null;
           }
-          if (event.event === 'video' && data.event === 'selected' &&
-              typeof data.href === 'string' && data.href === confirmHref.current &&
-              /^https?:\/\//i.test(data.href)) {
-            const url = data.href;
-            const sample = videoDataSample(data);
-            lastPublishedUrl.current = url;
-            exitBrowse(false);
-            clientRef.current?.publishSource({ mode: 'site', url, duration: sample.duration }, sample);
+          const client = clientRef.current;
+          const intent = browseIntent.current;
+          if (event.event === 'video' && client?.selfIsHost && intent) {
+            const item = confirmedBrowseItem(intent, data, siteRef.current.status.title, Date.now());
+            if (item) {
+              browseIntent.current = null;
+              if (intent.action === 'queue') {
+                addQueueItem(item);
+              } else {
+                const sample = videoDataSample(data);
+                lastPublishedUrl.current = item.url;
+                exitBrowse(false);
+                client.publishSource({ mode: 'site', url: item.url, duration: sample.duration }, sample);
+                syncQueueIndex(item.url);
+              }
+            }
           }
           return;
         }
-        if (event.event !== 'video' || restoringUrl.current) return;
+        if (event.event === 'note' && queueLaunch.current?.playRequested) queueLaunch.current = null;
+        if (event.event !== 'video' || restoringUrl.current || queueLaunch.current) return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
-        if (!videoEvent || videoEvent.startsWith('remote-')) return;
+        if (!videoEvent || videoEvent === 'selected' || videoEvent.startsWith('remote-')) return;
         if (Date.now() < applyingRemoteUntil.current) {
+          if (videoEvent === 'ended') nextQueueRef.current();
           return;
         }
         const sample = videoDataSample(data);
@@ -1554,25 +1610,16 @@ export function RoomScreen({
           nextQueueRef.current();
         }
       }),
-    [site.onEvent, reportAction, moderationOpen, queueOpen],
+    [site.onEvent, reportAction, moderationOpen, setQueueOpen],
   );
 
-  // Системный back перехватывается, только пока открыта панель React.
+  // Переключение между fullscreen и его панелями не отдаёт Back истории сайта.
+  const captureBack = chat.open || chat.emojiOpen || viewerImageId !== null ||
+    moderationOpen || queueOpen || browse || fullscreen;
   useEffect(() => {
-    const captured =
-      chat.open ||
-      chat.emojiOpen ||
-      viewerImageId !== null ||
-      moderationOpen ||
-      queueOpen ||
-      browse ||
-      fullscreen;
-    siteRef.current.setBackCapture(captured);
-    return () => {
-      // Уходим из комнаты с открытой панелью — back снова принадлежит истории.
-      siteRef.current.setBackCapture(false);
-    };
-  }, [chat.open, chat.emojiOpen, viewerImageId, moderationOpen, queueOpen, browse, fullscreen]);
+    siteRef.current.setBackCapture(captureBack);
+  }, [captureBack]);
+  useEffect(() => () => siteRef.current.setBackCapture(false), []);
 
   // «Печатает…» протухает само: чистим раз в секунду, пока чат открыт.
   useEffect(() => {
@@ -1584,23 +1631,65 @@ export function RoomScreen({
 
   // Хост публикует адрес сайта: обычная навигация внутри WebView тоже.
   useEffect(() => {
-    if (browse || !selfHost || snapshot.mode !== 'site' || snapshot.phase !== 'joined') return;
+    if (browse || snapshot.mode !== 'site' || snapshot.phase !== 'joined' || site.status.loading) return;
     const url = site.status.url;
-    if (restoringUrl.current && (url !== restoringUrl.current || site.status.loading)) return;
+    if (restoringUrl.current && !sameSiteQueueUrl(url, restoringUrl.current)) return;
     restoringUrl.current = '';
-    if (!url || !/^(https?|file):\/\//i.test(url)) {
-      return;
+    const client = clientRef.current;
+    if (!client?.selfIsHost || !url || !/^(https?|file):\/\//i.test(url)) return;
+    const launch = queueLaunch.current;
+    if (launch) {
+      // Не публикуем старый документ, пока WebView ещё переключается на ролик.
+      if (sameSiteQueueUrl(url, launch.url) || url === launch.previousUrl) return;
+      queueLaunch.current = null;
     }
-    if (url === lastPublishedUrl.current) {
-      return;
-    }
+    if (sameSiteQueueUrl(url, lastPublishedUrl.current)) return;
     lastPublishedUrl.current = url;
-    clientRef.current?.publishSiteUrl(url);
+    client.publishSiteUrl(url);
+    syncQueueIndex(url);
   }, [browse, selfHost, site.status.loading, site.status.url, snapshot.mode, snapshot.phase]);
+
+  // Команда play в старом документе потеряется. Хост ждёт плеер выбранной
+  // страницы, а поздний/медленный гость применяет последний state после загрузки.
+  useEffect(() => {
+    const client = clientRef.current;
+    const { url, video, loading } = site.status;
+    if (!client || snapshot.mode !== 'site' || snapshot.phase !== 'joined' ||
+        browse || restoringUrl.current || loading || !video.found) return;
+    if (client.selfIsHost) {
+      const launch = queueLaunch.current;
+      if (!launch || !sameSiteQueueUrl(url, launch.url)) return;
+      if (video.playing) {
+        queueLaunch.current = null;
+        if (launch.replay) client.publishAction({ kind: 'seek', t: video.time }, video);
+        client.publishAction({ kind: 'play' }, video);
+      } else if (!launch.playRequested) {
+        launch.playRequested = true;
+        site.applyPlayback({ kind: 'play' });
+      }
+      return;
+    }
+    const target = guestQueueSyncUrl.current;
+    const state = client.playback;
+    if (!target || !sameSiteQueueUrl(url, target) || state.src.url !== target ||
+        siteQueueIndex(queue, target) < 0) return;
+    guestQueueSyncUrl.current = '';
+    if (state.by === client.selfUserId) return;
+    const receivedAt = snapshot.stateReceivedAt || Date.now();
+    const time = projectState(state, receivedAt, Date.now());
+    if (Math.abs(time - video.time) > 0.2) applyRemote({ kind: 'seek', t: time });
+    if (state.rate !== video.rate) applyRemote({ kind: 'rate', rate: state.rate });
+    if (state.playing !== video.playing) applyRemote({ kind: state.playing ? 'play' : 'pause' });
+  }, [applyRemote, browse, queue, selfHost, site, snapshot.mode, snapshot.phase, snapshot.stateReceivedAt]);
 
   // Системный back на корне истории сайта выходит из комнаты.
   useEffect(() => {
     if (site.status.backRootAt > backAtMount.current) {
+      backAtMount.current = site.status.backRootAt;
+      if (queueOpenRef.current) {
+        setQueueOpen(false);
+        return;
+      }
       if (browseRef.current) {
         exitBrowse(true);
         return;
@@ -2006,7 +2095,7 @@ export function RoomScreen({
   }, [site.status.ageGate?.at]);
 
   const applyAndReport = (action: PlaybackAction) => {
-    if (!found || streamViewer || browseRef.current || restoringUrl.current) {
+    if (roomMediaStopped.current || !found || streamViewer || browseRef.current || restoringUrl.current) {
       return;
     }
     if (snapshot.mode === 'site') {
@@ -2107,94 +2196,74 @@ export function RoomScreen({
 
   // ---------- Этап 8: видео-окно, полноэкранный поиск и очередь ----------
 
-  const publishQueueState = (items: QueueItem[], index: number): void => {
-    const clamped = Math.min(Math.max(0, index), Math.max(0, items.length - 1));
-    queueRef.current = items;
-    queueIndexRef.current = clamped;
-    setQueue(items);
-    setQueueIndex(clamped);
-    clientRef.current?.publishQueue(items, clamped);
+  const publishQueueState = (items: QueueItem[]): boolean => {
+    const index = Math.max(0, siteQueueIndex(items, lastPublishedUrl.current));
+    return clientRef.current?.publishQueue(items, index) === true;
+  };
+
+  const syncQueueIndex = (url: string): void => {
+    const { items, index } = queueRef.current;
+    const active = Math.max(0, siteQueueIndex(items, url));
+    if (active !== index) clientRef.current?.publishQueue(items, active);
+  };
+
+  const addQueueItem = (item: QueueItem): void => {
+    if (!clientRef.current?.selfIsHost || modeRef.current !== 'site') return;
+    const result = appendSiteQueueItem(queueRef.current.items, item);
+    if (result.status === 'added') {
+      if (publishQueueState(result.items)) notifyRef.current(`Добавлено в очередь: ${result.items.length}`);
+    } else if (result.status === 'full') {
+      notifyRef.current('Очередь заполнена — удалите один из роликов');
+    } else if (result.status === 'duplicate') {
+      notifyRef.current('Это видео уже в очереди');
+    } else {
+      notifyRef.current('Не понял адрес страницы с видео');
+    }
   };
 
   const addCurrentToQueue = (): void => {
-    if (!selfHost) {
-      notifyRef.current('Очередью управляет хост');
-      return;
-    }
-    if (!siteRef.current.status.video.found) {
+    const { video, loading, url, title } = siteRef.current.status;
+    if (!video.found || loading || browseRef.current || restoringUrl.current || queueLaunch.current) {
       notifyRef.current('Сначала откройте видео на сайте');
       return;
     }
-    const url = urlRef.current;
-    if (!/^(https?|file):\/\//i.test(url)) {
-      notifyRef.current('Не понял адрес страницы с видео');
-      return;
-    }
-    const title = siteRef.current.status.title || url;
-    const rest = queueRef.current.filter((item) => item.url !== url);
-    const next = [...rest, { url, title }].slice(-QUEUE_MAX);
-    publishQueueState(next, next.length - 1);
-    notifyRef.current(`Видео в очереди: ${next.length}`);
+    addQueueItem({ url, title });
   };
 
   const playQueueIndex = (index: number): void => {
-    const item = queueRef.current[index];
-    if (!item) {
-      return;
-    }
-    if (!selfHost) {
-      notifyRef.current('Очередью управляет хост');
-      return;
-    }
-    queueIndexRef.current = index;
-    setQueueIndex(index);
-    clientRef.current?.publishQueue(queueRef.current, index);
+    const item = clientRef.current?.selectQueueItem(index);
+    if (!item) return;
+    queueLaunch.current = {
+      url: item.url,
+      previousUrl: urlRef.current,
+      playRequested: false,
+      replay: sameSiteQueueUrl(item.url, lastPublishedUrl.current),
+    };
+    lastPublishedUrl.current = item.url;
     restoringUrl.current = '';
     exitBrowse(false);
     setWindowRect(null);
     setQueueOpen(false);
     lastWindowSig.current = '';
-    void siteRef.current.openUrl(item.url).then(() => {
-      clientRef.current?.publishSiteUrl(item.url);
-    });
-    notifyRef.current(`Играем: ${item.title}`);
+    // Не публикуем URL из запоздавшего resolve native load: RoomClient уже
+    // передал выбранный источник и сбросил время старого видео.
+    void siteRef.current.openUrl(item.url);
+    notifyRef.current(`Открываем: ${item.title}`);
   };
 
-  const nextInQueue = (auto = false): void => {
-    const items = queueRef.current;
-    if (!selfHost || items.length === 0) {
-      return;
-    }
-    const current = items.findIndex((item) => item.url === urlRef.current);
-    const base = current >= 0 ? current : queueIndexRef.current;
-    if (base + 1 < items.length) {
-      playQueueIndex(base + 1);
-    } else if (!auto) {
-      notifyRef.current('Очередь закончилась');
-    }
+  nextQueueRef.current = () => {
+    if (!clientRef.current?.selfIsHost || queueLaunch.current) return;
+    const next = nextSiteQueueIndex(queueRef.current.items, lastPublishedUrl.current || urlRef.current);
+    if (next >= 0) playQueueIndex(next);
   };
-  nextQueueRef.current = () => nextInQueue(true);
 
   const removeQueueIndex = (index: number): void => {
-    if (!selfHost) {
-      return;
-    }
-    const items = queueRef.current.filter((_, itemIndex) => itemIndex !== index);
-    let active = queueIndexRef.current;
-    if (index < active) {
-      active -= 1;
-    }
-    if (active >= items.length) {
-      active = Math.max(0, items.length - 1);
-    }
-    publishQueueState(items, active);
+    const { items } = queueRef.current;
+    if (items[index]) publishQueueState(items.filter((_, itemIndex) => itemIndex !== index));
   };
 
   const clearQueue = (): void => {
-    if (!selfHost) {
-      return;
-    }
-    publishQueueState([], 0);
+    publishQueueState([]);
   };
 
   /** Быстрый YouTube из режима поиска: остаёмся в поиске, но открываем сайт. */
@@ -2203,7 +2272,7 @@ export function RoomScreen({
       notifyRef.current('Ссылку выбирает хост комнаты');
       return;
     }
-    confirmHref.current = null;
+    browseIntent.current = null;
     setCandidateHref(null);
     void siteRef.current.openUrl(YOUTUBE_URL);
   };
@@ -2219,7 +2288,8 @@ export function RoomScreen({
     }
     roomUrlRef.current = restoringUrl.current || lastPublishedUrl.current || urlRef.current || BLANK_URL;
     restoringUrl.current = '';
-    confirmHref.current = null;
+    queueLaunch.current = null;
+    browseIntent.current = null;
     setCandidateHref(null);
     browseRef.current = true;
     setBrowse(true);
@@ -2241,12 +2311,15 @@ export function RoomScreen({
     if (!/^https:\/\/(www\.)?google\./i.test(urlRef.current)) {
       void siteRef.current.openUrl(GOOGLE_URL);
     }
-    notifyRef.current('Откройте ролик и нажмите «Смотреть в комнате»');
+    notifyRef.current('Откройте ролик и выберите «Смотреть в комнате» или «В очередь»');
   };
 
-  const confirmBrowse = (): void => {
-    if (!browseRef.current || !candidateHref) return;
-    confirmHref.current = candidateHref;
+  const confirmBrowse = (action: BrowseQueueIntent['action']): void => {
+    if (!browseRef.current || !candidateHref || !clientRef.current?.selfIsHost) return;
+    const now = Date.now();
+    // Пока ждём подтверждение, другой тап не может поменять действие ответа.
+    if (browseIntent.current && now <= browseIntent.current.expiresAt) return;
+    browseIntent.current = { href: candidateHref, action, expiresAt: now + 2000 };
     void sendSiteCommand({ cmd: 'confirmSelection', href: candidateHref });
   };
 
@@ -2254,7 +2327,7 @@ export function RoomScreen({
   const exitBrowse = (restore: boolean): void => {
     if (!browseRef.current) return;
     browseRef.current = false;
-    confirmHref.current = null;
+    browseIntent.current = null;
     setCandidateHref(null);
     setBrowse(false);
     setWindowRect(null);
@@ -2270,7 +2343,7 @@ export function RoomScreen({
 
   const handleWindowRect = useCallback((rect: VideoWindowRect): void => {
     lastRectRef.current = rect;
-    if (modeRef.current !== 'site' || browseRef.current) return;
+    if (roomMediaStopped.current || modeRef.current !== 'site' || browseRef.current) return;
     const radius = fullscreenRef.current ? 0 : WINDOW_RADIUS;
     const dpr = window.devicePixelRatio || 1;
     const signature = `${rect.x}:${rect.y}:${rect.w}:${rect.h}:${radius}:${dpr}`;
@@ -2306,26 +2379,11 @@ export function RoomScreen({
     void setVideoFullscreen(fullscreen && !browse);
   }, [fullscreen, browse]);
 
-  // Хост публикует очередь при смене состава: поздний гость получит актуальный
-  // список (welcome его не несёт).
-  useEffect(() => {
-    if (!selfHost || snapshot.mode !== 'site' || snapshot.phase !== 'joined') {
-      return;
-    }
-    clientRef.current?.publishQueue(queueRef.current, queueIndexRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selfHost, snapshot.mode, snapshot.phase, snapshot.members.length]);
-
-  // Уход из комнаты: снимаем рамку страницы, чтобы сайт не остался обрезанным.
   useEffect(
     () => () => {
       if (controlsTimer.current !== null) {
         window.clearTimeout(controlsTimer.current);
       }
-      void sendSiteCommand({ cmd: 'setBrowse', on: false });
-      void sendSiteCommand({ cmd: 'setWindow', on: false });
-      void setBrowseInset(false);
-      void setVideoFullscreen(false);
     },
     [],
   );
@@ -2430,7 +2488,10 @@ export function RoomScreen({
               clientRef.current?.publishSiteUrl(YOUTUBE_URL);
             }
           }}
-          onNav={site.nav}
+          onNav={(action) => {
+            queueLaunch.current = null;
+            site.nav(action);
+          }}
           onToggleZones={onToggleZones}
           onSearch={enterBrowse}
           onQueue={() => setQueueOpen(true)}
@@ -2491,7 +2552,7 @@ export function RoomScreen({
         ) : snapshot.mode === 'stream' && streamViewer ? (
           <RemoteStreamPlayer
             ref={remoteRef}
-            stream={remoteStream}
+            stream={roomMediaStopped.current ? null : remoteStream}
             fileName={streamFile ?? undefined}
             started={streamStarted}
             stopped={streamStopped}
@@ -2512,7 +2573,7 @@ export function RoomScreen({
         ) : (
           <LocalPlayer
             ref={localRef}
-            src={localFile?.url ?? null}
+            src={roomMediaStopped.current ? null : (localFile?.url ?? null)}
             fileName={localFile?.name ?? null}
             variant={snapshot.mode === 'stream' ? 'stream' : 'local'}
             streaming={hostStreaming}
@@ -2664,17 +2725,20 @@ export function RoomScreen({
           canConfirm={candidateHref !== null}
           onBack={() => exitBrowse(true)}
           onYoutube={openYoutubeBrowse}
-          onConfirm={confirmBrowse}
+          onConfirm={() => confirmBrowse('watch')}
+          onAddToQueue={selfHost ? () => confirmBrowse('queue') : undefined}
         />
       )}
 
-      {!pipActive && (
+      {!pipActive && !browse && snapshot.mode === 'site' && (
         <RoomQueue
           open={queueOpen}
           items={queue}
-          index={queueIndex}
+          activeIndex={siteQueueIndex(queue, selfHost
+            ? (restoringUrl.current || queueLaunch.current ? lastPublishedUrl.current : site.status.url)
+            : (lastLoadedUrl.current || clientRef.current?.playback.src.url || ''))}
           canEdit={selfHost}
-          currentUrl={site.status.url}
+          canAddCurrent={siteVideo.found && !site.status.loading && !restoringUrl.current && !queueLaunch.current}
           onClose={() => setQueueOpen(false)}
           onPlay={playQueueIndex}
           onRemove={removeQueueIndex}

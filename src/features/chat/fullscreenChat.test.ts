@@ -51,7 +51,9 @@ describe('уведомления чата в комнатном fullscreen', () 
     chat.addMessage(next);
     chat.addMessage({ ...next });
     chat.updateMessage(next.id, { name: 'Оля' });
-    expect(show.mock.calls).toEqual([[{ id: 'next', author: 'Лера', text: 'одно два три' }]]);
+    expect(show.mock.calls).toEqual([[{
+      id: 'next', authorId: 'guest', author: 'Лера', color: '#6ff0c4', text: 'одно два три',
+    }]]);
   });
 
   it('показывает автора доставленного фото один раз, без прогресса и локального фото', () => {
@@ -67,13 +69,17 @@ describe('уведомления чата в комнатном fullscreen', () 
     const delivered = { ...pending, pending: false, from: 'guest', name: 'Саша' };
     chat.updateMessage('photo', delivered);
     chat.addMessage(delivered);
-    expect(show.mock.calls).toEqual([[{ id: 'photo', author: 'Саша', text: 'Фото в чате' }]]);
+    expect(show.mock.calls).toEqual([[{
+      id: 'photo', authorId: 'guest', author: 'Саша', color: '#6ff0c4', text: 'Фото в чате',
+    }]]);
   });
 
   it('сокращает превью без повреждения Unicode и обновляет таймер при новом сообщении', () => {
     const { show } = listen();
     chat.addMessage(message('first', { text: '😀'.repeat(100) }));
-    expect(show).toHaveBeenLastCalledWith({ id: 'first', author: 'Лера', text: `${'😀'.repeat(79)}…` });
+    expect(show).toHaveBeenLastCalledWith({
+      id: 'first', authorId: 'guest', author: 'Лера', color: '#6ff0c4', text: `${'😀'.repeat(79)}…`,
+    });
     vi.advanceTimersByTime(FULLSCREEN_CHAT_NOTICE_MS - 1);
     chat.addMessage(message('second'));
     vi.advanceTimersByTime(FULLSCREEN_CHAT_NOTICE_MS - 1);

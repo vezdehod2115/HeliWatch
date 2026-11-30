@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SpeakingDetector,
+  VoiceEngine,
   describeVoiceError,
   levelFromDb,
   rmsFromSamples,
@@ -56,6 +57,27 @@ describe('SpeakingDetector', () => {
     expect(detector.speaking).toBe(true);
     detector.reset();
     expect(detector.speaking).toBe(false);
+  });
+});
+
+describe('VoiceEngine после выхода из комнаты', () => {
+  it('не оставляет микрофон включённым, если Android выдал разрешение после выхода', async () => {
+    let grant!: (stream: MediaStream) => void;
+    const stop = vi.fn();
+    vi.stubGlobal('navigator', {
+      mediaDevices: { getUserMedia: () => new Promise<MediaStream>((resolve) => { grant = resolve; }) },
+    });
+    try {
+      const engine = new VoiceEngine();
+      const starting = engine.start();
+      engine.stop();
+      grant({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+      await expect(starting).rejects.toMatchObject({ name: 'AbortError' });
+      expect(stop).toHaveBeenCalledOnce();
+      expect(engine.active).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

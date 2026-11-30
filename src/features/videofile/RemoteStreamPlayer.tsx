@@ -7,11 +7,12 @@ import {
   useState,
 } from 'react';
 import { Icon } from '../../app/icons';
-import { handlePipPause } from '../../native/pipPlayback';
+import { cancelPipRecovery, handlePipPause, holdsPipPause } from '../../native/pipPlayback';
 import { viewerWaitingText } from './streamCopy';
 
 export interface RemoteStreamPlayerHandle {
   setVolume: (volume: number) => void;
+  stop: () => void;
 }
 
 interface RemoteStreamPlayerProps {
@@ -40,7 +41,7 @@ export const RemoteStreamPlayer = forwardRef<RemoteStreamPlayerHandle, RemoteStr
     const report = (): void => {
       const video = videoRef.current;
       onVideoState?.({
-        playing: Boolean(video && !video.paused && !video.ended),
+        playing: Boolean(video && !video.ended && (!video.paused || holdsPipPause(video))),
         width: video?.videoWidth ?? 0,
         height: video?.videoHeight ?? 0,
       });
@@ -65,6 +66,13 @@ export const RemoteStreamPlayer = forwardRef<RemoteStreamPlayerHandle, RemoteStr
         desiredVolume.current = Math.min(1, Math.max(0, volume));
         if (videoRef.current) videoRef.current.volume = desiredVolume.current;
       },
+      stop: () => {
+        const video = videoRef.current;
+        if (!video) return;
+        cancelPipRecovery(video);
+        video.pause();
+        video.srcObject = null;
+      },
     }), []);
 
     useEffect(() => {
@@ -74,7 +82,10 @@ export const RemoteStreamPlayer = forwardRef<RemoteStreamPlayerHandle, RemoteStr
       video.srcObject = stream;
       if (stream) playStream(video, stream);
       return () => {
-        if (video.srcObject === stream) video.srcObject = null;
+        if (video.srcObject !== stream) return;
+        cancelPipRecovery(video);
+        video.pause();
+        video.srcObject = null;
       };
     }, [stream, playStream]);
 

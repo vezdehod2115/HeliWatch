@@ -4,7 +4,7 @@
  * Цепочка: кадр 16×16 → средний цвет в линейном пространстве → OKLCH-коррекция
  * (L 0.62–0.86, C ≥ 0.06, оттенок сохраняется, при C < 0.05 — мятный) →
  * проверка контраста к фону ≥ 4.5:1 → EMA-сглаживание → дедбенд ΔE < 4 →
- * не чаще 1.5 с → CSS-переменные `--hw-accent` / `--hw-accent-rgb`.
+ * не чаще 1.5 с → тёмные оттенки общего фонового градиента.
  *
  * Фоллбэк `#6ff0c4` включается, когда кадра нет, видео на паузе, canvas
  * tainted, акцент выключен в настройках или комната закрыта. В PiP самплинг
@@ -31,7 +31,7 @@ export interface AccentColor {
 
 /** Мятный акцент HeliWatch — фоллбэк и «фирменный» цвет (§2.5). */
 export const ACCENT_FALLBACK = '#6ff0c4';
-/** Фон приложения: контраст считаем именно к нему. */
+/** Фиксированный тёмный ориентир для нормализации цвета кадра. */
 export const ACCENT_BACKGROUND: Rgb = { r: 6, g: 32, b: 29 };
 export const ACCENT_L_MIN = 0.62;
 export const ACCENT_L_MAX = 0.86;
@@ -445,18 +445,23 @@ function blendHue(from: number, to: number, alpha: number): number {
   return (from + delta * alpha + 360) % 360;
 }
 
-/** CSS-переменные темы: одно место, куда пишет контроллер. */
+function backgroundTone(base: Rgb, color: Rgb, weight: number): string {
+  return rgbToHex({
+    r: base.r + (color.r - base.r) * weight,
+    g: base.g + (color.g - base.g) * weight,
+    b: base.b + (color.b - base.b) * weight,
+  });
+}
+
+/** Меняются только цвета фона; токены кнопок, статусов и фокуса остаются фирменными. */
 export function accentCssVariables(accent: AccentColor): Record<string, string> {
-  const { r, g, b } = accent.rgb;
   return {
-    '--hw-accent-rgb': `${r} ${g} ${b}`,
-    '--hw-accent': accent.hex,
-    '--hw-accent-soft': `rgb(${r} ${g} ${b} / 0.14)`,
-    '--hw-accent-deep': `color-mix(in srgb, ${accent.hex} 72%, #000)`,
+    '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, accent.rgb, 0.22),
+    '--hw-ambient-end': backgroundTone({ r: 4, g: 8, b: 14 }, accent.rgb, 0.06),
   };
 }
 
-/** Применить акцент к документу (§2.5): `--accent` на `:root`. */
+/** Применить палитру фонового градиента к документу. */
 export function applyAccentToDocument(accent: AccentColor): void {
   if (typeof document === 'undefined') {
     return;

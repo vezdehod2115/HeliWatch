@@ -234,15 +234,17 @@ export function VideoWindow({
                 >
                   <Icon name={playing ? 'pause' : 'play'} size={22} />
                 </button>
-                <button
-                  type="button"
-                  className="hw-iconbtn hw-iconbtn--small"
-                  onClick={onAddToQueue}
-                  aria-label="Добавить в очередь"
-                  title="В очередь"
-                >
-                  <Icon name="plus" size={18} />
-                </button>
+                {isHost && (
+                  <button
+                    type="button"
+                    className="hw-iconbtn hw-iconbtn--small"
+                    onClick={onAddToQueue}
+                    aria-label="Добавить в очередь"
+                    title="В очередь"
+                  >
+                    <Icon name="plus" size={18} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="hw-iconbtn hw-iconbtn--small"

@@ -1,8 +1,18 @@
+import type { CSSProperties } from 'react';
 import type { VideoWindowRect } from './VideoWindow';
 
 interface RoomBackdropProps {
-  /** Прямоугольник видео-окна: всё остальное закрывается зелёным фоном. */
+  /** Прямоугольник видео-окна: всё остальное закрывается градиентом. */
   hole: VideoWindowRect | null;
+}
+
+function tileStyle(
+  x: number,
+  y: number,
+  edges: Pick<CSSProperties, 'right' | 'bottom' | 'width' | 'height'>,
+): CSSProperties {
+  // Эти же координаты сдвигают фон, чтобы на стыках не было видно границ.
+  return { '--hw-backdrop-x': `${x}px`, '--hw-backdrop-y': `${y}px`, ...edges } as CSSProperties;
 }
 
 /**
@@ -10,7 +20,7 @@ interface RoomBackdropProps {
  *
  * Сайт живёт в нативном WebView под прозрачным React-слоем, и раньше его
  * содержимое просвечивало в щелях между панелями (например, внизу под
- * свёрнутым плеером). Теперь весь экран закрыт зелёным фоном, а прозрачным
+ * свёрнутым плеером). Теперь экран покрыт единым фоновым градиентом, а прозрачным
  * остаётся только прямоугольник видео-окна — и то лишь когда на странице
  * реально найдено видео. Четыре панели вместо `clip-path` — так проще и
  * надёжнее в старых WebView.
@@ -29,25 +39,25 @@ export function RoomBackdrop({ hole }: RoomBackdropProps) {
         className="hw-room-backdrop"
         data-hw-block
         aria-hidden="true"
-        style={{ left: 0, right: 0, top: 0, height: top }}
+        style={tileStyle(0, 0, { right: 0, height: top })}
       />
       <div
         className="hw-room-backdrop"
         data-hw-block
         aria-hidden="true"
-        style={{ left: 0, right: 0, top: top + height, bottom: 0 }}
+        style={tileStyle(0, top + height, { right: 0, bottom: 0 })}
       />
       <div
         className="hw-room-backdrop"
         data-hw-block
         aria-hidden="true"
-        style={{ left: 0, top, width: left, height }}
+        style={tileStyle(0, top, { width: left, height })}
       />
       <div
         className="hw-room-backdrop"
         data-hw-block
         aria-hidden="true"
-        style={{ left: left + width, right: 0, top, height }}
+        style={tileStyle(left + width, top, { right: 0, height })}
       />
     </>
   );

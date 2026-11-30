@@ -5,7 +5,9 @@ const PREVIEW_LENGTH = 80;
 
 export interface FullscreenChatPreview {
   id: string;
+  authorId: string;
   author: string;
+  color: string;
   text: string;
 }
 
@@ -46,7 +48,13 @@ export function subscribeFullscreenChat(
       timer = undefined;
       onPreview(null);
     }, FULLSCREEN_CHAT_NOTICE_MS);
-    onPreview({ id: message.id, author: compactLine(message.name, 40) || 'Друг', text });
+    onPreview({
+      id: message.id,
+      authorId: message.from,
+      author: compactLine(message.name, 40) || 'Друг',
+      color: message.color,
+      text,
+    });
   });
 
   return () => {

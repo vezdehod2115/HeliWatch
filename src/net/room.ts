@@ -84,6 +84,7 @@ import {
   type PlaybackSource,
   type PlaybackState,
   type ProfilePayload,
+  type QueueData,
   type QueueItem,
   type ReactionPayload,
   type RoomMeta,
@@ -359,6 +360,8 @@ export class RoomClient {
   private passwordHashValue = '';
   private seenIds = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
+  /** Последний снимок очереди для новых гостей и смены хоста. */
+  private siteQueue: QueueData | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private monitorTimer: ReturnType<typeof setInterval> | null = null;
@@ -538,7 +541,7 @@ export class RoomClient {
       this.passwordHashValue = await passwordHash(this.code, this.password);
     }
     await this.openChannel();
-    this.startTimers();
+    if (!this.stopped) this.startTimers();
   }
 
   async stop(reason: 'left' | 'host-left' = 'left'): Promise<void> {
@@ -635,31 +638,71 @@ export class RoomClient {
     if (!this.selfIsHost || !this.canControl()) {
       return;
     }
+    this.sendSiteUrl(url, false);
+  }
+
+  /** Хост обновил очередь видео: гости видят те же названия и индекс. */
+  publishQueue(items: QueueItem[], index: number): boolean {
+    if (!this.selfIsHost || this.meta.mode !== 'site' || this.stopped) {
+      return false;
+    }
+    const data = normalizeQueueData({ items, index });
+    if (!data) {
+      return false;
+    }
+    this.setSiteQueue(data);
+    this.broadcastSiteQueue();
+    return true;
+  }
+
+  /** Переход к элементу очереди не наследует время и длительность старого видео. */
+  selectQueueItem(index: number): QueueItem | null {
+    if (!this.selfIsHost || this.meta.mode !== 'site' || !this.canPublish()) {
+      return null;
+    }
+    const queue = this.siteQueue;
+    const item = queue?.items[index];
+    if (!queue || !item) {
+      return null;
+    }
+    this.sendSiteUrl(item.url, true);
+    this.publishQueue(queue.items, index);
+    return item;
+  }
+
+  private sendSiteUrl(url: string, resetPlayback: boolean): void {
     const seq = this.stateValue.seq + 1;
     this.stateValue = {
       ...this.stateValue,
-      src: { mode: 'site', url, duration: this.stateValue.src.duration },
+      ...(resetPlayback ? { playing: false, t: 0, rate: 1 } : {}),
+      src: { mode: 'site', url, duration: resetPlayback ? 0 : this.stateValue.src.duration },
       seq,
       by: this.selfUserId,
     };
     this.version = { seq, by: this.selfUserId };
+    if (resetPlayback) {
+      this.lastLocal = null;
+      this.lastCorrectionAt = 0;
+    }
     const data: SiteUrlData = { url };
     this.sendState();
     this.send('site-url', data);
   }
 
-  /** Хост обновил очередь видео: гости видят те же названия и индекс. */
-  publishQueue(items: QueueItem[], index: number): void {
-    if (!this.selfIsHost) {
+  private setSiteQueue(data: QueueData): void {
+    this.siteQueue = data;
+    this.emit({ type: 'queue', ...data });
+  }
+
+  private broadcastSiteQueue(): void {
+    if (!this.siteQueue || !this.selfIsHost || this.meta.mode !== 'site' || !this.canPublish()) {
       return;
     }
-    const data = normalizeQueueData({ items, index });
-    if (!data) {
-      return;
+    for (const peer of this.peers.values()) {
+      if (peer.joined && peer.readyNotified) {
+        this.send('queue', this.siteQueue, peer.peerId);
+      }
     }
-    this.send('queue', data);
-    // Поздний гость пропустит сообщение: на входе в комнату хост повторит
-    // очередь (RoomScreen шлёт publishQueue при смене состава).
   }
 
   // ---------- Модерация и настройки комнаты (этап 6) ----------
@@ -1141,6 +1184,7 @@ export class RoomClient {
       // Комната с паролем живёт в другом trystero-roomId (§4.8): код без
       // пароля в сигналинге бесполезен.
       const roomId = await signalingRoomId(this.code, this.password);
+      if (this.stopped) return;
       channel = await this.connect(strategy, roomId);
     } catch (error) {
       this.emit({
@@ -1990,6 +2034,15 @@ export class RoomClient {
     // Остальные гости видят состав только через welcome: обновляем его.
     this.broadcastWelcome();
     await this.sendWelcome(peerId);
+    // До welcome очередь игнорируется, поэтому отправляем снимок адресно после него.
+    if (this.siteQueue && this.selfIsHost && this.meta.mode === 'site' &&
+        this.canPublish() && this.peers.get(peerId) === peer) {
+      this.send('queue', this.siteQueue, peerId);
+      // Выбранный ролик тоже мог смениться во время подписи welcome.
+      if (this.stateValue.by === this.selfUserId) {
+        this.sendState(peerId);
+      }
+    }
     // Только после welcome: гость уже принял наш состав и ждёт friend- и dm-сообщения.
     this.markPeerReady(peerId);
     // Поздно подключившийся зритель узнаёт о текущей раздаче и возможностях.
@@ -2282,14 +2335,13 @@ export class RoomClient {
   }
 
   private handleQueue(envelope: { from: string; d: unknown }): void {
-    if (this.selfIsHost || envelope.from !== this.hostUserId) {
+    if (this.selfIsHost || this.meta.mode !== 'site' || envelope.from !== this.hostUserId) {
       return;
     }
     const data = normalizeQueueData(envelope.d);
-    if (!data) {
-      return;
+    if (data) {
+      this.setSiteQueue(data);
     }
-    this.emit({ type: 'queue', items: data.items, index: data.index });
   }
 
   private handleStreamStart(envelope: { from: string; d: unknown }): void {
@@ -2400,6 +2452,7 @@ export class RoomClient {
     // Новый хост сразу рассылает состав: у гостей он мог устареть.
     this.broadcastWelcome();
     this.setPhase('joined');
+    this.broadcastSiteQueue();
     this.emitDebug();
   }
 

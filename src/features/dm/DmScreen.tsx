@@ -406,10 +406,17 @@ export function DmScreen({
         ) : (
           messages.map((message) => {
             const self = message.dir === 'out';
+            const author = self ? profile : peer;
             const imageUrl = message.imagePath ? images[message.imagePath] : undefined;
             const progress = transfers[`out-${message.peerUserId}`];
             return (
               <div key={message.id} className={`hw-dmmsg${self ? ' is-self' : ''}`}>
+                <Avatar
+                  hash={author?.avatarHash}
+                  name={author?.displayName ?? PEER_NAMES_FALLBACK}
+                  color={author?.nameColor}
+                  size={28}
+                />
                 <div className={`hw-dmbubble${message.status === 'pending' ? ' is-pending' : ''}`}>
                   {message.kind === 'image' ? (
                     imageUrl ? (

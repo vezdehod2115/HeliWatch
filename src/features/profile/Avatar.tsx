@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { avatarUrl } from '../../db/repo/media';
+import { memo, useEffect, useState } from 'react';
+import { watchAvatarUrl } from '../../db/repo/media';
 
 interface AvatarProps {
   hash: string | null | undefined;
@@ -8,51 +8,52 @@ interface AvatarProps {
   size?: number;
 }
 
-/**
- * Аватар из файлового кэша с фоллбэком на инициалы. Blob-URL живёт в кэше
- * `db/repo/media.ts`, компонент только просит его по хешу.
- */
-export function Avatar({ hash, name, color = '#6ff0c4', size = 40 }: AvatarProps) {
-  const [url, setUrl] = useState<string | null>(null);
+/** Аватар из файлового кэша, с инициалами до загрузки или при неверном файле. */
+export const Avatar = memo(function Avatar({ hash, name, color = '#6ff0c4', size = 40 }: AvatarProps) {
+  const [image, setImage] = useState<{ hash: string; url: string } | null>(null);
 
   useEffect(() => {
-    let alive = true;
-    if (!hash) {
-      setUrl(null);
-      return () => {
-        alive = false;
-      };
+    setImage(null);
+    if (hash) {
+      return watchAvatarUrl(hash, (url) => {
+        setImage((current) => {
+          if (!url) return null;
+          return current?.hash === hash && current.url === url ? current : { hash, url };
+        });
+      });
     }
-    void avatarUrl(hash).then((value) => {
-      if (alive) {
-        setUrl(value);
-      }
-    });
-    return () => {
-      alive = false;
-    };
   }, [hash]);
 
+  // При смене автора предыдущая картинка не должна мигать до вызова эффекта.
+  const loaded = image?.hash === hash ? image : null;
   const initials = name
     .trim()
     .split(/\s+/)
     .slice(0, 2)
-    .map((part) => part.charAt(0).toUpperCase())
+    .map((part) => Array.from(part)[0]?.toUpperCase() ?? '')
     .join('');
+  const tint = /^#[\da-f]{6}$/i.test(color) ? color : '#6ff0c4';
 
   return (
     <span
-      className={`hw-avatar${url ? ' is-photo' : ''}`}
+      className={`hw-avatar${loaded ? ' is-photo' : ''}`}
       style={{
         width: size,
         height: size,
-        background: url ? undefined : `color-mix(in srgb, ${color} 22%, transparent)`,
-        color: url ? undefined : color,
-        fontSize: Math.max(11, Math.round(size * 0.34)),
+        background: loaded ? undefined : `color-mix(in srgb, ${tint} 22%, #112225)`,
+        fontSize: Math.max(10, Math.round(size * 0.34)),
       }}
       aria-hidden="true"
     >
-      {url ? <img src={url} alt="" loading="lazy" /> : initials || '?'}
+      {loaded ? (
+        <img
+          src={loaded.url}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          onError={() => setImage((current) => current === loaded ? null : current)}
+        />
+      ) : initials || '?'}
     </span>
   );
-}
+});

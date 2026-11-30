@@ -5,10 +5,11 @@ interface BrowseOverlayProps {
   onBack: () => void;
   onYoutube: () => void;
   onConfirm: () => void;
+  onAddToQueue?: () => void;
 }
 
 /** Навигация остаётся на сайте; в комнату попадает только подтверждённое видео. */
-export function BrowseOverlay({ canConfirm, onBack, onYoutube, onConfirm }: BrowseOverlayProps) {
+export function BrowseOverlay({ canConfirm, onBack, onYoutube, onConfirm, onAddToQueue }: BrowseOverlayProps) {
   return (
     <div className="hw-browse-actions">
       <button
@@ -22,6 +23,18 @@ export function BrowseOverlay({ canConfirm, onBack, onYoutube, onConfirm }: Brow
         <span>Смотреть в комнате</span>
       </button>
       <div className="hw-browse-row">
+        {onAddToQueue && (
+          <button
+            type="button"
+            className="hw-browse-fab"
+            data-hw-region="browse-queue"
+            onClick={onAddToQueue}
+            disabled={!canConfirm}
+          >
+            <Icon name="plus" size={16} />
+            <span>В очередь</span>
+          </button>
+        )}
         <button
           type="button"
           className="hw-browse-fab"

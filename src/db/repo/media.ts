@@ -29,6 +29,9 @@ const URL_CACHE_LIMIT = 48;
 
 const mediaUrls = new Map<string, string>();
 const avatarUrls = new Map<string, string>();
+const avatarReads = new Map<string, Promise<string | null>>();
+type AvatarListener = (url: string | null) => void;
+const avatarListeners = new Map<string, Set<AvatarListener>>();
 let dirsReady: Promise<boolean> | null = null;
 
 function extensionFor(mime: string): string {
@@ -223,6 +226,7 @@ export async function saveAvatar(bytes: Uint8Array, mime = 'image/jpeg'): Promis
   const now = Date.now();
   if (rows[0]) {
     await executeSql('UPDATE avatars SET last_used_at = $2 WHERE hash = $1', [hash, now]);
+    publishSavedAvatar(hash, bytes, mime);
     return hash;
   }
   const relative = `${AVATAR_DIR}/${hash}.${extensionFor(mime)}`;
@@ -237,6 +241,7 @@ export async function saveAvatar(bytes: Uint8Array, mime = 'image/jpeg'): Promis
      ON CONFLICT(hash) DO UPDATE SET last_used_at = excluded.last_used_at`,
     [hash, relative, bytes.byteLength, now],
   );
+  publishSavedAvatar(hash, bytes, mime);
   if (!saved) {
     return hash;
   }
@@ -261,11 +266,22 @@ export async function readAvatarBytes(hash: string): Promise<Uint8Array | null> 
   }
 }
 
-export async function avatarUrl(hash: string): Promise<string | null> {
-  const cached = avatarUrls.get(hash);
-  if (cached) {
-    return cached;
+function avatarBlobUrl(bytes: Uint8Array, mime: string): string {
+  return URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mime }));
+}
+
+/** Фото может прийти после показа сообщения: обновляем уже видимые аватары. */
+function publishSavedAvatar(hash: string, bytes: Uint8Array, mime: string): void {
+  const listeners = avatarListeners.get(hash);
+  if (!listeners?.size || avatarUrls.has(hash)) {
+    return;
   }
+  const url = avatarBlobUrl(bytes, mime);
+  rememberUrl(avatarUrls, hash, url);
+  listeners.forEach((listener) => listener(url));
+}
+
+async function readAvatarUrl(hash: string): Promise<string | null> {
   if (!(await ensureDirs())) {
     return null;
   }
@@ -276,18 +292,52 @@ export async function avatarUrl(hash: string): Promise<string | null> {
   }
   try {
     const bytes = await readFile(row.path, { baseDir: BaseDirectory.AppData });
-    const url = URL.createObjectURL(
-      new Blob([bytes as unknown as BlobPart], { type: 'image/jpeg' }),
-    );
+    // Файл мог быть сохранён и опубликован, пока шло чтение.
+    const cached = avatarUrls.get(hash);
+    if (cached) {
+      return cached;
+    }
+    const extension = row.path.split('.').at(-1);
+    const mime = extension === 'png' ? 'image/png' : extension === 'webp' ? 'image/webp' : 'image/jpeg';
+    const url = avatarBlobUrl(bytes, mime);
     rememberUrl(avatarUrls, hash, url);
-    await executeSql('UPDATE avatars SET last_used_at = $2 WHERE hash = $1', [
-      hash,
-      Date.now(),
-    ]);
+    void executeSql('UPDATE avatars SET last_used_at = $2 WHERE hash = $1', [hash, Date.now()]);
     return url;
   } catch {
     return null;
   }
+}
+
+export function avatarUrl(hash: string): Promise<string | null> {
+  const cached = avatarUrls.get(hash);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  // Несколько сообщений одного автора делят запрос и один Blob-URL.
+  const pending = avatarReads.get(hash);
+  if (pending) {
+    return pending;
+  }
+  const request = readAvatarUrl(hash).finally(() => avatarReads.delete(hash));
+  avatarReads.set(hash, request);
+  return request;
+}
+
+export function watchAvatarUrl(hash: string, listener: AvatarListener): () => void {
+  const listeners = avatarListeners.get(hash) ?? new Set<AvatarListener>();
+  listeners.add(listener);
+  avatarListeners.set(hash, listeners);
+  const notify = (url: string | null) => {
+    if (listeners.has(listener)) {
+      listener(avatarUrls.get(hash) ?? url);
+    }
+  };
+  void avatarUrl(hash).then(notify, () => notify(null));
+  return () => {
+    if (listeners.delete(listener) && listeners.size === 0) {
+      avatarListeners.delete(hash);
+    }
+  };
 }
 
 /** LRU аватаров: не больше 50 файлов и 5 МБ. */

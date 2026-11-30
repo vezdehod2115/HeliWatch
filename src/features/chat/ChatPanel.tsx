@@ -1,9 +1,11 @@
-import { useEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, type ChangeEvent, type ComponentProps, type KeyboardEvent } from 'react';
 import { Icon } from '../../app/icons';
 import type { ChatMessage } from '../../net/protocol';
 import type { ChatTransfer } from '../../stores/chat';
+import { Avatar } from '../profile/Avatar';
 import { EmojiPanel } from './EmojiPanel';
 import { QUICK_REACTIONS, REACTION_LABELS } from './emoji';
+import { useRoomChatAvatarResolver } from './roomChatAvatars';
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -49,6 +51,7 @@ function progressPercent(transfer: ChatTransfer | undefined): number {
 
 function MessageBubble({
   message,
+  avatar,
   imageUrl,
   transfer,
   onOpenImage,
@@ -56,6 +59,7 @@ function MessageBubble({
   onCancelTransfer,
 }: {
   message: ChatMessage;
+  avatar: Pick<ComponentProps<typeof Avatar>, 'hash' | 'name' | 'color'>;
   imageUrl?: string;
   transfer?: ChatTransfer;
   onOpenImage: (imageId: string) => void;
@@ -65,60 +69,63 @@ function MessageBubble({
   const mine = message.self === true;
   return (
     <div className={`hw-msg${mine ? ' is-self' : ''}`}>
-      {!mine && (
-        <span className="hw-msg-author" style={{ color: message.color }}>
-          {message.name}
-        </span>
-      )}
-      <div className={`hw-bubble${message.failed ? ' is-failed' : ''}`}>
-        {message.kind === 'image' ? (
-          imageUrl ? (
-            <button
-              type="button"
-              className="hw-msgimage"
-              onClick={() => message.imageId && onOpenImage(message.imageId)}
-              aria-label="Открыть фото"
-            >
-              <img src={imageUrl} alt="Фото из чата" />
-            </button>
-          ) : (
-            <div className="hw-msgimage-pending">
-              <Icon name="photo" size={18} />
-              <span>
-                {message.failed
-                  ? 'Фото не доставлено'
-                  : `Передача фото${transfer ? ` · ${progressPercent(transfer)}%` : '…'}`}
-              </span>
-              {!message.failed && message.imageId && (
-                <button
-                  type="button"
-                  className="hw-linkbtn"
-                  onClick={() => onCancelTransfer(message.imageId ?? '')}
-                >
-                  Отмена
-                </button>
-              )}
-              {message.failed && (
-                <button
-                  type="button"
-                  className="hw-linkbtn"
-                  onClick={() => onRetry(message.id)}
-                >
-                  Повторить
-                </button>
-              )}
-            </div>
-          )
-        ) : (
-          <span className="hw-msgtext">{message.text}</span>
+      <Avatar {...avatar} size={28} />
+      <div className="hw-msg-main">
+        {!mine && (
+          <span className="hw-msg-author" style={{ color: message.color }} dir="auto">
+            {message.name}
+          </span>
         )}
-        <span className="hw-msg-time">{timeLabel(message.ts)}</span>
+        <div className={`hw-bubble${message.failed ? ' is-failed' : ''}`}>
+          {message.kind === 'image' ? (
+            imageUrl ? (
+              <button
+                type="button"
+                className="hw-msgimage"
+                onClick={() => message.imageId && onOpenImage(message.imageId)}
+                aria-label="Открыть фото"
+              >
+                <img src={imageUrl} alt="Фото из чата" />
+              </button>
+            ) : (
+              <div className="hw-msgimage-pending">
+                <Icon name="photo" size={18} />
+                <span>
+                  {message.failed
+                    ? 'Фото не доставлено'
+                    : `Передача фото${transfer ? ` · ${progressPercent(transfer)}%` : '…'}`}
+                </span>
+                {!message.failed && message.imageId && (
+                  <button
+                    type="button"
+                    className="hw-linkbtn"
+                    onClick={() => onCancelTransfer(message.imageId ?? '')}
+                  >
+                    Отмена
+                  </button>
+                )}
+                {message.failed && (
+                  <button
+                    type="button"
+                    className="hw-linkbtn"
+                    onClick={() => onRetry(message.id)}
+                  >
+                    Повторить
+                  </button>
+                )}
+              </div>
+            )
+          ) : (
+            <span className="hw-msgtext">{message.text}</span>
+          )}
+          <span className="hw-msg-time">{timeLabel(message.ts)}</span>
+        </div>
+        {transfer && message.kind === 'image' && (
+          <span className="hw-msg-progress" aria-hidden="true">
+            <span style={{ width: `${progressPercent(transfer)}%` }} />
+          </span>
+        )}
       </div>
-      {transfer && message.kind === 'image' && (
-        <span className="hw-msg-progress" aria-hidden="true">
-          <span style={{ width: `${progressPercent(transfer)}%` }} />
-        </span>
-      )}
     </div>
   );
 }
@@ -154,6 +161,7 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const avatarFor = useRoomChatAvatarResolver();
 
   useEffect(() => {
     const list = listRef.current;
@@ -221,6 +229,7 @@ export function ChatPanel({
             <MessageBubble
               key={message.id}
               message={message}
+              avatar={avatarFor(message)}
               imageUrl={message.imageId ? images[message.imageId] : undefined}
               transfer={message.imageId ? transfers[message.imageId] : undefined}
               onOpenImage={onOpenImage}

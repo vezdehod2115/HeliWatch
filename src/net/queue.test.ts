@@ -1,9 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { RoomQueue } from '../features/room/RoomQueue';
+import {
+  appendSiteQueueItem,
+  confirmedBrowseItem,
+  nextSiteQueueIndex,
+  siteQueueIndex,
+  type BrowseQueueIntent,
+} from '../features/room/siteQueue';
+import { createIdentity } from './identity';
 import {
   QUEUE_MAX,
+  createEnvelope,
+  generateRoomCode,
   normalizeQueueData,
   normalizeQueueItem,
+  type Envelope,
+  type QueueItem,
+  type RoomMode,
+  type RoomRole,
 } from './protocol';
+import { RoomClient, type RoomEvent } from './room';
+import type { Channel } from './transport';
 
 describe('Очередь видео (этап 8)', () => {
   it('нормализует ссылку и обрезает название', () => {
@@ -37,5 +56,206 @@ describe('Очередь видео (этап 8)', () => {
     expect(normalizeQueueData({ items: [], index: -3 })?.index).toBe(0);
     expect(normalizeQueueData({ items: [{ url: 'ftp://x' }] })).toBeNull();
     expect(normalizeQueueData({ items: 'nope' })).toBeNull();
+  });
+});
+
+const FIRST = { url: 'https://youtu.be/first?t=10', title: 'Первое видео' };
+const SECOND = { url: 'https://example.com/watch?id=second', title: 'Второе видео' };
+const THIRD = { url: 'https://example.com/watch?id=third', title: 'Третье видео' };
+const FIRST_MOBILE = 'https://m.youtube.com/watch?v=first';
+const VIDEO_SAMPLE = { time: 90, playing: true, duration: 300, rate: 1.5 };
+
+function queueEvent(items: QueueItem[], index: number): RoomEvent {
+  return { type: 'queue', items, index };
+}
+
+function queueEvents(events: RoomEvent[]) {
+  return events.filter((event) => event.type === 'queue');
+}
+
+class QueueChannel implements Channel {
+  readonly strategy = 'test';
+  readonly peers = new Map<string, QueueChannel>();
+  onPeerJoin: Channel['onPeerJoin'] = null;
+  onPeerLeave: Channel['onPeerLeave'] = null;
+  onMessage: Channel['onMessage'] = null;
+  onBlobMessage: Channel['onBlobMessage'] = null;
+  onPeerStream: Channel['onPeerStream'] = null;
+  beforeSend?: (message: Envelope) => void;
+
+  constructor(readonly selfId: string) {}
+
+  send(data: unknown, to?: string): void {
+    this.beforeSend?.(data as Envelope);
+    const targets = to ? [this.peers.get(to)] : [...this.peers.values()];
+    for (const peer of targets) peer?.onMessage?.(structuredClone(data), this.selfId);
+  }
+
+  sendBlob(): void {}
+  knownPeers(): string[] { return [...this.peers.keys()]; }
+  relayCount(): number { return 1; }
+
+  link(peer: QueueChannel): void {
+    this.peers.set(peer.selfId, peer);
+    peer.peers.set(this.selfId, this);
+    this.onPeerJoin?.(peer.selfId);
+    peer.onPeerJoin?.(this.selfId);
+  }
+
+  unlink(peer: QueueChannel): void {
+    this.peers.delete(peer.selfId);
+    peer.peers.delete(this.selfId);
+  }
+
+  leave(): void {
+    for (const peer of this.peers.values()) this.unlink(peer);
+  }
+}
+
+const code = generateRoomCode(new Uint8Array([1, 2, 3, 4, 5, 6]));
+
+async function participant(selfId: string, role: RoomRole, mode: RoomMode = 'site', knock = false) {
+  const channel = new QueueChannel(selfId);
+  const events: RoomEvent[] = [];
+  const client = new RoomClient({
+    code,
+    role,
+    mode,
+    identity: await createIdentity(),
+    profile: { name: selfId, color: '#6ff0c4' },
+    connect: async () => channel,
+    onEvent: (event) => events.push(event),
+    meta: { knock },
+    autoTimers: false,
+  });
+  await client.start();
+  return { events, client, channel };
+}
+
+describe('Очередь сайта: порядок и подтверждение', () => {
+  it('добавляет в конец, не переставляет дубликат и не вытесняет элементы из полной очереди', () => {
+    expect(appendSiteQueueItem([FIRST, SECOND], { ...THIRD, title: ' Третье видео ' }))
+      .toEqual({ status: 'added', items: [FIRST, SECOND, THIRD] });
+    expect(appendSiteQueueItem([FIRST, SECOND], { url: FIRST_MOBILE, title: 'Дубль' }))
+      .toEqual({ status: 'duplicate' });
+    const full = Array.from({ length: QUEUE_MAX }, (_, n) => ({ ...FIRST, url: `https://youtu.be/video-${n}` }));
+    expect(appendSiteQueueItem(full, SECOND)).toEqual({ status: 'full' });
+    expect(appendSiteQueueItem([], { url: 'blob:https://example.com/clip', title: 'Блоб' }))
+      .toEqual({ status: 'invalid' });
+  });
+
+  it('после редиректа YouTube выбирает следующий, после внешнего видео — первый, после последнего — ничего', () => {
+    const items = [FIRST, SECOND, THIRD];
+    expect(siteQueueIndex(items, FIRST_MOBILE)).toBe(0);
+    expect(nextSiteQueueIndex(items, FIRST_MOBILE)).toBe(1);
+    expect(nextSiteQueueIndex([SECOND, THIRD], 'https://example.com/watch?id=outside')).toBe(0);
+    expect(nextSiteQueueIndex([SECOND, THIRD], SECOND.url)).toBe(1);
+    expect(nextSiteQueueIndex(items, THIRD.url)).toBe(-1);
+    expect(nextSiteQueueIndex([], THIRD.url)).toBe(-1);
+    expect(siteQueueIndex(items, 'https://example.com/watch?id=second#another-video')).toBe(-1);
+  });
+
+  it('принимает только явный ответ хука для запрошенной страницы до истечения ожидания', () => {
+    const intent: BrowseQueueIntent = { action: 'queue', href: FIRST_MOBILE, expiresAt: 2000 };
+    const selected = { event: 'selected', href: FIRST_MOBILE, found: true, src: 'blob:video-src' };
+    expect(confirmedBrowseItem(intent, selected, FIRST.title, 1000)).toEqual({ ...FIRST, url: FIRST_MOBILE });
+    expect(confirmedBrowseItem(null, selected, FIRST.title, 1000)).toBeNull();
+    expect(confirmedBrowseItem(intent, { ...selected, event: 'playing' }, FIRST.title, 1000)).toBeNull();
+    expect(confirmedBrowseItem(intent, { ...selected, href: SECOND.url }, FIRST.title, 1000)).toBeNull();
+    expect(confirmedBrowseItem(intent, { ...selected, found: false }, FIRST.title, 1000)).toBeNull();
+    expect(confirmedBrowseItem(intent, selected, FIRST.title, 3000)).toBeNull();
+  });
+
+  it('оставляет кнопку закрытия гостю, но не действия редактирования, и выделяет одну строку', () => {
+    const noop = () => undefined;
+    const props = {
+      open: true, items: [FIRST, SECOND], activeIndex: 1, canAddCurrent: true,
+      onClose: noop, onPlay: noop, onRemove: noop, onAddCurrent: noop, onClear: noop,
+    };
+    const guest = renderToStaticMarkup(createElement(RoomQueue, { ...props, canEdit: false }));
+    expect(guest).toContain('data-hw-region="queue"');
+    expect(guest).toContain('data-hw-block');
+    expect(guest).toContain('Закрыть очередь');
+    expect(guest).not.toContain('Смотреть');
+    expect(guest).not.toContain('Добавить текущее видео');
+    expect(guest.match(/aria-current="true"/g)).toHaveLength(1);
+    const host = renderToStaticMarkup(createElement(RoomQueue, { ...props, canEdit: true }));
+    expect(host).toContain(`Смотреть ${SECOND.title}`);
+    expect(host).toContain('Добавить текущее видео');
+  });
+});
+
+describe('RoomClient: синхронизация очереди сайта', () => {
+  it('после welcome отдаёт уже обновлённую очередь и выбранный во время входа источник', async () => {
+    const host = await participant('host', 'host');
+    const guest = await participant('guest', 'guest');
+    host.client.publishQueue([FIRST, SECOND], 0);
+    host.client.publishSource({ mode: 'site', url: FIRST.url, duration: 300 }, VIDEO_SAMPLE);
+    host.channel.beforeSend = (envelope) => {
+      if (envelope.t !== 'welcome') return;
+      host.channel.beforeSend = undefined;
+      host.client.selectQueueItem(1);
+    };
+    host.channel.link(guest.channel);
+
+    await vi.waitFor(() => {
+      expect(guest.client.phase).toBe('joined');
+      expect(queueEvents(guest.events)).toEqual([queueEvent([FIRST, SECOND], 1)]);
+      expect(guest.client.playback).toMatchObject({
+        playing: false, t: 0, rate: 1, src: { url: SECOND.url, duration: 0 },
+      });
+    });
+    expect(guest.events.findIndex((event) => event.type === 'queue'))
+      .toBeGreaterThan(guest.events.findIndex((event) => event.type === 'joined'));
+  });
+
+  it('не раскрывает очередь до принятия стука; после переподключения повторяет даже пустой снимок', async () => {
+    const host = await participant('host', 'host', 'site', true);
+    const guest = await participant('guest', 'guest');
+    const delivered: string[] = [];
+    host.channel.beforeSend = (envelope) => delivered.push(envelope.t);
+    host.client.publishQueue([FIRST], 0);
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(host.client.joinRequests).toHaveLength(1));
+    host.client.publishQueue([FIRST, SECOND], 1);
+    expect(delivered).not.toContain('queue');
+    expect(host.client.acceptJoin(guest.client.selfUserId)).toBe(true);
+    await vi.waitFor(() => expect(queueEvents(guest.events)).toEqual([queueEvent([FIRST, SECOND], 1)]));
+
+    host.channel.unlink(guest.channel);
+    host.client.publishQueue([], 0);
+    await guest.client.start();
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(host.client.joinRequests).toHaveLength(1));
+    expect(host.client.acceptJoin(guest.client.selfUserId)).toBe(true);
+    await vi.waitFor(() => expect(queueEvents(guest.events).at(-1)).toEqual(queueEvent([], 0)));
+  });
+
+  it('игнорирует действия гостя; после передачи новый хост сохраняет очередь и играет из неё', async () => {
+    const host = await participant('host', 'host');
+    const guest = await participant('guest', 'guest');
+    host.client.publishQueue([FIRST, SECOND], 0);
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(queueEvents(guest.events)).toEqual([queueEvent([FIRST, SECOND], 0)]));
+
+    expect(guest.client.publishQueue([THIRD], 0)).toBe(false);
+    expect(guest.client.selectQueueItem(1)).toBeNull();
+    guest.channel.send(createEnvelope('queue', { items: [THIRD], index: 0 }, guest.client.selfUserId, code));
+    await host.client.whenIdle();
+    expect(queueEvents(host.events)).toEqual([queueEvent([FIRST, SECOND], 0)]);
+
+    expect(host.client.transferHost(guest.client.selfUserId)).toBe(true);
+    await vi.waitFor(() => expect(guest.client.selfIsHost).toBe(true));
+    expect(host.client.publishQueue([THIRD], 0)).toBe(false);
+    expect(guest.client.selectQueueItem(1)).toEqual(SECOND);
+    await vi.waitFor(() => expect(host.client.playback.src.url).toBe(SECOND.url));
+    expect(queueEvents(host.events).at(-1)).toEqual(queueEvent([FIRST, SECOND], 1));
+  });
+
+  it.each(['local', 'stream'] as const)('не включает очередь для режима %s', async (mode) => {
+    const host = await participant('host', 'host', mode);
+    expect(host.client.publishQueue([FIRST], 0)).toBe(false);
+    expect(host.client.selectQueueItem(0)).toBeNull();
+    expect(queueEvents(host.events)).toEqual([]);
   });
 });

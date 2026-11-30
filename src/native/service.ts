@@ -30,7 +30,7 @@ export async function updateSession(input: SessionPayloadInput): Promise<void> {
   await callPlugin('session_update', { state: sessionPayload(input) });
 }
 
-/** Комната закрыта: сервис, WakeLock и автовход в PiP выключаются. */
+/** Закрывает нативную сессию и выгружает страницу сайта вместе с её медиа. */
 export async function stopSession(code: string): Promise<void> {
   if (!isNativeRuntime()) {
     return;

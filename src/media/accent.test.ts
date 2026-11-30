@@ -104,11 +104,23 @@ describe('акцент: события и CSS', () => {
     expect(accentFromSiteFrame(undefined)).toEqual({ rgb: null, tainted: false });
   });
 
-  it('отдаёт переменные --hw-accent*', () => {
-    const vars = accentCssVariables(FALLBACK_ACCENT);
-    expect(vars['--hw-accent-rgb']).toBe('111 240 196');
-    expect(vars['--hw-accent']).toBe(ACCENT_FALLBACK);
-    expect(vars['--hw-accent-soft']).toContain('rgb(111 240 196');
+  it('меняет только две точки фонового градиента и возвращает мятную палитру', () => {
+    expect(accentCssVariables(FALLBACK_ACCENT)).toEqual({
+      '--hw-ambient-start': '#1f3e39',
+      '--hw-ambient-end': '#0a1619',
+    });
+    const red = accentCssVariables(correctAccent({ r: 210, g: 40, b: 40 }));
+    const blue = accentCssVariables(correctAccent({ r: 30, g: 60, b: 220 }));
+    expect(red['--hw-ambient-start']).not.toBe(blue['--hw-ambient-start']);
+    expect(red['--hw-ambient-end']).not.toBe(blue['--hw-ambient-end']);
+  });
+
+  it('обе точки градиента читаются даже с приглушённым текстом', () => {
+    const dim = hexToRgb('#9ab6ae')!;
+    // Белый ограничивает максимальную яркость по каждому RGB-каналу.
+    for (const hex of Object.values(accentCssVariables({ ...FALLBACK_ACCENT, rgb: { r: 255, g: 255, b: 255 } }))) {
+      expect(contrastRatio(hexToRgb(hex)!, dim)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it('локальный <video> без кадра не считается tainted', () => {

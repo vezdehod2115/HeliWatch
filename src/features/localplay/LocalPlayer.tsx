@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -9,7 +10,7 @@ import {
 import { Icon } from '../../app/icons';
 import type { PlaybackView } from '../../app/playback';
 import type { PlaybackAction, PlaybackSample } from '../../net/protocol';
-import { cancelPipRecovery, handlePipPause, isPipRecovery } from '../../native/pipPlayback';
+import { cancelPipRecovery, handlePipPause, holdsPipPause, isPipRecovery } from '../../native/pipPlayback';
 
 export interface LocalPlayerHandle {
   apply: (action: PlaybackAction) => void;
@@ -71,6 +72,14 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
     ref,
   ) {
     const videoRef = useRef<HTMLVideoElement>(null);
+    const setVideoRef = useCallback((video: HTMLVideoElement | null) => {
+      const previous = videoRef.current;
+      if (previous && !video) {
+        cancelPipRecovery(previous);
+        previous.pause();
+      }
+      videoRef.current = video;
+    }, []);
     const inputRef = useRef<HTMLInputElement>(null);
     const suppressUntil = useRef(0);
     const pending = useRef<PlaybackAction[]>([]);
@@ -94,7 +103,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
     const currentSample = (): PlaybackSample => {
       const video = videoRef.current;
       return {
-        playing: video ? !video.paused : false,
+        playing: Boolean(video && !video.ended && (!video.paused || holdsPipPause(video))),
         time: video?.currentTime ?? 0,
         rate: video?.playbackRate ?? 1,
         duration: video && Number.isFinite(video.duration) ? video.duration : 0,
@@ -249,7 +258,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
         {src ? (
           <>
             <video
-              ref={videoRef}
+              ref={setVideoRef}
               className="hw-video"
               src={src}
               playsInline

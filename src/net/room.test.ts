@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createEnvelope,
   generateRoomCode,
@@ -163,6 +163,42 @@ async function createPair(
   await settle(host, guest);
   return { host, guest, hostChannel, guestChannel, hostEvents, guestEvents };
 }
+
+describe('RoomClient: выход до подключения', () => {
+  it('закрывает запоздалый канал без запуска таймеров комнаты', async () => {
+    const identity = await createIdentity();
+    const channel = new FakeChannel('peer-late');
+    const channelLeft = vi.spyOn(channel, 'leave');
+    let completeConnect!: (channel: Channel) => void;
+    let markConnecting!: () => void;
+    const connecting = new Promise<void>((resolve) => { markConnecting = resolve; });
+    const client = new RoomClient({
+      code: generateRoomCode(new Uint8Array([1, 2, 3, 4, 5, 6])),
+      role: 'guest',
+      mode: 'site',
+      identity,
+      profile: profile('Гость'),
+      onEvent: () => undefined,
+      connect: () => new Promise<Channel>((resolve) => {
+        completeConnect = resolve;
+        markConnecting();
+      }),
+    });
+    vi.useFakeTimers();
+    try {
+      const starting = client.start();
+      await connecting;
+      await client.stop();
+      completeConnect(channel);
+      await starting;
+      expect(client.phase).toBe('closed');
+      expect(channelLeft).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('RoomClient: nonce-аутентификация и синхронизация', () => {
   it('хост и гость проходят hello → join → welcome', async () => {
@@ -973,6 +1009,6 @@ describe('RoomClient: очередь видео (этап 8)', () => {
     guest.publishQueue([{ url: 'https://youtu.be/c', title: 'Третий' }], 0);
     await settle(host, guest);
     expect(guestEvents.filter((event) => event.type === 'queue')).toHaveLength(1);
-    expect(hostEvents.some((event) => event.type === 'queue')).toBe(false);
+    expect(hostEvents.filter((event) => event.type === 'queue')).toEqual(received);
   });
 });

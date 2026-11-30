@@ -312,7 +312,7 @@
       t: 'video',
       count: countVideos(),
       found: !!(video && video.readyState >= 1 && video.videoWidth > 0),
-      playing: !!(video && !video.paused && !video.ended),
+      playing: !!(video && !video.ended && (!video.paused || (pipPlayback && pipPlayback.holdsPause(video)))),
       time: video ? video.currentTime || 0 : 0,
       duration: video && isFinite(video.duration) ? video.duration : 0,
       rate: video ? video.playbackRate || 1 : 1,
@@ -346,6 +346,9 @@
         (type === 'volumechange' && (state.video.muted || (state.volume > 0 && state.video.volume === 0))))) {
       ensureSound(state.video);
     }
+    // Явная команда pause сначала снимает защиту PiP. Пауза от Android
+    // может прийти сразу после remote-play и тоже требует восстановления.
+    if (type === 'pause' && pipPlayback && pipPlayback.onPause(state.video, emitPause)) return;
     // События, вызванные нашей же командой, не должны уходить обратно.
     if (
       isRemoteGuard() &&
@@ -362,7 +365,7 @@
     }
     if (type === 'play' && pipPlayback && pipPlayback.isRecovering(state.video)) return;
     if (type === 'pause') {
-      if (!pipPlayback || !pipPlayback.onPause(state.video, emitPause)) emitPause();
+      emitPause();
       return;
     }
     if (type === 'ended' || type === 'emptied') {

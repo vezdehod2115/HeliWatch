@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../../app/icons';
 import type { ChatMessage } from '../../net/protocol';
+import { Avatar } from '../profile/Avatar';
 import { QUICK_REACTIONS, REACTION_LABELS } from './emoji';
+import { useRoomChatAvatarResolver } from './roomChatAvatars';
 
 export interface VoiceView {
   supported: boolean;
@@ -58,6 +60,7 @@ export function ChatDock({
       : 'Выключить микрофон'
     : 'Включить голос';
   const speaker = voice.speaking.filter(Boolean);
+  const avatarFor = useRoomChatAvatarResolver();
 
   const dockRef = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<{ right: number; bottom: number } | null>(null);
@@ -111,18 +114,19 @@ export function ChatDock({
             {speaker.length === 1 ? `Говорит ${speaker[0]}` : `Говорят: ${speaker.join(', ')}`}
           </span>
         ) : (
-          <span className="hw-lastmsg-text">
-            {lastMessage?.kind === 'text' && lastMessage.text ? (
-              <>
-                <b style={{ color: lastMessage.self ? undefined : lastMessage.color }}>
-                  {lastMessage.self ? 'Вы' : lastMessage.name}:
-                </b>{' '}
-                {lastMessageText(lastMessage)}
-              </>
-            ) : (
-              lastMessageText(lastMessage)
-            )}
-          </span>
+          <>
+            {lastMessage && <Avatar {...avatarFor(lastMessage)} size={22} />}
+            <span className="hw-lastmsg-text" dir="auto">
+              {lastMessage && (
+                <>
+                  <b style={{ color: lastMessage.self ? undefined : lastMessage.color }}>
+                    {lastMessage.self ? 'Вы' : lastMessage.name}:
+                  </b>{' '}
+                </>
+              )}
+              {lastMessageText(lastMessage)}
+            </span>
+          </>
         )}
         {unread > 0 && !open ? (
           <span className="hw-unread" aria-label={`${unread} новых сообщений`}>

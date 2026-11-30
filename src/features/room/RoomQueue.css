@@ -1,0 +1,14 @@
+/* Окно fullscreen (hw-mid--fullscreen, z=70) не должно перехватывать тапы меню. */
+.hw-modal.hw-queue {
+  z-index: 81;
+  overscroll-behavior: contain;
+}
+
+.hw-queue .hw-modal-head,
+.hw-queue .hw-queue-actions {
+  flex: none;
+}
+
+.hw-queue .hw-queue-list {
+  min-height: 0;
+}

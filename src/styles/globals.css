@@ -62,6 +62,16 @@
   pointer-events: none;
 }
 
+/* Фон рисуем только там, где React уже закрывает нативный WebView. */
+.hw-home,
+.hw-splash,
+.hw-screen,
+.hw-app--room:is(.hw-app--local, .hw-app--stream):not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing),
+.hw-room-backdrop {
+  background-color: var(--color-hw-bg);
+  background-image: var(--hw-app-gradient);
+}
+
 .hw-panel {
   pointer-events: auto;
   background: linear-gradient(155deg, rgb(13 46 42 / 0.94), rgb(5 25 23 / 0.92));
@@ -620,9 +630,6 @@
   flex: 1;
   min-height: 0;
   pointer-events: auto;
-  background:
-    radial-gradient(120% 70% at 50% 0%, rgb(23 67 60 / 0.55), transparent 60%),
-    linear-gradient(180deg, #071f1c 0%, #041615 100%);
   overflow: hidden;
 }
 
@@ -931,7 +938,6 @@
   justify-content: center;
   gap: 12px;
   padding: 28px;
-  background: linear-gradient(180deg, #071f1c, #041615);
   pointer-events: auto;
   text-align: center;
 }
@@ -1640,20 +1646,40 @@
   text-align: center;
 }
 
-.hw-msg {
+.hw-msg,
+.hw-dmmsg {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  align-self: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 90%;
+}
+
+.hw-msg.is-self,
+.hw-dmmsg.is-self {
+  flex-direction: row-reverse;
+  align-self: flex-end;
+}
+
+.hw-msg-main {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  max-width: 84%;
+  min-width: 0;
 }
 
-.hw-msg.is-self {
-  align-self: flex-end;
+.hw-msg.is-self .hw-msg-main {
   align-items: flex-end;
 }
 
 .hw-msg-author {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 10px;
   font-weight: 650;
   padding-left: 2px;
@@ -1663,6 +1689,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  max-width: 100%;
   gap: 3px;
   padding: 7px 9px 6px;
   border-radius: var(--radius-hw-md);
@@ -1701,6 +1728,7 @@
 .hw-msgimage {
   display: block;
   width: min(190px, 56vw);
+  max-width: 100%;
   border-radius: 12px;
   overflow: hidden;
   line-height: 0;
@@ -1724,6 +1752,7 @@
 .hw-msg-progress {
   display: block;
   width: min(190px, 56vw);
+  max-width: 100%;
   height: 3px;
   border-radius: 999px;
   background: rgb(var(--hw-accent-rgb) / 0.16);
@@ -2709,10 +2738,7 @@
 
 /* ==================== Этап 7: друзья, DM, профиль, статистика, настройки ==================== */
 
-/*
- * Обычные экраны (не комната): непрозрачный фон закрывает сайт, панель
- * скроллится, шапка остаётся сверху. Внутри — те же карточки, что на главной.
- */
+/* Обычные экраны: панель прокручивается, шапка остаётся сверху. */
 .hw-screen {
   position: relative;
   flex: 1;
@@ -2720,14 +2746,7 @@
   display: flex;
   flex-direction: column;
   pointer-events: auto;
-  background:
-    radial-gradient(120% 60% at 50% 0%, rgb(23 67 60 / 0.55), transparent 62%),
-    linear-gradient(180deg, #071f1c 0%, #041615 100%);
   overflow: hidden;
-}
-
-.hw-screen--dm {
-  background: linear-gradient(180deg, #071f1c 0%, #041615 100%);
 }
 
 .hw-screen-scroll {
@@ -2846,9 +2865,12 @@
   place-items: center;
   overflow: hidden;
   border-radius: 50%;
+  background: var(--color-hw-surface);
+  color: var(--color-hw-ink);
   font-weight: 700;
   line-height: 1;
   border: 1px solid var(--color-hw-line);
+  pointer-events: none;
 }
 
 .hw-avatar.is-photo {
@@ -3037,21 +3059,10 @@
   padding: 8px calc(var(--hw-safe-right) + 12px) 8px calc(var(--hw-safe-left) + 12px);
 }
 
-.hw-dmmsg {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  max-width: 84%;
-}
-
-.hw-dmmsg.is-self {
-  align-self: flex-end;
-  align-items: flex-end;
-}
-
 .hw-dmbubble {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 3px;
   padding: 7px 10px 6px;
   border-radius: var(--radius-hw-md);
@@ -3787,6 +3798,8 @@
   min-height: 0;
   border-bottom: 0;
   border-radius: 0;
+  /* Под панелью уже непрозрачный фон комнаты — оставляем видимым его градиент. */
+  background: rgb(0 0 0 / calc(var(--hw-chat-alpha, 0.92) * 0.22));
   animation: none;
 }
 
@@ -3795,13 +3808,17 @@
 .hw-room-backdrop {
   position: absolute;
   z-index: -1;
+  left: var(--hw-backdrop-x, 0px);
+  top: var(--hw-backdrop-y, 0px);
   pointer-events: none;
-  background: #06201d;
+  /* Четыре части кадрируют один градиент на весь экран, не закрашивая видео. */
+  background-size: 100vw 100vh;
+  background-position: calc(-1 * var(--hw-backdrop-x, 0px)) calc(-1 * var(--hw-backdrop-y, 0px));
+  background-repeat: no-repeat;
 }
 
 .hw-room-backdrop.is-full {
   inset: 0;
-  background: radial-gradient(120% 70% at 50% 0%, #0d3a34 0%, #041615 72%);
 }
 
 /* ---------- Поиск на весь экран ---------- */

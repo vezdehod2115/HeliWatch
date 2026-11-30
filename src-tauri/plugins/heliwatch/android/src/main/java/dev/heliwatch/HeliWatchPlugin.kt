@@ -60,11 +60,11 @@ class HeliWatchPlugin(
   }
 
   @Command
-  fun siteLoad(invoke: Invoke) {
+  fun siteLoad(invoke: Invoke) = onMain(invoke) {
     val url = invoke.getArgs().getString("url", null)
     if (url.isNullOrBlank()) {
       invoke.reject("site_load: пустой url")
-      return
+      return@onMain
     }
     HeliWatchBridge.loadUrl(url)
     invoke.resolve()
@@ -108,7 +108,7 @@ class HeliWatchPlugin(
 
   @Command
   fun pipEnter(invoke: Invoke) = onMain(invoke) {
-    invoke.resolve(HeliWatchBridge.enterPip())
+    HeliWatchBridge.enterPip { invoke.resolve(it) }
   }
 
   @Command

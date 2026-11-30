@@ -1,12 +1,14 @@
+import { useEffect, useRef } from 'react';
 import { Icon } from '../../app/icons';
 import type { QueueItem } from '../../net/protocol';
+import './RoomQueue.css';
 
 interface RoomQueueProps {
   open: boolean;
   items: QueueItem[];
-  index: number;
+  activeIndex: number;
   canEdit: boolean;
-  currentUrl: string;
+  canAddCurrent: boolean;
   onClose: () => void;
   onPlay: (index: number) => void;
   onRemove: (index: number) => void;
@@ -25,15 +27,28 @@ function displayUrl(url: string): string {
 export function RoomQueue({
   open,
   items,
-  index,
+  activeIndex,
   canEdit,
-  currentUrl,
+  canAddCurrent,
   onClose,
   onPlay,
   onRemove,
   onAddCurrent,
   onClear,
 }: RoomQueueProps) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
   if (!open) {
     return null;
   }
@@ -46,6 +61,27 @@ export function RoomQueue({
       aria-label="Очередь видео"
       data-hw-region="queue"
       data-hw-block
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        } else if (event.key === 'Tab') {
+          const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+          const first = buttons[0];
+          const last = buttons[buttons.length - 1];
+          if (event.shiftKey && event.target === first) {
+            event.preventDefault();
+            last?.focus();
+          } else if (!event.shiftKey && event.target === last) {
+            event.preventDefault();
+            first?.focus();
+          }
+        }
+      }}
     >
       <div className="hw-modal-card hw-queue-card">
         <header className="hw-modal-head">
@@ -53,6 +89,7 @@ export function RoomQueue({
           <h2>Очередь видео</h2>
           <span className="hw-moderation-count">{items.length}</span>
           <button
+            ref={closeRef}
             type="button"
             className="hw-iconbtn"
             onClick={onClose}
@@ -64,33 +101,41 @@ export function RoomQueue({
 
         {items.length === 0 ? (
           <p className="hw-note">
-            Очередь пуста. Найдите видео в поиске и добавьте его кнопкой «+» —
-            оно заиграет у всех в комнате, когда вы нажмёте на него в списке.
+            {canEdit
+              ? 'Очередь пуста. Откройте ролик в поиске и нажмите «В очередь» или добавьте текущее видео.'
+              : 'В очереди пока нет видео.'}
           </p>
         ) : (
           <ul className="hw-queue-list">
             {items.map((item, itemIndex) => {
-              const active = itemIndex === index || item.url === currentUrl;
+              const active = itemIndex === activeIndex;
+              const row = (
+                <>
+                  <span className="hw-queue-index">
+                    {active ? <Icon name="play" size={13} /> : itemIndex + 1}
+                  </span>
+                  <span className="hw-queue-text">
+                    <strong>{item.title}</strong>
+                    <small>{displayUrl(item.url)}</small>
+                  </span>
+                </>
+              );
               return (
                 <li
                   key={`${item.url}:${itemIndex}`}
                   className={`hw-queue-row${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'true' : undefined}
                 >
-                  <button
-                    type="button"
-                    className="hw-queue-main"
-                    onClick={() => (canEdit ? onPlay(itemIndex) : undefined)}
-                    disabled={!canEdit}
-                    aria-label={`Смотреть ${item.title}`}
-                  >
-                    <span className="hw-queue-index">
-                      {active ? <Icon name="play" size={13} /> : itemIndex + 1}
-                    </span>
-                    <span className="hw-queue-text">
-                      <strong>{item.title}</strong>
-                      <small>{displayUrl(item.url)}</small>
-                    </span>
-                  </button>
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      className="hw-queue-main"
+                      onClick={() => onPlay(itemIndex)}
+                      aria-label={`Смотреть ${item.title}`}
+                    >
+                      {row}
+                    </button>
+                  ) : <div className="hw-queue-main">{row}</div>}
                   {canEdit ? (
                     <button
                       type="button"
@@ -109,7 +154,12 @@ export function RoomQueue({
 
         {canEdit ? (
           <div className="hw-queue-actions">
-            <button type="button" className="hw-primary hw-primary--compact" onClick={onAddCurrent}>
+            <button
+              type="button"
+              className="hw-primary hw-primary--compact"
+              onClick={onAddCurrent}
+              disabled={!canAddCurrent}
+            >
               <Icon name="plus" size={16} /> Добавить текущее видео
             </button>
             {items.length > 0 ? (

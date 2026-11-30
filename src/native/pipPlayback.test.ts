@@ -36,7 +36,7 @@ describe('playback across the Android PiP transition', () => {
     // Android may call prepare both from the entry point and the mode callback.
     guard.prepare(video);
     guard.enter();
-    expect(guard.isRecovering(video)).toBe(true);
+    expect(guard.holdsPause(video)).toBe(true);
     await vi.runAllTimersAsync();
     expect(el.play).toHaveBeenCalledTimes(1);
     expect(guard.isRecovering(video)).toBe(false);
@@ -57,6 +57,45 @@ describe('playback across the Android PiP transition', () => {
     expect(el.play).toHaveBeenCalledTimes(1);
     expect(report).not.toHaveBeenCalled();
     expect(guard.onPause(video, report)).toBe(false);
+  });
+
+  it('recovers more than one lifecycle pause without sending play/pause echoes', async () => {
+    const guard = installGuard();
+    const el = media();
+    const video = el as unknown as HTMLVideoElement;
+    const report = vi.fn();
+    guard.prepare(video);
+    guard.enter();
+    el.paused = true;
+    expect(guard.onPause(video, report)).toBe(true);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(el.play).toHaveBeenCalledOnce();
+    expect(el.paused).toBe(false);
+
+    // A later visibility or resize callback interrupts the first recovery.
+    el.paused = true;
+    expect(guard.holdsPause(video)).toBe(true);
+    expect(guard.onPause(video, report)).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(el.play).toHaveBeenCalledTimes(2);
+    expect(el.paused).toBe(false);
+    expect(report).not.toHaveBeenCalled();
+    expect(guard.onPause(video, report)).toBe(false);
+  });
+
+  it('does not retry a play after the room closes', async () => {
+    const guard = installGuard();
+    const el = media();
+    const video = el as unknown as HTMLVideoElement;
+    const report = vi.fn();
+    guard.prepare(video);
+    guard.enter();
+    el.paused = true;
+    guard.onPause(video, report);
+    guard.reset(false);
+    await vi.runAllTimersAsync();
+    expect(el.play).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
   });
 
   it('leaves a paused video paused and ignores a pause command during the transition', async () => {
@@ -112,13 +151,14 @@ describe('playback across the Android PiP transition', () => {
     expect(report).toHaveBeenCalledTimes(1);
 
     el.paused = false;
-    el.play.mockRejectedValueOnce(new Error('focus lost'));
+    el.play.mockRejectedValue(new Error('focus lost'));
     guard.prepare(video);
     guard.enter();
     el.paused = true;
     expect(guard.onPause(video, report)).toBe(true);
     await vi.runAllTimersAsync();
-    expect(el.play).toHaveBeenCalledTimes(1);
+    expect(el.play).toHaveBeenCalledTimes(4);
     expect(report).toHaveBeenCalledTimes(2);
+    expect(guard.holdsPause(video)).toBe(false);
   });
 });

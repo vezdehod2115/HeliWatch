@@ -38,8 +38,9 @@
   min-width: 0;
 }
 
-.hw-fullscreen-chat__card strong,
-.hw-fullscreen-chat__card span {
+.hw-fullscreen-chat__lines > strong,
+.hw-fullscreen-chat__lines > span,
+.hw-fullscreen-chat__card--typing > span {
   min-width: 0;
   display: block;
   overflow: hidden;
