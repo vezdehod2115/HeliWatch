@@ -142,6 +142,8 @@ export interface HelloData {
   host: boolean;
   profile: ProfilePayload;
   ver: number;
+  /** Новый пир может попросить повторить hello, если callback не успел подключиться. */
+  requestReply?: boolean;
 }
 
 export interface JoinData {
@@ -794,7 +796,7 @@ export function imageChunkCount(size: number): number {
  */
 export function normalizeChatText(raw: string): string | null {
   const cleaned = raw
-    .replace(/\r\n/g, '\n')
+    .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -802,7 +804,8 @@ export function normalizeChatText(raw: string): string | null {
   if (!cleaned) {
     return null;
   }
-  return cleaned.slice(0, CHAT_MAX_LENGTH);
+  // Не разрезаем surrogate pair (например, эмодзи) на границе лимита.
+  return cleaned.slice(0, CHAT_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/, '').trimEnd() || null;
 }
 
 /**
@@ -833,7 +836,10 @@ export function isChatPayload(value: unknown): value is ChatPayload {
   if (data.text.length > CHAT_MAX_LENGTH) {
     return false;
   }
-  if (data.replyTo !== undefined && typeof data.replyTo !== 'string') {
+  if (
+    data.replyTo !== undefined &&
+    (typeof data.replyTo !== 'string' || data.replyTo.length < 1 || data.replyTo.length > 64)
+  ) {
     return false;
   }
   return true;

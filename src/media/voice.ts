@@ -59,7 +59,7 @@ export interface SpeakingDecision {
  */
 export class SpeakingDetector {
   private speakingValue = false;
-  private quietSince = 0;
+  private quietSince: number | null = null;
   private readonly onDb: number;
   private readonly offDb: number;
   private readonly holdMs: number;
@@ -77,61 +77,59 @@ export class SpeakingDetector {
   feed(rms: number, now: number): SpeakingDecision {
     const db = rmsToDb(rms);
     const level = levelFromDb(db);
-    if (db >= this.onDb) {
-      this.speakingValue = true;
-      this.quietSince = 0;
-    } else if (this.speakingValue) {
-      // Тишина копится, пока уровень ниже порога включения, но мигание
-      // «говорит/молчит» начинается только ниже порога выключения.
-      if (this.quietSince === 0) {
-        this.quietSince = now;
-      }
-      if (db <= this.offDb && now - this.quietSince >= this.holdMs) {
-        this.speakingValue = false;
-        this.quietSince = 0;
-      }
+    if (db >= this.onDb) this.speakingValue = true;
+    if (this.speakingValue && db <= this.offDb) {
+      this.quietSince ??= now;
+      if (now - this.quietSince >= this.holdMs) this.reset();
     } else {
-      this.quietSince = 0;
+      this.quietSince = null;
     }
     return { speaking: this.speakingValue, level, db };
   }
 
   reset(): void {
     this.speakingValue = false;
-    this.quietSince = 0;
+    this.quietSince = null;
   }
 }
 
 export interface VoiceEngineCallbacks {
   onLocal?: (decision: SpeakingDecision) => void;
+  /** Захват закончился сам (например, отзыв разрешения), не через stop(). */
+  onLocalEnded?: (stream: MediaStream) => void;
   onRemote?: (peerId: string, decision: SpeakingDecision) => void;
   onRemoteStream?: (peerId: string, stream: MediaStream) => void;
 }
 
-interface RemoteAnalyser {
-  ctx: AudioContext;
-  source: MediaStreamAudioSourceNode;
-  analyser: AnalyserNode;
-  detector: SpeakingDetector;
-  timer: ReturnType<typeof setInterval> | null;
+interface VoiceAnalysis {
+  reset: () => void;
+  close: () => void;
 }
 
-/**
- * Микрофон, уровни и входящие голоса.
- *
- * Свой поток анализирует один AudioContext; на каждый входящий поток — свой,
- * он закрывается вместе с пиром. Так слушатель без микрофона всё равно видит,
- * кто говорит, и не держит лишний контекст после выхода участника.
- */
+interface LocalVoice {
+  stream: MediaStream;
+  track: MediaStreamTrack;
+  analysis: VoiceAnalysis | null;
+  onEnded: () => void;
+}
+
+interface RemoteVoice {
+  stream: MediaStream;
+  track: MediaStreamTrack | undefined;
+  analysis: VoiceAnalysis | null;
+}
+
+function silence(): SpeakingDecision {
+  return { speaking: false, level: 0, db: -80 };
+}
+
+/** Захват микрофона и независимый от воспроизведения анализ голоса. */
 export class VoiceEngine {
   private readonly callbacks: VoiceEngineCallbacks;
-  private localStream: MediaStream | null = null;
-  private localContext: AudioContext | null = null;
-  private localAnalyser: AnalyserNode | null = null;
-  private localDetector = new SpeakingDetector();
-  private localTimer: ReturnType<typeof setInterval> | null = null;
-  private localBuffer: Float32Array | null = null;
-  private readonly remotes = new Map<string, RemoteAnalyser>();
+  private local: LocalVoice | null = null;
+  private starting: Promise<MediaStream> | null = null;
+  private localMuted = false;
+  private readonly remotes = new Map<string, RemoteVoice>();
   private stopped = false;
 
   constructor(callbacks: VoiceEngineCallbacks = {}) {
@@ -139,157 +137,158 @@ export class VoiceEngine {
   }
 
   get stream(): MediaStream | null {
-    return this.localStream;
+    return this.local?.stream ?? null;
   }
 
   get active(): boolean {
-    return this.localStream !== null;
+    return this.local !== null;
   }
 
-  /** Запросить микрофон. Ошибку разбирает UI через describeVoiceError. */
-  async start(): Promise<MediaStream> {
-    if (this.stopped) throw new DOMException('Комната закрыта', 'AbortError');
-    if (this.localStream) {
-      return this.localStream;
+  /** Параллельные запросы используют один getUserMedia и один результат. */
+  start(): Promise<MediaStream> {
+    if (this.stopped) return Promise.reject(new DOMException('Комната закрыта', 'AbortError'));
+    if (this.local) return Promise.resolve(this.local.stream);
+    this.starting ??= this.acquireLocalStream().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  /** Запоминает mute, даже пока пользователь отвечает на системный запрос. */
+  setMuted(muted: boolean): void {
+    if (this.stopped) return;
+    this.localMuted = muted;
+    for (const track of this.local?.stream.getAudioTracks() ?? []) track.enabled = !muted;
+    if (muted) {
+      this.local?.analysis?.reset();
+      this.callbacks.onLocal?.(silence());
     }
+  }
+
+  /** Новый stream того же пира заменяет анализ; повторные события — no-op. */
+  attachRemote(peerId: string, stream: MediaStream): void {
+    if (this.stopped) return;
+    const track = stream.getAudioTracks()[0];
+    const previous = this.remotes.get(peerId);
+    if (previous?.stream === stream && previous.track === track) return;
+    this.detachRemote(peerId);
+    if (this.stopped) return;
+
+    const analysis = track ? analyseVoice(stream, track, (decision) => {
+      this.callbacks.onRemote?.(peerId, decision);
+    }) : null;
+    this.remotes.set(peerId, { stream, track, analysis });
+    this.callbacks.onRemoteStream?.(peerId, stream);
+  }
+
+  detachRemote(peerId: string): void {
+    const remote = this.remotes.get(peerId);
+    if (!remote) return;
+    this.remotes.delete(peerId);
+    remote.analysis?.close();
+    this.callbacks.onRemote?.(peerId, silence());
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.releaseLocal();
+    for (const peerId of this.remotes.keys()) this.detachRemote(peerId);
+  }
+
+  private async acquireLocalStream(): Promise<MediaStream> {
     if (!isVoiceSupported()) {
       throw new Error('Микрофон доступен только в приложении HeliWatch');
     }
     const stream = await navigator.mediaDevices.getUserMedia(VOICE_CONSTRAINTS);
     if (this.stopped) {
-      // Android может вернуть разрешение на микрофон уже после ухода из комнаты.
-      for (const track of stream.getTracks()) track.stop();
+      // Android может выдать разрешение уже после ухода из комнаты.
+      stopTracks(stream);
       throw new DOMException('Комната закрыта', 'AbortError');
     }
-    this.localStream = stream;
-    this.attachLocalAnalyser(stream);
+    const audio = stream.getAudioTracks();
+    const track = audio[0];
+    if (!track || track.readyState !== 'live') {
+      stopTracks(stream);
+      throw new DOMException('Захват не вернул активный звуковой трек', 'AbortError');
+    }
+    for (const item of audio) item.enabled = !this.localMuted;
+    const onEnded = () => {
+      if (this.local?.stream !== stream) return;
+      this.releaseLocal();
+      this.callbacks.onLocalEnded?.(stream);
+    };
+    const analysis = analyseVoice(stream, track, (decision) => this.callbacks.onLocal?.(decision));
+    this.local = { stream, track, analysis, onEnded };
+    track.addEventListener('ended', onEnded, { once: true });
     return stream;
   }
 
-  /** Включить/выключить микрофон: трек остаётся, тишина — на выходе. */
-  setMuted(muted: boolean): void {
-    const track = this.localStream?.getAudioTracks()[0];
-    if (track) {
-      track.enabled = !muted;
-    }
-    if (this.localAnalyser) {
-      this.localAnalyser.smoothingTimeConstant = 0.5;
-    }
-    if (muted) {
-      this.localDetector.reset();
-      this.callbacks.onLocal?.({ speaking: false, level: 0, db: -80 });
-    }
+  private releaseLocal(): void {
+    const local = this.local;
+    if (!local) return;
+    this.local = null;
+    local.track.removeEventListener('ended', local.onEnded);
+    local.analysis?.close();
+    stopTracks(local.stream);
+    this.callbacks.onLocal?.(silence());
   }
+}
 
-  /** Входящий голос пира: играем и показываем индикатор речи. */
-  attachRemote(peerId: string, stream: MediaStream): void {
-    if (this.stopped || this.remotes.has(peerId)) {
-      return;
-    }
-    this.callbacks.onRemoteStream?.(peerId, stream);
-    const AudioContextCtor = getAudioContextCtor();
-    if (!AudioContextCtor) {
-      return;
-    }
-    try {
-      const ctx = new AudioContextCtor();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      const detector = new SpeakingDetector();
-      const buffer = new Float32Array(analyser.fftSize);
-      const remote: RemoteAnalyser = { ctx, source, analyser, detector, timer: null };
-      remote.timer = setInterval(() => {
-        if (this.stopped) {
-          return;
-        }
-        analyser.getFloatTimeDomainData(buffer as Float32Array<ArrayBuffer>);
-        const decision = detector.feed(rmsFromSamples(buffer), Date.now());
-        this.callbacks.onRemote?.(peerId, decision);
-      }, LEVEL_INTERVAL_MS);
-      this.remotes.set(peerId, remote);
-      void ctx.resume().catch(() => undefined);
-    } catch (error) {
-      console.warn('[heliwatch] не удалось подключить голос пира', error);
-    }
-  }
+function stopTracks(stream: MediaStream): void {
+  for (const track of stream.getTracks()) track.stop();
+}
 
-  detachRemote(peerId: string): void {
-    const remote = this.remotes.get(peerId);
-    if (!remote) {
-      return;
-    }
-    this.remotes.delete(peerId);
-    if (remote.timer) {
-      clearInterval(remote.timer);
-    }
+/** Анализ не воспроизводит звук: это отдельная задача элемента <audio>. */
+function analyseVoice(
+  stream: MediaStream,
+  track: MediaStreamTrack,
+  onDecision: (decision: SpeakingDecision) => void,
+): VoiceAnalysis | null {
+  const AudioContextCtor = getAudioContextCtor();
+  if (!AudioContextCtor) return null;
+  let ctx: AudioContext | undefined;
+  let source: MediaStreamAudioSourceNode | undefined;
+  const release = () => {
     try {
-      remote.source.disconnect();
-      remote.analyser.disconnect();
-      void remote.ctx.close().catch(() => undefined);
+      source?.disconnect();
     } catch {
-      /* соединение уже закрыто */
+      // Даже если источник уже отключён, освобождаем сам контекст.
     }
-    this.callbacks.onRemote?.(peerId, { speaking: false, level: 0, db: -80 });
-  }
-
-  stop(): void {
-    this.stopped = true;
-    if (this.localTimer) {
-      clearInterval(this.localTimer);
-      this.localTimer = null;
-    }
-    for (const peerId of [...this.remotes.keys()]) {
-      this.detachRemote(peerId);
-    }
-    if (this.localStream) {
-      for (const track of this.localStream.getTracks()) {
-        track.stop();
+    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => undefined);
+  };
+  try {
+    const context = ctx = new AudioContextCtor();
+    source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const detector = new SpeakingDetector();
+    const buffer = new Float32Array(analyser.fftSize);
+    let sampling = false;
+    const reset = () => {
+      detector.reset();
+      sampling = false;
+    };
+    void context.resume().catch(() => undefined);
+    const timer = setInterval(() => {
+      // Подвешенный контекст может возвращать предыдущий, уже неактуальный кадр.
+      if (context.state !== 'running' || track.readyState !== 'live' || !track.enabled || track.muted) {
+        if (sampling) {
+          reset();
+          onDecision(silence());
+        }
+        return;
       }
-      this.localStream = null;
-    }
-    this.localAnalyser = null;
-    if (this.localContext) {
-      void this.localContext.close().catch(() => undefined);
-      this.localContext = null;
-    }
-  }
-
-  private attachLocalAnalyser(stream: MediaStream): void {
-    const AudioContextCtor = getAudioContextCtor();
-    if (!AudioContextCtor) {
-      return;
-    }
-    try {
-      const ctx = new AudioContextCtor();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.6;
-      source.connect(analyser);
-      this.localContext = ctx;
-      this.localAnalyser = analyser;
-      this.localBuffer = new Float32Array(analyser.fftSize);
-      void ctx.resume().catch(() => undefined);
-      this.localTimer = setInterval(() => {
-        const analyserNode = this.localAnalyser;
-        const buffer = this.localBuffer;
-        if (this.stopped || !analyserNode || !buffer) {
-          return;
-        }
-        const track = this.localStream?.getAudioTracks()[0];
-        if (track && !track.enabled) {
-          return;
-        }
-        analyserNode.getFloatTimeDomainData(buffer as Float32Array<ArrayBuffer>);
-        this.callbacks.onLocal?.(
-          this.localDetector.feed(rmsFromSamples(buffer), Date.now()),
-        );
-      }, LEVEL_INTERVAL_MS);
-    } catch (error) {
-      console.warn('[heliwatch] микрофон есть, но анализатор не поднялся', error);
-    }
+      sampling = true;
+      analyser.getFloatTimeDomainData(buffer);
+      onDecision(detector.feed(rmsFromSamples(buffer), performance.now()));
+    }, LEVEL_INTERVAL_MS);
+    return { reset, close: () => { clearInterval(timer); release(); } };
+  } catch (error) {
+    release();
+    console.warn('[heliwatch] не удалось включить анализ голоса', error);
+    return null;
   }
 }
 

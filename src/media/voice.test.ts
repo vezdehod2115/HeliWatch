@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  LEVEL_INTERVAL_MS,
   SpeakingDetector,
   VoiceEngine,
   describeVoiceError,
@@ -51,6 +52,22 @@ describe('SpeakingDetector', () => {
     expect(detector.feed(rmsForDb(-60), 800).speaking).toBe(false);
   });
 
+  it('не засчитывает время в зоне гистерезиса как непрерывную тишину', () => {
+    const detector = new SpeakingDetector();
+    detector.feed(rmsForDb(-30), 0);
+    detector.feed(rmsForDb(-60), 100);
+    detector.feed(rmsForDb(-46), 500);
+    expect(detector.feed(rmsForDb(-60), 800).speaking).toBe(true);
+    expect(detector.feed(rmsForDb(-60), 1400).speaking).toBe(false);
+  });
+
+  it('учитывает начало тишины в момент 0', () => {
+    const detector = new SpeakingDetector();
+    detector.feed(rmsForDb(-30), 0);
+    detector.feed(rmsForDb(-60), 0);
+    expect(detector.feed(rmsForDb(-60), 600).speaking).toBe(false);
+  });
+
   it('reset сбрасывает состояние', () => {
     const detector = new SpeakingDetector();
     detector.feed(rmsForDb(-30), 0);
@@ -60,24 +77,197 @@ describe('SpeakingDetector', () => {
   });
 });
 
-describe('VoiceEngine после выхода из комнаты', () => {
+function voiceStream() {
+  const track = Object.assign(new EventTarget(), {
+    enabled: true,
+    muted: false,
+    readyState: 'live' as MediaStreamTrackState,
+    stop: vi.fn(),
+  });
+  const stream = {
+    getTracks: () => [track],
+    getAudioTracks: () => [track],
+  } as unknown as MediaStream;
+  return { stream, track };
+}
+
+function installAudioContexts(fail = false) {
+  const contexts: TestAudioContext[] = [];
+  class TestAudioContext {
+    state: AudioContextState = 'running';
+    readonly source = { connect: vi.fn(), disconnect: vi.fn() };
+    readonly analyser = {
+      fftSize: 0,
+      getFloatTimeDomainData: vi.fn((samples: Float32Array) => samples.fill(0.1)),
+    };
+    readonly resume = vi.fn(async () => undefined);
+    readonly close = vi.fn(async () => undefined);
+
+    constructor() {
+      contexts.push(this);
+    }
+
+    createMediaStreamSource() {
+      return this.source;
+    }
+
+    createAnalyser() {
+      if (fail) throw new Error('Analyser unavailable');
+      return this.analyser;
+    }
+  }
+  vi.stubGlobal('AudioContext', TestAudioContext);
+  return contexts;
+}
+
+describe('VoiceEngine', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('объединяет параллельные старты и не включает микрофон, если запросили mute до выдачи разрешения', async () => {
+    vi.useFakeTimers();
+    const contexts = installAudioContexts();
+    const { stream, track } = voiceStream();
+    let grant!: (stream: MediaStream) => void;
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>((resolve) => { grant = resolve; }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const onLocal = vi.fn();
+    const engine = new VoiceEngine({ onLocal });
+
+    const first = engine.start();
+    const second = engine.start();
+    engine.setMuted(true);
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    grant(stream);
+    await expect(Promise.all([first, second])).resolves.toEqual([stream, stream]);
+    expect(engine.stream).toBe(stream);
+    expect(track.enabled).toBe(false);
+    expect(contexts).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(LEVEL_INTERVAL_MS);
+    expect(onLocal).toHaveBeenLastCalledWith({ speaking: false, level: 0, db: -80 });
+
+    engine.setMuted(false);
+    expect(track.enabled).toBe(true);
+    vi.advanceTimersByTime(LEVEL_INTERVAL_MS);
+    expect(onLocal).toHaveBeenLastCalledWith(expect.objectContaining({ speaking: true }));
+    engine.stop();
+    engine.stop();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('позволяет повторить запрос разрешения после отказа', async () => {
+    vi.stubGlobal('AudioContext', undefined);
+    const { stream } = voiceStream();
+    const getUserMedia = vi.fn()
+      .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+      .mockResolvedValueOnce(stream);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const engine = new VoiceEngine();
+
+    await expect(engine.start()).rejects.toMatchObject({ name: 'NotAllowedError' });
+    await expect(engine.start()).resolves.toBe(stream);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    engine.stop();
+  });
+
   it('не оставляет микрофон включённым, если Android выдал разрешение после выхода', async () => {
     let grant!: (stream: MediaStream) => void;
-    const stop = vi.fn();
+    const { stream, track } = voiceStream();
     vi.stubGlobal('navigator', {
       mediaDevices: { getUserMedia: () => new Promise<MediaStream>((resolve) => { grant = resolve; }) },
     });
-    try {
-      const engine = new VoiceEngine();
-      const starting = engine.start();
-      engine.stop();
-      grant({ getTracks: () => [{ stop }] } as unknown as MediaStream);
-      await expect(starting).rejects.toMatchObject({ name: 'AbortError' });
-      expect(stop).toHaveBeenCalledOnce();
-      expect(engine.active).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
+    const engine = new VoiceEngine();
+    const starting = engine.start();
+    engine.stop();
+    grant(stream);
+    await expect(starting).rejects.toMatchObject({ name: 'AbortError' });
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(engine.active).toBe(false);
+  });
+
+  it('освобождает закончившийся захват и позволяет взять новый микрофон', async () => {
+    vi.useFakeTimers();
+    const contexts = installAudioContexts();
+    const old = voiceStream();
+    const next = voiceStream();
+    const getUserMedia = vi.fn().mockResolvedValueOnce(old.stream).mockResolvedValueOnce(next.stream);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const onLocal = vi.fn();
+    const onLocalEnded = vi.fn();
+    const engine = new VoiceEngine({ onLocal, onLocalEnded });
+
+    await engine.start();
+    old.track.readyState = 'ended';
+    old.track.dispatchEvent(new Event('ended'));
+    expect(onLocalEnded).toHaveBeenCalledExactlyOnceWith(old.stream);
+    expect(onLocal).toHaveBeenLastCalledWith({ speaking: false, level: 0, db: -80 });
+    expect(engine.stream).toBeNull();
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(engine.start()).resolves.toBe(next.stream);
+    engine.stop();
+    expect(onLocalEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('перевешивает анализ на новый поток того же пира и не останавливает чужие треки', () => {
+    vi.useFakeTimers();
+    const contexts = installAudioContexts();
+    const first = voiceStream();
+    const second = voiceStream();
+    const onRemoteStream = vi.fn();
+    const onRemote = vi.fn();
+    const engine = new VoiceEngine({ onRemoteStream, onRemote });
+
+    engine.attachRemote('peer', first.stream);
+    engine.attachRemote('peer', first.stream);
+    vi.advanceTimersByTime(LEVEL_INTERVAL_MS);
+    expect(onRemote).toHaveBeenLastCalledWith('peer', expect.objectContaining({ speaking: true }));
+    engine.attachRemote('peer', second.stream);
+    expect(onRemote).toHaveBeenLastCalledWith('peer', { speaking: false, level: 0, db: -80 });
+    expect(onRemoteStream.mock.calls).toEqual([['peer', first.stream], ['peer', second.stream]]);
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(LEVEL_INTERVAL_MS);
+    expect(contexts[0]?.analyser.getFloatTimeDomainData).toHaveBeenCalledTimes(1);
+    expect(contexts[1]?.analyser.getFloatTimeDomainData).toHaveBeenCalledTimes(1);
+
+    second.track.muted = true;
+    vi.advanceTimersByTime(LEVEL_INTERVAL_MS);
+    expect(onRemote).toHaveBeenLastCalledWith('peer', { speaking: false, level: 0, db: -80 });
+    expect(contexts[1]?.analyser.getFloatTimeDomainData).toHaveBeenCalledTimes(1);
+    engine.detachRemote('peer');
+    expect(contexts[1]?.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(first.track.stop).not.toHaveBeenCalled();
+    expect(second.track.stop).not.toHaveBeenCalled();
+  });
+
+  it('закрывает частично созданный AudioContext и не блокирует голос без анализатора', async () => {
+    vi.useFakeTimers();
+    const contexts = installAudioContexts(true);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { stream } = voiceStream();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => stream } });
+    const onRemoteStream = vi.fn();
+    const engine = new VoiceEngine({ onRemoteStream });
+
+    await expect(engine.start()).resolves.toBe(stream);
+    engine.attachRemote('peer', stream);
+    engine.attachRemote('peer', stream);
+    expect(onRemoteStream).toHaveBeenCalledExactlyOnceWith('peer', stream);
+    expect(contexts).toHaveLength(2);
+    for (const ctx of contexts) {
+      expect(ctx.source.disconnect).toHaveBeenCalledOnce();
+      expect(ctx.close).toHaveBeenCalledOnce();
     }
+    expect(vi.getTimerCount()).toBe(0);
+    engine.stop();
   });
 });
 

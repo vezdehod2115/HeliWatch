@@ -159,7 +159,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return { messages, latestIncoming };
     }),
 
-  loadMessages: (messages) => set({ messages: messages.slice(-MAX_MESSAGES) }),
+  // История из SQLite может прийти после живых сообщений. Не затираем их и
+  // не считаем записи из истории новыми уведомлениями.
+  loadMessages: (history) =>
+    set((state) => {
+      const liveIds = new Set(state.messages.map((message) => message.id));
+      const stored = new Map(history.filter((message) => !liveIds.has(message.id))
+        .map((message) => [message.id, message]));
+      return { messages: [...stored.values(), ...state.messages].slice(-MAX_MESSAGES) };
+    }),
 
   setImage: (id, url) => set((state) => ({ images: { ...state.images, [id]: url } })),
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { bindRemotePlayback } from './remotePlayback';
 
 interface RemoteAudioProps {
   streams: Record<string, MediaStream>;
@@ -22,24 +23,8 @@ function RemoteAudioTrack({ stream, volume }: { stream: MediaStream; volume: num
 
   useEffect(() => {
     const audio = ref.current;
-    if (!audio) {
-      return;
-    }
-    let disposed = false;
-    audio.srcObject = stream;
-    // Если автозапуск не разрешён, пробуем ещё раз на первом касании.
-    const unlock = (): void => {
-      if (!disposed) void audio.play().catch(() => undefined);
-    };
-    void audio.play().catch(() => {
-      if (!disposed) window.addEventListener('pointerdown', unlock, { once: true });
-    });
-    return () => {
-      disposed = true;
-      window.removeEventListener('pointerdown', unlock);
-      audio.pause();
-      audio.srcObject = null;
-    };
+    if (!audio) return;
+    return bindRemotePlayback(audio, stream, window);
   }, [stream]);
 
   useEffect(() => {

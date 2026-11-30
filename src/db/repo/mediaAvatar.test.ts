@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hashImage, saveAvatar, watchAvatarUrl } from './media';
+import { hashImage, mediaImageUrl, saveAvatar, watchAvatarUrl } from './media';
 
 const cache = vi.hoisted(() => ({
   paths: new Map<string, string>(),
@@ -18,9 +18,10 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 
 vi.mock('../../native/nativeBridge', () => ({ isNativeRuntime: () => true }));
 vi.mock('../index', () => ({
-  selectRows: async (_sql: string, [hash]: string[] = []) => {
-    const path = hash ? cache.paths.get(hash) : null;
-    return path ? [{ hash, path }] : [];
+  selectRows: async (sql: string, [key]: string[] = []) => {
+    const row = [...cache.paths].find(([hash, path]) => hash === key ||
+      (sql.includes('OR path = $1') && path === key));
+    return row ? [{ hash: row[0], path: row[1], mime: 'image/jpeg' }] : [];
   },
   executeSql: async (sql: string, [hash, path]: string[]) => {
     if (sql.startsWith('INSERT INTO avatars') && hash && path) {
@@ -69,5 +70,23 @@ describe('кэш аватаров для чатов', () => {
     expect(cache.readFile).toHaveBeenCalledTimes(1);
     expect(first.onAvatar).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^blob:/));
     expect(second.onAvatar.mock.calls).toEqual(first.onAvatar.mock.calls);
+  });
+});
+
+describe('фото в истории комнаты', () => {
+  it('восстанавливает фото по пути из SQLite, выдавая комнате независимый Blob URL', async () => {
+    const hash = 'saved-room-photo';
+    const path = `heliwatch-media/${hash}.jpg`;
+    cache.paths.set(hash, path);
+    cache.files.set(path, Uint8Array.of(7, 8, 9));
+    const shared = await mediaImageUrl(path);
+    const owned = await mediaImageUrl(path, { owned: true });
+    expect(shared).toMatch(/^blob:/);
+    expect(owned).toMatch(/^blob:/);
+    expect(owned).not.toBe(shared);
+    URL.revokeObjectURL(owned!);
+    expect((await fetch(shared!)).ok).toBe(true);
+    expect(await mediaImageUrl(hash)).toBe(shared);
+    URL.revokeObjectURL(shared!);
   });
 });

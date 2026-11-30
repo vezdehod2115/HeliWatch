@@ -133,38 +133,35 @@ export async function saveMediaImage(
      ON CONFLICT(hash) DO UPDATE SET last_used_at = excluded.last_used_at`,
     [hash, relative, bytes.byteLength, mime, Math.max(0, Math.round(w)), Math.max(0, Math.round(h)), now],
   );
-  if (!saved) {
-    return { hash, path: relative };
-  }
+  if (!saved) return null;
   await trimMediaCache();
   return { hash, path: relative };
 }
 
-/** Blob-URL для фото из кэша; при повторном вызове — из памяти. */
-export async function mediaImageUrl(hash: string): Promise<string | null> {
-  const cached = mediaUrls.get(hash);
-  if (cached) {
-    return cached;
-  }
-  if (!(await ensureDirs())) {
-    return null;
-  }
+/** История хранит относительный путь, а ключ кэша — хеш содержимого. */
+export async function mediaImageUrl(key: string, { owned = false } = {}): Promise<string | null> {
+  const cached = !owned && mediaUrls.get(key);
+  if (cached) return cached;
+  if (!(await ensureDirs())) return null;
   const rows = await selectRows<MediaCacheRow>(
-    'SELECT path, mime FROM media_cache WHERE hash = $1',
-    [hash],
+    'SELECT hash, path, mime FROM media_cache WHERE hash = $1 OR path = $1',
+    [key],
   );
   const row = rows[0];
-  if (!row) {
-    return null;
-  }
+  if (!row) return null;
   try {
+    const existing = !owned && mediaUrls.get(row.hash);
+    if (existing) return existing;
     const bytes = await readFile(row.path, { baseDir: BaseDirectory.AppCache });
+    const concurrent = !owned && mediaUrls.get(row.hash);
+    if (concurrent) return concurrent;
     const url = URL.createObjectURL(
       new Blob([bytes as unknown as BlobPart], { type: row.mime || 'image/jpeg' }),
     );
-    rememberUrl(mediaUrls, hash, url);
+    // История комнаты сама отзывает свои URL и не должна отзывать общий кэш.
+    if (!owned) rememberUrl(mediaUrls, row.hash, url);
     await executeSql('UPDATE media_cache SET last_used_at = $2 WHERE hash = $1', [
-      hash,
+      row.hash,
       Date.now(),
     ]);
     return url;

@@ -19,7 +19,6 @@ import {
   verifyEnvelopeWithUserId,
 } from './identity';
 import {
-  CHAT_MAX_LENGTH,
   CHAT_MIN_GAP_MS,
   PROTOCOL_VERSION,
   ROOM_LIMIT_DEFAULT,
@@ -139,6 +138,7 @@ export type RoomEvent =
   | { type: 'meta'; meta: RoomMeta }
   | { type: 'host-changed'; hostUserId: string; epoch: number; self: boolean }
   | { type: 'join-request'; request: JoinRequestInfo }
+  | { type: 'join-cancelled'; peerId: string; userId: string }
   | {
       type: 'join-decision';
       accepted: boolean;
@@ -228,12 +228,10 @@ interface PeerAuth {
   pub?: JsonWebKey;
   /** Nonce, который пир прислал в своём hello (для подписи welcome). */
   remoteNonce?: string;
-  remoteNonceAt?: number;
   /** Nonce, который мы прислали этому пиру (проверка его join). */
   localNonce?: string;
   localNonceAt?: number;
   localNonceUsed?: boolean;
-  host: boolean;
   joined: boolean;
   /** Прошёл подпись, но ждёт решения хоста («стук»). */
   pending?: boolean;
@@ -242,8 +240,9 @@ interface PeerAuth {
   profile?: ProfilePayload;
   joinedAt?: number;
   limiter: CommandRateLimiter;
-  /** Чат и реакции: защита от флуда от одного пира. */
-  chatLimiter: CommandRateLimiter;
+  /** Отдельный лимит текста: реакции, фото и DM не вытесняют текст. */
+  textLimiter: CommandRateLimiter;
+  socialLimiter: CommandRateLimiter;
 }
 
 const MAX_SEEN_IDS = 128;
@@ -252,7 +251,6 @@ const MONITOR_MS = 4000;
 const HEARTBEAT_MS = 5000;
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 60_000;
-const CONNECT_HINT_MS = 12_000;
 /** Чат и реакции: 12 сообщений за 5 секунд от одного пира — предел. */
 const SOCIAL_MESSAGES_PER_WINDOW = 12;
 const SOCIAL_WINDOW_MS = 5000;
@@ -341,12 +339,15 @@ export class RoomClient {
   private phaseValue: RoomPhase = 'connecting';
   private channelValue: Channel | null = null;
   private strategyIndex = 0;
+  private started = false;
   private stopped = false;
   private meta: RoomMeta;
   private stateValue: PlaybackState;
   private version: StateVersion;
   private stateReceivedAt = 0;
   private hostUserId: string | null = null;
+  /** До подписанного welcome хост — только кандидат на данном канале. */
+  private hostCandidatePeerId: string | null = null;
   /** Эпоха хоста: растёт при передаче и миграции (§4.5, этап 6). */
   private epochValue = 1;
   private selfPeerId = '';
@@ -360,24 +361,25 @@ export class RoomClient {
   private passwordHashValue = '';
   private seenIds = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
+  private signedSends: Promise<void> = Promise.resolve();
   /** Последний снимок очереди для новых гостей и смены хоста. */
   private siteQueue: QueueData | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private monitorTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private hintTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnects = 0;
-  private openedAt = 0;
   private hintShown = false;
   private lastLocal: PlaybackSample | null = null;
+  private lastLocalAt = 0;
   private lastCorrectionAt = 0;
-  private relayCount = 0;
   /** Микрофон комнаты: переиспользуется при реконнекте без getUserMedia. */
   private voiceStream: MediaStream | null = null;
+  private readonly pendingVoice = new Map<string, MediaStream>();
   private micMutedValue = false;
-  private lastChatAt = 0;
-  private lastTypingAt = 0;
+  private lastChatAt = Number.NEGATIVE_INFINITY;
+  private lastTypingAt = Number.NEGATIVE_INFINITY;
+  private readonly ownTextLimiter = new CommandRateLimiter(SOCIAL_MESSAGES_PER_WINDOW, SOCIAL_WINDOW_MS);
   /** Отменённые пользователем исходящие фото. */
   private readonly cancelledImages = new Set<string>();
   private readonly images: ImageReceiver;
@@ -405,7 +407,6 @@ export class RoomClient {
     this.now = options.now ?? (() => Date.now());
     this.autoTimers = options.autoTimers ?? true;
     this.selfJoinedAt = this.now();
-    this.openedAt = this.selfJoinedAt;
     this.password = normalizePassword(options.password ?? null);
     this.isBanned = options.isBanned ?? (() => false);
     const limit = normalizeRoomLimit(options.meta?.limit, options.mode);
@@ -534,8 +535,8 @@ export class RoomClient {
   // ---------- Запуск и остановка ----------
 
   async start(): Promise<void> {
-    this.stopped = false;
-    this.openedAt = this.now();
+    if (this.started || this.stopped) return;
+    this.started = true;
     if (this.password) {
       // Хеш нужен и хосту (проверка join), и гостю (поле pwHash в join).
       this.passwordHashValue = await passwordHash(this.code, this.password);
@@ -544,14 +545,18 @@ export class RoomClient {
     if (!this.stopped) this.startTimers();
   }
 
-  async stop(reason: 'left' | 'host-left' = 'left'): Promise<void> {
+  stop(reason: 'left' | 'host-left' = 'left'): Promise<void> {
+    return this.leaveRoom(reason);
+  }
+
+  private async leaveRoom(reason: 'left' | 'host-left' | 'closed'): Promise<void> {
     if (this.stopped) {
       return;
     }
     this.stopped = true;
     this.clearTimers();
     if (this.channelValue && this.phaseValue !== 'closed' && this.phaseValue !== 'error') {
-      const bye: ByeData = { reason: reason === 'host-left' ? 'host-left' : 'left' };
+      const bye: ByeData = { reason };
       const envelope = createEnvelope('bye', bye, this.selfUserId, this.code, {
         now: this.now(),
       });
@@ -560,11 +565,11 @@ export class RoomClient {
       await new Promise<void>((resolve) => setTimeout(resolve, 25));
     }
     this.images.dispose();
+    this.voiceStream = null;
     this.screenStream = null;
     this.streamActive = false;
     this.streamInfo = null;
-    this.pendingScreens.clear();
-    this.disposeChannel();
+    this.resetPeerState();
     this.setPhase('closed');
     this.emit({ type: 'closed', reason });
   }
@@ -584,13 +589,10 @@ export class RoomClient {
     if (!this.canControl()) {
       return;
     }
-    const source = this.sourceWithDuration(sample);
-    const seq = this.stateValue.seq + 1;
-    this.stateValue = stateFromSample(sample, source, seq, this.selfUserId);
-    this.version = { seq, by: this.selfUserId };
-    this.lastLocal = sample;
-    this.sendCommand(action);
+    this.setLocalPlayback(this.sourceWithDuration(sample), sample);
+    // Сначала назначаем driver'а на принимающей стороне, затем отправляем действие.
     this.sendState();
+    this.sendCommand(action);
     this.emitDebug();
   }
 
@@ -599,10 +601,7 @@ export class RoomClient {
     if (!this.canControl()) {
       return;
     }
-    const seq = this.stateValue.seq + 1;
-    this.stateValue = stateFromSample(sample, this.sourceWithDuration(sample), seq, this.selfUserId);
-    this.version = { seq, by: this.selfUserId };
-    this.lastLocal = sample;
+    this.setLocalPlayback(this.sourceWithDuration(sample), sample);
     this.sendState();
     this.emitDebug();
   }
@@ -620,25 +619,18 @@ export class RoomClient {
     if (!this.canControl()) {
       return;
     }
-    const seq = this.stateValue.seq + 1;
-    this.stateValue = stateFromSample(
-      sample,
-      { ...source, duration: sample.duration || source.duration },
-      seq,
-      this.selfUserId,
-    );
-    this.version = { seq, by: this.selfUserId };
-    this.lastLocal = sample;
+    this.setLocalPlayback({ ...source, duration: sample.duration || source.duration }, sample);
     this.sendState();
     this.emitDebug();
   }
 
   /** Хост сменил URL сайта: state + отдельное сообщение site-url. */
-  publishSiteUrl(url: string): void {
-    if (!this.selfIsHost || !this.canControl()) {
+  publishSiteUrl(url: string, sample?: PlaybackSample): void {
+    if (!this.selfIsHost || this.meta.mode !== 'site' || !this.canControl() || !validUrl(url) ||
+        url === this.stateValue.src.url) {
       return;
     }
-    this.sendSiteUrl(url, false);
+    this.sendSiteUrl(url, sample);
   }
 
   /** Хост обновил очередь видео: гости видят те же названия и индекс. */
@@ -665,28 +657,29 @@ export class RoomClient {
     if (!queue || !item) {
       return null;
     }
-    this.sendSiteUrl(item.url, true);
+    this.sendSiteUrl(item.url);
     this.publishQueue(queue.items, index);
     return item;
   }
 
-  private sendSiteUrl(url: string, resetPlayback: boolean): void {
-    const seq = this.stateValue.seq + 1;
-    this.stateValue = {
-      ...this.stateValue,
-      ...(resetPlayback ? { playing: false, t: 0, rate: 1 } : {}),
-      src: { mode: 'site', url, duration: resetPlayback ? 0 : this.stateValue.src.duration },
-      seq,
-      by: this.selfUserId,
-    };
-    this.version = { seq, by: this.selfUserId };
-    if (resetPlayback) {
-      this.lastLocal = null;
-      this.lastCorrectionAt = 0;
-    }
+  private sendSiteUrl(url: string, sample?: PlaybackSample): void {
+    this.setLocalPlayback(
+      { mode: 'site', url, duration: sample?.duration ?? 0 },
+      sample ?? { playing: false, time: 0, rate: 1, duration: 0 },
+    );
+    if (!sample) this.lastLocal = null;
+    this.lastCorrectionAt = 0;
     const data: SiteUrlData = { url };
     this.sendState();
     this.send('site-url', data);
+  }
+
+  private setLocalPlayback(source: PlaybackSource, sample: PlaybackSample): void {
+    const seq = this.stateValue.seq + 1;
+    this.stateValue = stateFromSample(sample, source, seq, this.selfUserId);
+    this.version = { seq, by: this.selfUserId };
+    this.lastLocal = sample;
+    this.lastLocalAt = this.stateReceivedAt = this.now();
   }
 
   private setSiteQueue(data: QueueData): void {
@@ -746,18 +739,19 @@ export class RoomClient {
     }
     const peer = this.peers.get(entry.peerId);
     const profile = peer?.profile;
-    if (!peer || !profile) {
-      this.pendingJoins.delete(entry.peerId);
+    if (!peer || !profile || !peer.pending || !peer.localNonceUsed) {
+      this.cancelJoinRequest(entry.peerId);
       return false;
     }
-    if (peer.localNonceUsed || !isNonceFresh(this.now(), peer.localNonceAt ?? 0)) {
-      // Пока хост думал, nonce истёк: просим гостя постучаться заново.
-      this.denyJoin(userId, 'nonce-expired');
+    const reason = this.joinCapacityReason(userId, entry.peerId);
+    if (reason) {
+      this.denyJoin(userId, reason);
       return false;
     }
+    // Nonce проверяется при получении запроса, а не пока хост читает уведомление.
     this.send('join-accept', {}, entry.peerId);
     this.pendingJoins.delete(entry.peerId);
-    void this.admitJoin(entry.peerId, profile);
+    void this.admitJoin(peer, profile);
     this.emit({ type: 'join-decision', accepted: true, userId, name: entry.name });
     return true;
   }
@@ -802,30 +796,21 @@ export class RoomClient {
       return false;
     }
     const member = this.members.get(userId);
-    const peer = this.peerForUser(userId);
-    if (!member && !peer) {
-      return false;
-    }
+    if (!member) return false;
     void this.sendSigned(type, payload);
     this.members.delete(userId);
-    if (peer) {
-      this.peers.delete(peer.peerId);
-      this.pendingScreens.delete(peer.peerId);
-    }
+    this.peers.delete(member.peerId);
+    this.clearPeerMedia(member.peerId, true);
     this.emit({
       type: 'moderation',
       action: type === 'ban' ? 'ban' : 'kick',
       userId,
-      name: member?.name ?? peer?.profile?.name ?? 'Участник',
+      name: member.name,
       until,
     });
     this.emitMembers();
     this.broadcastWelcome();
-    this.emit({
-      type: 'peer-left',
-      peerId: peer?.peerId ?? member?.peerId ?? '',
-      userId,
-    });
+    this.emit({ type: 'peer-left', peerId: member.peerId, userId });
     this.emitDebug();
     return true;
   }
@@ -846,10 +831,7 @@ export class RoomClient {
 
   /** Передать хост другому участнику (только A/C, подписанный host-transfer). */
   transferHost(userId: string): boolean {
-    if (!this.selfIsHost || !this.canPublish() || userId === this.selfUserId) {
-      return false;
-    }
-    if (!this.members.has(userId) && !this.peersHasUser(userId)) {
+    if (!this.selfIsHost || !this.canPublish() || this.meta.mode === 'stream' || !this.peerForUser(userId)) {
       return false;
     }
     const epoch = this.epochValue + 1;
@@ -857,7 +839,7 @@ export class RoomClient {
     void this.sendSigned('host-transfer', payload);
     this.epochValue = epoch;
     this.hostUserId = userId;
-    this.pendingJoins.clear();
+    this.clearJoinRequests();
     this.emit({
       type: 'host-changed',
       hostUserId: userId,
@@ -869,33 +851,31 @@ export class RoomClient {
     return true;
   }
 
-  /** Закрыть комнату для всех: подписанный room-meta + bye: closed. */
+  /** Закрыть комнату для всех и дать сообщению bye уйти перед leave(). */
   closeRoom(): void {
-    if (!this.selfIsHost || !this.canPublish()) {
-      return;
-    }
+    if (!this.selfIsHost || !this.canPublish()) return;
     this.meta = { ...this.meta, closed: true };
-    void this.sendSigned('room-meta', { closed: true } satisfies RoomMetaPayload);
-    this.send('bye', { reason: 'closed' } satisfies ByeData);
-    this.finish('closed');
+    this.emit({ type: 'meta', meta: this.meta });
+    void this.leaveRoom('closed');
   }
 
   private peerForUser(userId: string): PeerAuth | null {
     for (const peer of this.peers.values()) {
-      if (peer.userId === userId) {
-        return peer;
-      }
+      if (peer.readyNotified && peer.userId === userId) return peer;
     }
-    const member = this.members.get(userId);
-    return member ? (this.peers.get(member.peerId) ?? null) : null;
+    return null;
   }
 
   // ---------- Стрим файла хоста (этап 5) ----------
 
   /** Подключить исходящий видеопоток. Поздние зрители получат его сами. */
   attachScreen(stream: MediaStream): void {
+    if (this.stopped) return;
+    if (this.screenStream && this.screenStream !== stream) this.detachScreen();
     this.screenStream = stream;
-    this.channelValue?.addScreenStream?.(stream);
+    for (const peer of this.peers.values()) {
+      if (peer.readyNotified) this.channelValue?.addScreenStream?.(stream, peer.peerId);
+    }
   }
 
   /** Остановить раздачу на транспорте, не трогая сами треки. */
@@ -950,8 +930,17 @@ export class RoomClient {
 
   /** Отметить локальное воспроизведение и, если нужно, скорректировать. */
   checkCorrection(sample: PlaybackSample): void {
+    if (!this.canControl()) return;
     this.lastLocal = sample;
-    this.applyCorrection();
+    this.lastLocalAt = this.now();
+    if (this.stateValue.by === this.selfUserId) {
+      // Heartbeat/resync должны отражать плеер (в т. ч. после буферизации), а
+      // не позицию последнего явного play/seek. Версию при семплировании не меняем.
+      this.stateValue = stateFromSample(sample, this.sourceWithDuration(sample), this.stateValue.seq, this.selfUserId);
+      this.stateReceivedAt = this.lastLocalAt;
+    } else {
+      this.applyCorrection();
+    }
   }
 
   // ---------- Чат, реакции, фото (§4.3, §4.7) ----------
@@ -962,19 +951,17 @@ export class RoomClient {
    */
   sendChat(raw: string, replyTo?: string): ChatMessage | null {
     const text = normalizeChatText(raw);
-    if (!text || text.length > CHAT_MAX_LENGTH) {
-      return null;
-    }
-    if (!this.canPublish()) {
-      return null;
-    }
+    if (!text || !this.canPublish()) return null;
+    const payload = replyTo !== undefined ? { text, replyTo } : { text };
+    if (!isChatPayload(payload)) return null;
     const now = this.now();
-    if (now - this.lastChatAt < SELF_CHAT_GAP_MS) {
+    if (now - this.lastChatAt < SELF_CHAT_GAP_MS || !this.ownTextLimiter.allow(now)) {
       return null;
     }
     this.lastChatAt = now;
     const id = createUlid(now);
-    this.send('room-chat', replyTo ? { text, replyTo } : { text }, undefined, id);
+    const envelope = createEnvelope('room-chat', payload, this.selfUserId, this.code, { id, now });
+    this.sendToReadyPeers(envelope);
     return {
       id,
       from: this.selfUserId,
@@ -998,7 +985,7 @@ export class RoomClient {
       payload.x = Math.min(1, Math.max(0, position.x));
       payload.y = Math.min(1, Math.max(0, position.y));
     }
-    this.send('reaction', payload);
+    this.sendToReadyPeers(createEnvelope('reaction', payload, this.selfUserId, this.code, { now: this.now() }));
     return payload;
   }
 
@@ -1011,9 +998,9 @@ export class RoomClient {
     if (on && now - this.lastTypingAt < 1500) {
       return;
     }
-    this.lastTypingAt = now;
+    if (on) this.lastTypingAt = now;
     const payload: TypingPayload = { on };
-    this.send('typing', payload);
+    this.sendToReadyPeers(createEnvelope('typing', payload, this.selfUserId, this.code, { now }));
   }
 
   /**
@@ -1145,12 +1132,24 @@ export class RoomClient {
    * mute/unmute идут через replaceTrack и не требуют renegotiation.
    */
   attachVoice(stream: MediaStream): void {
+    if (this.stopped || this.voiceStream === stream) return;
+    const tracks = stream.getAudioTracks();
+    if (tracks.length === 0) return;
+    if (this.voiceStream) this.detachVoice(this.voiceStream);
     this.voiceStream = stream;
-    const track = stream.getAudioTracks()[0];
-    if (track) {
-      track.enabled = !this.micMutedValue;
+    for (const track of tracks) track.enabled = !this.micMutedValue;
+    for (const peer of this.peers.values()) {
+      if (peer.readyNotified) this.channelValue?.addVoiceStream?.(stream, peer.peerId);
     }
-    this.channelValue?.addStream?.(stream);
+  }
+
+  /** Старый асинхронный stop не должен снять уже заменённый поток. */
+  detachVoice(stream: MediaStream): void {
+    if (this.voiceStream !== stream) return;
+    this.voiceStream = null;
+    for (const peer of this.peers.values()) {
+      if (peer.readyNotified) this.channelValue?.removeVoiceStream?.(peer.peerId);
+    }
   }
 
   get voiceAttached(): boolean {
@@ -1159,11 +1158,10 @@ export class RoomClient {
 
   setMicMuted(muted: boolean): void {
     this.micMutedValue = muted;
-    const track = this.voiceStream?.getAudioTracks()[0];
-    if (!track) {
-      return;
+    for (const track of this.voiceStream?.getAudioTracks() ?? []) {
+      track.enabled = !muted;
+      this.channelValue?.setMicMuted?.(track, muted);
     }
-    this.channelValue?.setMicMuted?.(track, muted);
   }
 
   get micMuted(): boolean {
@@ -1187,13 +1185,10 @@ export class RoomClient {
       if (this.stopped) return;
       channel = await this.connect(strategy, roomId);
     } catch (error) {
-      this.emit({
-        type: 'error',
-        message: `Сигналинг ${strategy} недоступен: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      });
-      this.scheduleReconnect();
+      if (this.stopped) return;
+      console.warn(`[heliwatch] сигналинг ${strategy} недоступен`, error);
+      this.emit({ type: 'strategy', strategy, relays: 0 });
+      this.scheduleReconnect(true);
       return;
     }
     if (this.stopped) {
@@ -1202,46 +1197,42 @@ export class RoomClient {
     }
     this.channelValue = channel;
     this.selfPeerId = channel.selfId;
-    this.openedAt = this.now();
-    this.relayCount = channel.relayCount();
+    this.hintShown = false;
+    this.emit({ type: 'hint', message: null });
     this.bindChannel(channel);
-    if (this.voiceStream) {
-      // После реконнекта микрофон возвращаем в новое соединение.
-      channel.addStream?.(this.voiceStream);
-    }
-    if (this.screenStream) {
-      // Раздача файла тоже переживает смену стратегии сигналинга.
-      channel.addScreenStream?.(this.screenStream);
-    }
-    this.emit({ type: 'strategy', strategy, relays: this.relayCountValue() });
+    this.emit({ type: 'strategy', strategy: channel.strategy, relays: channel.relayCount() });
     this.emitMembers();
     this.armConnectCheck();
-    if (this.selfIsHost) {
-      this.setPhase('joined');
-    }
-    if (this.hintShown) {
-      this.emit({ type: 'hint', message: null });
-      this.hintShown = false;
-    }
+    if (this.selfIsHost) this.setPhase('joined');
     this.emitDebug();
   }
 
   private bindChannel(channel: Channel): void {
-    channel.onPeerJoin = (peerId) => this.handlePeerJoin(peerId);
-    channel.onPeerLeave = (peerId) => this.handlePeerLeave(peerId);
+    const current = () => !this.stopped && this.channelValue === channel;
+    channel.onPeerLeave = (peerId) => {
+      if (current()) this.handlePeerLeave(peerId);
+    };
     channel.onMessage = (data, peerId) => {
+      if (!current()) return;
+      const source = this.peers.get(peerId);
       this.queue = this.queue
-        .then(() => this.handleMessage(data, peerId))
+        .then(() => {
+          const peer = this.peers.get(peerId);
+          if (current() && peer && (!source || source === peer)) {
+            return this.handleMessage(data, peer);
+          }
+        })
         .catch((error: unknown) => {
           console.warn('[heliwatch] ошибка обработки сообщения', error);
         });
     };
     channel.onBlobMessage = (data, peerId) => {
-      // Чанки идут через ту же очередь, что и JSON: `image-start` всегда
-      // обрабатывается раньше первого кадра, порядок DataChannel сохранён.
+      if (!current()) return;
+      const source = this.peers.get(peerId);
+      // Чанки идут через ту же очередь, что и JSON: сначала image-start.
       this.queue = this.queue
         .then(() => {
-          if (this.peers.get(peerId)?.joined) {
+          if (current() && source?.joined && this.isCurrentPeer(source)) {
             this.images.frame(peerId, data);
           }
         })
@@ -1250,36 +1241,35 @@ export class RoomClient {
         });
     };
     channel.onPeerStream = (stream, peerId, metadata) => {
+      if (!current()) return;
       const peer = this.peers.get(peerId);
+      if (!peer && !channel.knownPeers().includes(peerId)) return;
       const meta = isRecord(metadata) ? metadata : null;
-      const screen =
-        meta?.kind === 'screen' ||
-        (meta?.kind !== 'voice' && stream.getVideoTracks().length > 0);
-      if (screen) {
-        // Стрим файла хоста: зритель рисует его отдельным <video>. Метаданные
-        // и медиа могут обогнать welcome — поток придержим до авторизации.
-        if (
-          peer?.joined ||
-          (!this.selfIsHost && peer?.userId && peer.userId === this.hostUserId)
-        ) {
-          this.emit({
-            type: 'screen-stream',
-            peerId,
-            userId: peer?.userId ?? null,
-            stream,
-          });
-        } else if (!this.selfIsHost) {
+      const hasVideo = stream.getVideoTracks().length > 0;
+      if (meta?.kind === 'screen' || (meta?.kind !== 'voice' && hasVideo)) {
+        if (!hasVideo || this.selfIsHost || (peer?.userId && this.hostUserId && peer.userId !== this.hostUserId)) return;
+        if (peer?.userId && peer.readyNotified && peer.userId === this.hostUserId) {
+          this.emit({ type: 'screen-stream', peerId, userId: peer.userId, stream });
+        } else {
           this.pendingScreens.set(peerId, stream);
         }
         return;
       }
-      this.emit({
-        type: 'voice-stream',
-        peerId,
-        userId: peer?.userId ?? null,
-        stream,
-      });
+      if (hasVideo || stream.getAudioTracks().length === 0 || (meta?.kind != null && meta.kind !== 'voice')) return;
+      if (peer?.userId && peer.readyNotified) {
+        this.emit({ type: 'voice-stream', peerId, userId: peer.userId, stream });
+      } else {
+        // Metadata и RTP могут обогнать welcome. До проверки состава не играем.
+        this.pendingVoice.set(peerId, stream);
+      }
     };
+    channel.onPeerJoin = (peerId) => {
+      if (current()) this.handlePeerJoin(peerId);
+    };
+    // Поддержка адаптеров без синхронного replay уже известных пиров.
+    for (const peerId of channel.knownPeers()) {
+      if (current() && !this.peers.has(peerId)) this.handlePeerJoin(peerId);
+    }
   }
 
   private disposeChannel(): void {
@@ -1296,32 +1286,21 @@ export class RoomClient {
   }
 
   private armConnectCheck(): void {
-    if (!this.autoTimers) {
-      return;
-    }
+    if (!this.autoTimers || this.stopped || this.reconnectTimer) return;
     this.clearConnectCheck();
     this.connectCheckTimer = setTimeout(() => {
       this.connectCheckTimer = null;
-      if (this.stopped) {
+      const channel = this.channelValue;
+      if (this.stopped || !channel) return;
+      const peers = channel.knownPeers().length;
+      if (peers === 0 && channel.relayCount() === 0) {
+        this.scheduleReconnect(true);
         return;
       }
-      const relays = this.relayCountValue();
-      const peers = this.channelValue?.knownPeers().length ?? 0;
-      if (peers === 0 && relays === 0) {
-        this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
-        if (this.strategyIndex === 0) {
-          this.scheduleReconnect();
-          return;
-        }
-        void this.openChannel();
-        return;
-      }
-      if (!this.hintShown && peers === 0) {
+      // Сокет — не подтверждение, что подписка работает или что найден хост.
+      if (!this.hintShown && (peers === 0 || (!this.selfIsHost && !this.hostUserId))) {
         this.hintShown = true;
-        this.emit({
-          type: 'hint',
-          message: this.noPeersHint(),
-        });
+        this.emit({ type: 'hint', message: this.noPeersHint() });
       }
       this.armConnectCheck();
     }, CONNECT_CHECK_MS);
@@ -1344,40 +1323,17 @@ export class RoomClient {
     }
     this.monitorTimer = setInterval(() => this.monitor(), MONITOR_MS);
     this.heartbeatTimer = setInterval(() => this.heartbeat(), HEARTBEAT_MS);
-    this.hintTimer = setTimeout(() => {
-      this.hintTimer = null;
-      if (!this.stopped && this.peers.size === 0 && !this.hintShown) {
-        this.hintShown = true;
-        this.emit({ type: 'hint', message: this.noPeersHint() });
-      }
-    }, CONNECT_HINT_MS);
   }
 
   private monitor(): void {
     if (this.stopped || !this.channelValue) {
       return;
     }
-    this.relayCount = this.relayCountValue();
     this.emit({
       type: 'strategy',
       strategy: this.channelValue.strategy,
-      relays: this.relayCount,
+      relays: this.channelValue.relayCount(),
     });
-    const peers = this.channelValue.knownPeers().length;
-    if (peers === 0 && this.relayCount === 0 && this.now() - this.openedAt > CONNECT_CHECK_MS) {
-      this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
-      void this.openChannel();
-      return;
-    }
-    // Гость потерял хоста без bye (обрыв сети): переподключаемся.
-    if (
-      !this.selfIsHost &&
-      this.hostUserId !== null &&
-      peers === 0 &&
-      this.phaseValue === 'joined'
-    ) {
-      this.scheduleReconnect();
-    }
     this.emitDebug();
   }
 
@@ -1389,34 +1345,56 @@ export class RoomClient {
     this.sendState();
   }
 
-  private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) {
-      return;
-    }
+  private scheduleReconnect(advanceStrategy = false): void {
+    if (this.stopped || this.reconnectTimer) return;
+    this.clearConnectCheck();
+    this.setPhase('reconnecting');
+    if (!this.autoTimers) return;
     this.reconnects += 1;
     const delay = Math.min(
       RECONNECT_MAX_MS,
       RECONNECT_BASE_MS * 2 ** Math.min(5, this.reconnects - 1),
     );
-    this.setPhase('reconnecting');
-    this.emit({
-      type: 'hint',
-      message: `Переподключение через ${Math.round(delay / 1000)} с…`,
-    });
+    this.hintShown = true;
+    this.emit({ type: 'hint', message: `Переподключение через ${Math.round(delay / 1000)} с…` });
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
+      if (advanceStrategy) this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
       void this.openChannel();
     }, delay);
   }
 
+  private clearReconnect(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+  }
+
   private resetPeerState(): void {
-    const wasHost = this.selfIsHost;
+    const peers = [...this.peers.values()];
+    const changed = this.channelValue !== null || peers.length > 0 || this.members.size > 0;
+    this.disposeChannel();
+    this.queue = Promise.resolve();
+    this.signedSends = Promise.resolve();
     this.peers.clear();
     this.members.clear();
-    this.pendingJoins.clear();
+    this.pendingVoice.clear();
+    this.pendingScreens.clear();
+    this.clearJoinRequests();
+    this.selfPeerId = '';
+    this.hostCandidatePeerId = null;
     // Хост после реконнекта снова хост: иначе он перестанет принимать join.
-    this.hostUserId = wasHost ? this.selfUserId : null;
-    this.disposeChannel();
+    if (!this.selfIsHost) this.hostUserId = null;
+    for (const peer of peers) {
+      this.emit({ type: 'peer-left', peerId: peer.peerId, userId: peer.userId });
+    }
+    if (changed) {
+      this.emitMembers();
+      this.emitDebug();
+    }
+  }
+
+  private isCurrentPeer(peer: PeerAuth): boolean {
+    return !this.stopped && this.peers.get(peer.peerId) === peer;
   }
 
   private setPhase(phase: RoomPhase, message?: string): void {
@@ -1438,55 +1416,44 @@ export class RoomClient {
 
   // ---------- Входящие сообщения ----------
 
-  private async handleMessage(raw: unknown, peerId: string): Promise<void> {
-    if (this.stopped || !isEnvelope(raw, this.code)) {
-      return;
-    }
-    if (this.seenIds.has(raw.id)) {
-      return;
-    }
-    this.rememberId(raw.id);
+  private async handleMessage(raw: unknown, peer: PeerAuth): Promise<void> {
+    if (!isEnvelope(raw, this.code)) return;
+    if (raw.to !== undefined && raw.to !== this.selfPeerId && raw.to !== this.selfUserId) return;
 
     switch (raw.t) {
       case 'hello':
-        await this.handleHello(raw, peerId);
+        await this.handleHello(raw, peer);
         return;
       case 'join':
         // После миграции хоста join принимает уже другой участник (§4.5).
-        if (this.selfIsHost) {
-          await this.handleJoin(raw, peerId);
-        }
+        if (this.selfIsHost) await this.handleJoin(raw, peer);
         return;
       case 'welcome':
-        if (!this.selfIsHost) {
-          await this.handleWelcome(raw, peerId);
-        }
+        if (!this.selfIsHost) await this.handleWelcome(raw, peer);
         return;
       case 'join-deny':
-        this.handleJoinDeny(raw);
+        this.handleJoinDeny(raw, peer);
         return;
       case 'join-accept':
-        // Гость просто ждёт welcome; accept нужен только чтобы снять «стук».
-        return;
-      case 'host-transfer':
-        await this.handleHostTransfer(raw, peerId);
-        return;
-      case 'host-claim':
-        this.handleHostClaim(raw);
+        // Гость просто ждёт welcome; accept сам по себе не даёт доступа.
         return;
       default:
         break;
     }
 
-    const peer = this.peers.get(peerId);
-    if (!peer?.joined) {
-      return;
-    }
-    if (peer.userId && raw.from !== peer.userId) {
-      return;
-    }
+    // Дубликаты учитываем после привязки отправителя к принятому соединению.
+    if (!peer.joined || !peer.userId || raw.from !== peer.userId) return;
+    const key = `${peer.peerId}:${raw.id}`;
+    if (this.seenIds.has(key)) return;
+    this.rememberId(key);
 
     switch (raw.t) {
+      case 'host-transfer':
+        await this.handleHostTransfer(raw, peer);
+        return;
+      case 'host-claim':
+        this.handleHostClaim(raw);
+        return;
       case 'state':
         this.handleState(raw);
         return;
@@ -1509,12 +1476,12 @@ export class RoomClient {
         this.handleStreamStart(raw);
         return;
       case 'stream-stop':
-        if (isStreamStopData(raw.d)) {
+        if (this.meta.mode === 'stream' && this.isHostPeer(peer) && isStreamStopData(raw.d)) {
           this.emit({ type: 'stream-stop', reason: raw.d.reason ?? 'host-stop' });
         }
         return;
       case 'capability':
-        if (isCapabilityData(raw.d)) {
+        if (this.meta.mode === 'stream' && this.isHostPeer(peer) && isCapabilityData(raw.d)) {
           this.emit({ type: 'capability', capability: raw.d });
         }
         return;
@@ -1592,10 +1559,10 @@ export class RoomClient {
     envelope: { id: string; from: string; ts: number; d: unknown },
     peer: PeerAuth,
   ): void {
-    if (!isChatPayload(envelope.d) || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    const profile = peer.profile ?? { name: 'Друг', color: '#6ff0c4' };
+    if (!isChatPayload(envelope.d)) return;
+    const text = normalizeChatText(envelope.d.text);
+    if (!text || !peer.textLimiter.allow(this.now())) return;
+    const profile = this.members.get(envelope.from) ?? peer.profile ?? { name: 'Друг', color: '#6ff0c4' };
     this.emit({
       type: 'chat',
       message: {
@@ -1603,9 +1570,9 @@ export class RoomClient {
         from: envelope.from,
         name: profile.name,
         color: profile.color,
-        ts: typeof envelope.ts === 'number' ? envelope.ts : this.now(),
+        ts: envelope.ts,
         kind: 'text',
-        text: envelope.d.text.slice(0, CHAT_MAX_LENGTH),
+        text,
         replyTo: envelope.d.replyTo,
         self: false,
       },
@@ -1639,7 +1606,7 @@ export class RoomClient {
   }
 
   private peerSocialAllowed(peer: PeerAuth): boolean {
-    return peer.chatLimiter.allow(this.now());
+    return peer.socialLimiter.allow(this.now());
   }
 
   // ---------- Друзья и личка: приём (этап 7) ----------
@@ -1650,11 +1617,21 @@ export class RoomClient {
    */
   private markPeerReady(peerId: string): void {
     const peer = this.peers.get(peerId);
-    if (!peer?.userId || !peer.joined || peer.readyNotified) {
-      return;
-    }
+    if (!peer?.userId || !peer.pub || !peer.joined || peer.readyNotified || !this.canPublish()) return;
     peer.readyNotified = true;
     this.emit({ type: 'peer-ready', peerId, userId: peer.userId });
+    if (!this.isCurrentPeer(peer)) return;
+    if (this.voiceStream) this.channelValue?.addVoiceStream?.(this.voiceStream, peerId);
+    if (this.selfIsHost && this.meta.mode === 'stream' && this.screenStream) {
+      this.channelValue?.addScreenStream?.(this.screenStream, peerId);
+    }
+    const voice = this.pendingVoice.get(peerId);
+    const screen = this.pendingScreens.get(peerId);
+    this.clearPeerMedia(peerId);
+    if (voice) this.emit({ type: 'voice-stream', peerId, userId: peer.userId, stream: voice });
+    if (screen && !this.selfIsHost && this.meta.mode === 'stream' && this.isHostPeer(peer)) {
+      this.emit({ type: 'screen-stream', peerId, userId: peer.userId, stream: screen });
+    }
   }
 
   private async handleFriendRequest(
@@ -1762,144 +1739,121 @@ export class RoomClient {
   }
 
   private handlePeerJoin(peerId: string): void {
-    if (this.stopped || peerId === this.selfPeerId) {
-      return;
+    if (this.stopped || peerId === this.selfPeerId) return;
+    if (this.peers.has(peerId)) {
+      // Trystero может заменить соединение с тем же id без onPeerLeave.
+      this.handlePeerLeave(peerId);
     }
-    const existing = this.peers.get(peerId);
-    if (existing) {
-      // Повторный onPeerJoin — это новое соединение с тем же peerId:
-      // старую аутентификацию сбрасываем и заново обмениваемся nonce.
-      if (existing.userId) {
-        this.members.delete(existing.userId);
-        this.emitMembers();
-      }
-      existing.userId = undefined;
-      existing.pub = undefined;
-      existing.remoteNonce = undefined;
-      existing.remoteNonceAt = undefined;
-      existing.localNonce = undefined;
-      existing.localNonceAt = undefined;
-      existing.localNonceUsed = false;
-      existing.host = false;
-      existing.joined = false;
-      existing.readyNotified = false;
-      existing.profile = undefined;
-      existing.joinedAt = undefined;
-      existing.limiter.reset();
-      existing.chatLimiter.reset();
-      this.sendHello(peerId);
-      this.emit({ type: 'hint', message: null });
-      this.hintShown = false;
-      this.emitDebug();
-      return;
-    }
-    this.peers.set(peerId, {
+    const peer: PeerAuth = {
       peerId,
-      host: false,
       joined: false,
       limiter: new CommandRateLimiter(),
-      chatLimiter: new CommandRateLimiter(SOCIAL_MESSAGES_PER_WINDOW, SOCIAL_WINDOW_MS),
-    });
-    this.sendHello(peerId);
-    this.emit({ type: 'hint', message: null });
-    this.hintShown = false;
+      textLimiter: new CommandRateLimiter(SOCIAL_MESSAGES_PER_WINDOW, SOCIAL_WINDOW_MS),
+      socialLimiter: new CommandRateLimiter(SOCIAL_MESSAGES_PER_WINDOW, SOCIAL_WINDOW_MS),
+    };
+    this.peers.set(peerId, peer);
+    this.sendHello(peer);
     this.emitDebug();
   }
 
   private handlePeerLeave(peerId: string): void {
     const peer = this.peers.get(peerId);
     this.peers.delete(peerId);
-    this.pendingScreens.delete(peerId);
-    if (peer?.userId) {
-      this.members.delete(peer.userId);
-      this.emit({
-        type: 'peer-left',
-        peerId,
-        userId: peer.userId,
-      });
+    this.cancelJoinRequest(peerId);
+    this.clearPeerMedia(peerId);
+    if (!peer) return;
+    const userId = peer.userId;
+    const wasHost = !this.selfIsHost && this.isHostPeer(peer);
+    // У гостя пропавшее mesh-соединение не отменяет поручительство хоста.
+    if (userId && (this.selfIsHost || wasHost) && this.members.get(userId)?.peerId === peerId) {
+      this.members.delete(userId);
       this.emitMembers();
-      if (!this.selfIsHost && peer.userId === this.hostUserId) {
-        // Без bye это обрыв сети, а не осознанный выход хоста.
-        this.scheduleReconnect();
-      }
+      this.broadcastWelcome();
     }
+    if (wasHost) {
+      this.hostUserId = null;
+      this.scheduleReconnect();
+    }
+    this.emit({ type: 'peer-left', peerId, userId });
     this.emitDebug();
   }
 
-  private async handleHello(
-    envelope: { from: string; d: unknown },
-    peerId: string,
-  ): Promise<void> {
-    const data = envelope.d as Partial<HelloData>;
-    if (
-      typeof data.nonce !== 'string' ||
-      data.nonce.length < 8 ||
-      typeof data.userId !== 'string' ||
-      typeof data.host !== 'boolean' ||
-      data.ver !== PROTOCOL_VERSION ||
-      !validPublicJwk(data.pub)
-    ) {
-      return;
-    }
-    if (!(await publicKeyMatchesUserId(data.pub, data.userId))) {
-      this.emit({ type: 'error', message: 'Пир прислал ключ, не совпадающий с userId' });
-      return;
-    }
-    const profile = validProfile(data.profile);
-    if (!profile) {
-      return;
-    }
-    const existing = this.peers.get(peerId);
-    if (existing?.userId && existing.userId !== data.userId) {
-      return;
-    }
-    const peer: PeerAuth = existing ?? {
-      peerId,
-      host: false,
-      joined: false,
-      limiter: new CommandRateLimiter(),
-      chatLimiter: new CommandRateLimiter(SOCIAL_MESSAGES_PER_WINDOW, SOCIAL_WINDOW_MS),
-    };
-    peer.userId = data.userId;
-    peer.pub = data.pub;
-    peer.remoteNonce = data.nonce;
-    peer.remoteNonceAt = this.now();
-    peer.host = data.host;
-    peer.profile = profile;
-    this.peers.set(peerId, peer);
+  private isHostPeer(peer: PeerAuth): boolean {
+    return !!peer.userId && peer.userId === this.hostUserId &&
+      (this.members.get(peer.userId)?.peerId ?? this.hostCandidatePeerId) === peer.peerId;
+  }
 
-    if (this.members.has(data.userId)) {
-      // Состав подтверждён хостом в welcome: сообщения этого пира принимаем.
-      peer.joined = true;
-      this.markPeerReady(peerId);
-    }
-
-    if (!this.selfIsHost && data.host) {
-      if (this.hostUserId && this.hostUserId !== data.userId) {
-        return;
-      }
-      this.hostUserId = data.userId;
-      await this.sendJoin(peerId, data.nonce);
+  private cancelJoinRequest(peerId: string): void {
+    const request = this.pendingJoins.get(peerId);
+    if (request) {
+      this.pendingJoins.delete(peerId);
+      this.emit({ type: 'join-cancelled', peerId, userId: request.userId });
     }
   }
 
-  private async sendHello(peerId: string): Promise<void> {
-    const nonce = createNonce();
-    const peer = this.peers.get(peerId);
-    if (peer) {
-      peer.localNonce = nonce;
+  private clearJoinRequests(): void {
+    for (const peerId of this.pendingJoins.keys()) this.cancelJoinRequest(peerId);
+  }
+
+  private clearPeerMedia(peerId: string, revoke = false): void {
+    this.pendingVoice.delete(peerId);
+    this.pendingScreens.delete(peerId);
+    if (revoke) {
+      this.channelValue?.removeVoiceStream?.(peerId);
+      if (this.screenStream) this.channelValue?.removeScreenStream?.(this.screenStream, peerId);
+    }
+  }
+
+  private async handleHello(envelope: Envelope, peer: PeerAuth): Promise<void> {
+    const data = envelope.d as Partial<HelloData>;
+    if (
+      typeof data.nonce !== 'string' || data.nonce.length < 8 || data.nonce.length > 128 ||
+      typeof data.userId !== 'string' || data.userId !== envelope.from || data.userId === this.selfUserId ||
+      typeof data.host !== 'boolean' || data.ver !== PROTOCOL_VERSION || !validPublicJwk(data.pub)
+    ) return;
+    if (peer.userId || peer.remoteNonce) return;
+    const profile = validProfile(data.profile);
+    if (!profile || !(await publicKeyMatchesUserId(data.pub, data.userId)) || !this.isCurrentPeer(peer)) return;
+    peer.userId = data.userId;
+    peer.pub = data.pub;
+    peer.remoteNonce = data.nonce;
+    peer.profile = profile;
+    // Повторяем свой nonce только по запросу: старые клиенты не получают
+    // лишний hello и не отправляют второе подписанное join.
+    if (data.requestReply === true) this.sendHello(peer, false);
+
+    if (this.selfIsHost) return;
+    const member = this.members.get(data.userId);
+    if (member?.peerId === peer.peerId && this.phaseValue === 'joined') {
+      // Только подтверждённая хостом пара (peerId, userId), не одно имя ключа.
+      peer.joined = true;
+      this.markPeerReady(peer.peerId);
+    }
+    if (data.host && this.phaseValue !== 'joined' && this.hostUserId === null) {
+      this.hostUserId = data.userId;
+      this.hostCandidatePeerId = peer.peerId;
+      this.hintShown = true;
+      this.emit({ type: 'hint', message: 'Ожидаем ответ хоста…' });
+      this.setPhase('waiting');
+      await this.sendJoin(peer.peerId, data.nonce);
+    }
+  }
+
+  private sendHello(peer: PeerAuth, requestReply = true): void {
+    if (!peer.localNonce) {
+      peer.localNonce = createNonce();
       peer.localNonceAt = this.now();
-      peer.localNonceUsed = false;
     }
     const data: HelloData = {
-      nonce,
+      nonce: peer.localNonce,
       pub: this.identity.publicJwk,
       userId: this.selfUserId,
       host: this.selfIsHost,
       profile: this.profile,
       ver: PROTOCOL_VERSION,
+      ...(requestReply ? { requestReply } : {}),
     };
-    this.send('hello', data, peerId);
+    this.send('hello', data, peer.peerId);
   }
 
   private async sendJoin(peerId: string, nonce: string): Promise<void> {
@@ -1919,12 +1873,9 @@ export class RoomClient {
     await this.sendSigned('join', data, peerId);
   }
 
-  private async handleJoin(
-    envelope: { from: string; d: unknown; sig?: string },
-    peerId: string,
-  ): Promise<void> {
-    const peer = this.peers.get(peerId);
-    if (!peer?.userId || !peer.pub || !peer.localNonce) {
+  private async handleJoin(envelope: Envelope, peer: PeerAuth): Promise<void> {
+    const { peerId } = peer;
+    if (!peer.userId || !peer.pub || !peer.localNonce) {
       this.send('join-deny', { reason: 'no-hello' }, peerId);
       return;
     }
@@ -1939,10 +1890,6 @@ export class RoomClient {
     }
     if (data.peerId !== peerId) {
       this.send('join-deny', { reason: 'peer-mismatch' }, peerId);
-      return;
-    }
-    if (this.memberCount + 1 > this.meta.limit) {
-      this.send('join-deny', { reason: 'room-full' }, peerId);
       return;
     }
     if (data.nonce !== peer.localNonce) {
@@ -1961,25 +1908,30 @@ export class RoomClient {
       this.send('join-deny', { reason: 'wrong-password' }, peerId);
       return;
     }
-    if (await this.isBanned(peer.userId)) {
-      // Бан-лист локальный (§4.2, этап 6): хост не пускает забаненного.
-      this.send('join-deny', { reason: 'banned' }, peerId);
-      return;
-    }
     const profile = validProfile(data.profile);
     if (!profile) {
       this.send('join-deny', { reason: 'bad-profile' }, peerId);
       return;
     }
-    const verified = await verifyEnvelope(envelope as Envelope, peer.pub);
-    if (!verified || envelope.from !== peer.userId) {
+    const verified = envelope.from === peer.userId && await verifyEnvelope(envelope, peer.pub);
+    if (!this.isCurrentPeer(peer) || !this.selfIsHost) return;
+    if (!verified) {
       this.send('join-deny', { reason: 'bad-signature' }, peerId);
       this.emit({ type: 'error', message: 'Отклонён вход: неверная подпись' });
       return;
     }
+    const banned = await this.isBanned(peer.userId);
+    if (!this.isCurrentPeer(peer) || !this.selfIsHost) return;
+    const reason = banned ? 'banned' : this.joinCapacityReason(peer.userId, peerId);
+    if (reason) {
+      this.send('join-deny', { reason }, peerId);
+      return;
+    }
+    peer.localNonceUsed = true;
     if (this.meta.knock) {
       // «Стук»: подпись проверена, но вход подтверждает человек в UI хоста.
       peer.pending = true;
+      peer.profile = profile;
       const request: JoinRequestInfo = {
         userId: peer.userId,
         peerId,
@@ -1991,31 +1943,20 @@ export class RoomClient {
       this.emit({ type: 'join-request', request });
       return;
     }
-    await this.admitJoin(peerId, profile);
+    await this.admitJoin(peer, profile);
   }
 
-  /**
-   * Принять гостя, прошедшего проверки: добавить в состав, отправить welcome и
-   * разослать обновлённый состав остальным.
-   */
-  private async admitJoin(peerId: string, profile: ProfilePayload): Promise<void> {
-    const peer = this.peers.get(peerId);
-    if (!peer?.userId || peer.joined) {
-      return;
-    }
-    if (this.memberCount + 1 > this.meta.limit) {
-      this.send('join-deny', { reason: 'room-full' }, peerId);
-      return;
-    }
-    if (!peer.localNonce || peer.localNonceUsed) {
-      this.send('join-deny', { reason: 'nonce-replayed' }, peerId);
-      return;
-    }
-    if (!isNonceFresh(this.now(), peer.localNonceAt ?? 0)) {
-      this.send('join-deny', { reason: 'nonce-expired' }, peerId);
-      return;
-    }
-    peer.localNonceUsed = true;
+  private joinCapacityReason(userId: string, peerId: string): 'already-member' | 'room-full' | null {
+    const member = this.members.get(userId);
+    if (member && member.peerId !== peerId) return 'already-member';
+    if (!member && this.memberCount >= this.meta.limit) return 'room-full';
+    return null;
+  }
+
+  /** Добавить проверенного гостя и передать подписанный состав один раз. */
+  private async admitJoin(peer: PeerAuth, profile: ProfilePayload): Promise<void> {
+    if (!this.isCurrentPeer(peer) || !this.selfIsHost || !peer.userId || peer.joined) return;
+    const { peerId } = peer;
     peer.joined = true;
     peer.pending = false;
     peer.profile = profile;
@@ -2031,155 +1972,88 @@ export class RoomClient {
       host: peer.userId === this.selfUserId,
     });
     this.emitMembers();
-    // Остальные гости видят состав только через welcome: обновляем его.
-    this.broadcastWelcome();
-    await this.sendWelcome(peerId);
-    // До welcome очередь игнорируется, поэтому отправляем снимок адресно после него.
-    if (this.siteQueue && this.selfIsHost && this.meta.mode === 'site' &&
-        this.canPublish() && this.peers.get(peerId) === peer) {
-      this.send('queue', this.siteQueue, peerId);
-      // Выбранный ролик тоже мог смениться во время подписи welcome.
-      if (this.stateValue.by === this.selfUserId) {
-        this.sendState(peerId);
-      }
-    }
-    // Только после welcome: гость уже принял наш состав и ждёт friend- и dm-сообщения.
+    // Отправляем обновление старым гостям до welcome нового, не дублируя его.
+    this.broadcastWelcome(peerId);
+    if (!(await this.sendWelcome(peerId)) || !this.isCurrentPeer(peer) || !this.selfIsHost) return;
+    this.connectionRestored();
+    if (this.siteQueue && this.meta.mode === 'site') this.send('queue', this.siteQueue, peerId);
+    // Источник мог смениться во время подписи welcome, даже если очередь пуста.
+    if (this.stateValue.by === this.selfUserId) this.sendState(peerId);
     this.markPeerReady(peerId);
-    // Поздно подключившийся зритель узнаёт о текущей раздаче и возможностях.
-    if (this.streamActive && this.screenStream) {
-      this.channelValue?.addScreenStream?.(this.screenStream, peerId);
-    }
-    if (this.streamActive && this.streamInfo) {
-      this.send('stream-start', this.streamInfo, peerId);
-    }
-    if (this.meta.mode === 'stream' && this.capability) {
-      this.send('capability', this.capability, peerId);
-    }
-    this.setPhase('joined');
-    this.reconnects = 0;
+    if (this.streamActive && this.streamInfo) this.send('stream-start', this.streamInfo, peerId);
+    if (this.meta.mode === 'stream' && this.capability) this.send('capability', this.capability, peerId);
     this.emitDebug();
   }
 
-  private async sendWelcome(peerId: string): Promise<void> {
+  private async sendWelcome(peerId: string): Promise<boolean> {
     const peer = this.peers.get(peerId);
-    if (!peer || !peer.remoteNonce || !this.selfIsHost) {
-      return;
-    }
+    if (!peer?.remoteNonce || !this.selfIsHost) return false;
     const data: WelcomeData = {
       nonce: peer.remoteNonce,
       hostUserId: this.selfUserId,
       room: this.meta,
       members: this.memberList,
-      state: this.stateValue,
+      state: this.playbackSnapshot(),
       epoch: this.epochValue,
     };
-    await this.sendSigned('welcome', data, peerId);
+    return this.sendSigned('welcome', data, peerId);
   }
 
   /** Состав изменился: у всех гостей должен обновиться список участников. */
-  private broadcastWelcome(): void {
-    if (!this.selfIsHost) {
-      return;
-    }
+  private broadcastWelcome(except?: string): void {
+    if (!this.selfIsHost) return;
     for (const peer of this.peers.values()) {
-      if (peer.joined) {
-        void this.sendWelcome(peer.peerId);
-      }
+      if (peer.joined && peer.peerId !== except) void this.sendWelcome(peer.peerId);
     }
   }
 
-  private async handleWelcome(
-    envelope: { from: string; d: unknown },
-    peerId: string,
-  ): Promise<void> {
-    const hostPeer = this.peers.get(peerId);
-    if (!hostPeer?.pub || !hostPeer.userId || hostPeer.userId !== this.hostUserId) {
-      return;
-    }
+  private connectionRestored(): void {
+    this.clearReconnect();
+    this.reconnects = 0;
+    if (this.phaseValue !== 'joined') this.setPhase('joined');
+    if (this.hintShown) this.emit({ type: 'hint', message: null });
+    this.hintShown = false;
+    this.armConnectCheck();
+  }
+
+  private async handleWelcome(envelope: Envelope, hostPeer: PeerAuth): Promise<void> {
+    const hostUserId = hostPeer.userId;
+    if (!hostPeer.pub || !hostUserId || envelope.from !== hostUserId || !this.isHostPeer(hostPeer)) return;
     const data = envelope.d as Partial<WelcomeData>;
-    if (
-      typeof data.nonce !== 'string' ||
-      data.nonce !== hostPeer.localNonce ||
-      typeof data.hostUserId !== 'string' ||
-      data.hostUserId !== this.hostUserId ||
-      typeof data.state !== 'object' ||
-      data.state === null ||
-      !Array.isArray(data.members) ||
-      typeof data.room !== 'object' ||
-      data.room === null
-    ) {
-      this.emit({ type: 'error', message: 'Некорректный welcome от хоста' });
-      return;
-    }
-    const room = data.room as RoomMeta;
-    if (
-      room.code !== this.code ||
-      (room.mode !== 'site' && room.mode !== 'local' && room.mode !== 'stream')
-    ) {
-      this.emit({ type: 'error', message: 'Welcome от другой комнаты' });
-      return;
-    }
-    const stateBy = isRecord(data.state)
-      ? typeof (data.state as Record<string, unknown>).by === 'string'
-        ? (data.state as { by: string }).by
-        : ''
-      : '';
-    if (!isValidState(data.state, stateBy)) {
-      // State в welcome может быть authored не хостом: в A/C driver — любой
-      // участник, а welcome подписан хостом и потому доверенный.
-      this.emit({ type: 'error', message: 'Welcome с некорректным state' });
-      return;
-    }
-    const verified = await verifyEnvelope(envelope as Envelope, hostPeer.pub);
-    if (!verified || envelope.from !== hostPeer.userId) {
-      this.emit({ type: 'error', message: 'Отклонён welcome: неверная подпись хоста' });
-      return;
-    }
-
-    // Повторный welcome — это обновление состава после входа/выхода гостя:
-    // состояние и playback не трогаем, иначе можно откатить свежий state.
-    if (this.phaseValue === 'joined') {
-      const epoch = typeof data.epoch === 'number' ? data.epoch : this.epochValue;
-      if (epoch < this.epochValue) {
-        return;
-      }
-      this.epochValue = epoch;
-      this.applyRoomMeta(room);
-      this.applyMembers(data.members);
-      this.emitMembers();
-      this.emit({ type: 'meta', meta: this.meta });
-      return;
-    }
-
-    this.epochValue =
-      typeof data.epoch === 'number' && data.epoch > 0 ? data.epoch : this.epochValue;
+    if (data.nonce !== hostPeer.localNonce || data.hostUserId !== hostUserId ||
+        !isRecord(data.room) || !Array.isArray(data.members)) return;
+    const room = data.room;
+    if (room.code !== this.code || (room.mode !== 'site' && room.mode !== 'local' && room.mode !== 'stream')) return;
+    // В A/C driver может быть гостем; снимок состояния подписывает хост.
+    if (!isValidState(data.state, data.state?.by ?? '') || data.state.src.mode !== room.mode) return;
+    const hasMember = (userId: string, peerId: string) => data.members?.some((member: unknown) =>
+      isRecord(member) && member.userId === userId && member.peerId === peerId);
+    if (!hasMember(hostUserId, hostPeer.peerId) || !hasMember(this.selfUserId, this.selfPeerId)) return;
+    const verified = await verifyEnvelope(envelope, hostPeer.pub);
+    if (!verified || !this.isCurrentPeer(hostPeer) || !this.isHostPeer(hostPeer)) return;
+    const key = `${hostPeer.peerId}:${envelope.id}`;
+    if (this.seenIds.has(key)) return;
+    this.rememberId(key);
+    const epoch = typeof data.epoch === 'number' && Number.isSafeInteger(data.epoch) && data.epoch > 0
+      ? data.epoch : this.epochValue;
+    // Повторный welcome обновляет состав, а не откатывает уже полученный state.
+    const alreadyJoined = this.phaseValue === 'joined';
+    if (alreadyJoined && epoch < this.epochValue) return;
+    this.epochValue = epoch;
     this.applyRoomMeta(room);
     this.applyMembers(data.members);
-    hostPeer.joined = true;
-    this.stateValue = data.state;
-    this.version = { seq: data.state.seq, by: data.state.by };
-    this.stateReceivedAt = this.now();
-    this.reconnects = 0;
-    this.setPhase('joined');
-    this.markPeerReady(peerId);
-    const pendingScreen = this.pendingScreens.get(peerId);
-    if (pendingScreen) {
-      this.pendingScreens.delete(peerId);
-      this.emit({
-        type: 'screen-stream',
-        peerId,
-        userId: hostPeer.userId,
-        stream: pendingScreen,
-      });
+    if (alreadyJoined) {
+      this.emitMembers();
+      this.emit({ type: 'meta', meta: this.meta });
+    } else {
+      this.stateValue = data.state;
+      this.version = { seq: data.state.seq, by: data.state.by };
+      this.stateReceivedAt = this.now();
+      this.connectionRestored();
+      this.emitMembers();
+      this.emit({ type: 'joined', meta: this.meta, members: this.memberList, hostUserId, state: this.stateValue });
     }
-    this.emitMembers();
-    this.emit({
-      type: 'joined',
-      meta: this.meta,
-      members: this.memberList,
-      hostUserId: this.hostUserId,
-      state: this.stateValue,
-    });
+    for (const peer of this.peers.values()) this.markPeerReady(peer.peerId);
     this.emitDebug();
   }
 
@@ -2200,38 +2074,35 @@ export class RoomClient {
   private applyMembers(rawMembers: unknown[]): void {
     this.members.clear();
     for (const rawMember of rawMembers) {
-      const member = rawMember as Partial<MemberInfo>;
-      if (
-        typeof member.userId !== 'string' ||
-        typeof member.peerId !== 'string' ||
-        typeof member.name !== 'string' ||
-        typeof member.color !== 'string' ||
-        member.userId === this.selfUserId
-      ) {
-        continue;
-      }
-      this.members.set(member.userId, {
-        userId: member.userId,
-        peerId: member.peerId,
-        name: member.name,
-        color: member.color,
-        avatarHash:
-          typeof member.avatarHash === 'string' ? member.avatarHash : undefined,
-        joinedAt: typeof member.joinedAt === 'number' ? member.joinedAt : this.now(),
-        host: member.host === true,
+      if (!isRecord(rawMember) || typeof rawMember.userId !== 'string' ||
+          typeof rawMember.peerId !== 'string' || rawMember.userId === this.selfUserId) continue;
+      const profile = validProfile(rawMember);
+      if (!profile) continue;
+      this.members.set(rawMember.userId, {
+        ...profile,
+        userId: rawMember.userId,
+        peerId: rawMember.peerId,
+        joinedAt: typeof rawMember.joinedAt === 'number' && Number.isFinite(rawMember.joinedAt)
+          ? rawMember.joinedAt : this.now(),
+        host: rawMember.userId === this.hostUserId,
       });
-      // Хост поручился за состав: гости могут принимать сообщения друг друга
-      // (mesh), не повторяя join на каждую пару (§4.2, этап 6).
-      const peer = this.peers.get(member.peerId);
-      if (peer) {
-        peer.joined = true;
-        peer.userId = member.userId;
-        this.markPeerReady(member.peerId);
+    }
+    for (const peer of this.peers.values()) {
+      const confirmed = !!peer.userId && this.members.get(peer.userId)?.peerId === peer.peerId;
+      peer.joined = confirmed;
+      if (!confirmed && peer.readyNotified) {
+        peer.readyNotified = false;
+        this.clearPeerMedia(peer.peerId, true);
+        this.emit({ type: 'peer-left', peerId: peer.peerId, userId: peer.userId });
       }
     }
   }
 
-  private handleJoinDeny(envelope: { d: unknown }): void {
+  private handleJoinDeny(envelope: Envelope, peer: PeerAuth): void {
+    // Отказ относится только к своему незавершённому входу и только от
+    // пира, с которым клиент начал handshake. Поздний deny не роняет комнату.
+    if (this.phaseValue !== 'waiting' || this.selfIsHost ||
+        peer.peerId !== this.hostCandidatePeerId || !this.isHostPeer(peer) || envelope.from !== peer.userId) return;
     const data = envelope.d as { reason?: unknown };
     const reason = typeof data.reason === 'string' ? data.reason : 'unknown';
     const messages: Record<string, string> = {
@@ -2240,6 +2111,7 @@ export class RoomClient {
       'nonce-replayed': 'Хост отклонил вход: nonce уже использован',
       'nonce-expired': 'Хост отклонил вход: nonce истёк',
       'room-full': 'В комнате нет свободных мест',
+      'already-member': 'Это устройство уже вошло в комнату',
       'peer-mismatch': 'Ошибка канала: peerId не совпадает',
       'bad-profile': 'Хост отклонил профиль',
       'no-hello': 'Хост не получил hello',
@@ -2247,8 +2119,14 @@ export class RoomClient {
       banned: 'Хост заблокировал вход в эту комнату с вашего устройства',
       'knock-denied': 'Хост отклонил ваш запрос на вход',
     };
-    this.setPhase('error');
-    this.emit({ type: 'error', message: messages[reason] ?? `Хост отклонил вход: ${reason}` });
+    this.stopped = true;
+    this.clearTimers();
+    this.resetPeerState();
+    this.hintShown = false;
+    this.emit({ type: 'hint', message: null });
+    const message = Object.hasOwn(messages, reason) ? messages[reason]! : `Хост отклонил вход: ${reason}`;
+    this.setPhase('error', message);
+    this.emit({ type: 'error', message });
   }
 
   private handleState(envelope: { from: string; d: unknown }): void {
@@ -2256,6 +2134,12 @@ export class RoomClient {
       return;
     }
     const next = envelope.d;
+    const fromHost = envelope.from === this.hostUserId;
+    if (next.src.mode !== this.meta.mode || (next.src.mode === 'stream' && !fromHost) ||
+        (next.src.mode === 'site' && ((next.src.url !== undefined && !validUrl(next.src.url)) ||
+          (!fromHost && next.src.url !== this.stateValue.src.url)))) {
+      return;
+    }
     const refresh = isStateRefresh(this.version, { seq: next.seq, by: next.by });
     if (!shouldApplyState(this.version, { seq: next.seq, by: next.by }) && !refresh) {
       return;
@@ -2292,11 +2176,8 @@ export class RoomClient {
     envelope: { from: string; t: string; d: unknown },
     peer: PeerAuth,
   ): void {
-    if (!peer.limiter.allow(this.now())) {
-      return;
-    }
     // Команду принимаем только от текущего driver'а: он авторитет по времени.
-    if (this.stateValue.by !== envelope.from) {
+    if (this.stateValue.by !== envelope.from || !peer.limiter.allow(this.now())) {
       return;
     }
     const action = actionFromMessage(envelope.t, envelope.d);
@@ -2323,15 +2204,12 @@ export class RoomClient {
     if (this.selfIsHost || envelope.from !== this.hostUserId) {
       return;
     }
-    const data = envelope.d as { url?: unknown };
-    if (!validUrl(data.url)) {
-      return;
+    const data = envelope.d;
+    // URL comes with the versioned state. A late notification cannot overwrite it.
+    if (this.meta.mode === 'site' && isRecord(data) && validUrl(data.url) &&
+        data.url === this.stateValue.src.url) {
+      this.emit({ type: 'site-url', url: data.url });
     }
-    this.stateValue = {
-      ...this.stateValue,
-      src: { mode: 'site', url: data.url, duration: this.stateValue.src.duration },
-    };
-    this.emit({ type: 'site-url', url: data.url });
   }
 
   private handleQueue(envelope: { from: string; d: unknown }): void {
@@ -2360,15 +2238,15 @@ export class RoomClient {
   private handleBye(envelope: { from: string; d: unknown }, peer: PeerAuth): void {
     const data = envelope.d as { reason?: unknown };
     const reason = typeof data.reason === 'string' ? data.reason : 'left';
-    const wasHost = peer.userId !== undefined && peer.userId === this.hostUserId;
-    if (peer.userId) {
-      this.members.delete(peer.userId);
-    }
+    const wasHost = this.isHostPeer(peer);
+    if (peer.userId && this.members.get(peer.userId)?.peerId === peer.peerId) this.members.delete(peer.userId);
     this.peers.delete(peer.peerId);
-    this.pendingScreens.delete(peer.peerId);
+    this.clearPeerMedia(peer.peerId, true);
     this.emitMembers();
     this.emit({ type: 'peer-left', peerId: peer.peerId, userId: peer.userId });
     if (!wasHost) {
+      this.broadcastWelcome();
+      this.emitDebug();
       return;
     }
     if (reason === 'closed') {
@@ -2460,16 +2338,9 @@ export class RoomClient {
     envelope: { from: string; d: unknown },
     peer: PeerAuth,
   ): Promise<void> {
-    if (envelope.from !== this.hostUserId || !peer.pub) {
-      return;
-    }
-    if (!isRoomMetaPayload(envelope.d)) {
-      return;
-    }
-    const verified = await verifyEnvelope(envelope as Envelope, peer.pub);
-    if (!verified) {
-      return;
-    }
+    if (!this.isHostPeer(peer) || !peer.pub || !isRoomMetaPayload(envelope.d)) return;
+    if (!(await verifyEnvelope(envelope as Envelope, peer.pub)) || !this.isCurrentPeer(peer) ||
+        !this.isHostPeer(peer)) return;
     const patch = envelope.d;
     const next: RoomMeta = {
       ...this.meta,
@@ -2508,13 +2379,9 @@ export class RoomClient {
     envelope: { t: string; from: string; d: unknown },
     peer: PeerAuth,
   ): Promise<void> {
-    if (envelope.from !== this.hostUserId || !peer.pub || !isKickPayload(envelope.d)) {
-      return;
-    }
-    const verified = await verifyEnvelope(envelope as Envelope, peer.pub);
-    if (!verified) {
-      return;
-    }
+    if (!this.isHostPeer(peer) || !peer.pub || !isKickPayload(envelope.d)) return;
+    if (!(await verifyEnvelope(envelope as Envelope, peer.pub)) || !this.isCurrentPeer(peer) ||
+        !this.isHostPeer(peer)) return;
     const target = envelope.d.target;
     if (target === this.selfUserId) {
       const reason: 'kicked' | 'banned' = envelope.t === 'ban' ? 'banned' : 'kicked';
@@ -2532,37 +2399,20 @@ export class RoomClient {
       this.members.delete(target);
       const peerId = member.peerId;
       this.peers.delete(peerId);
+      this.clearPeerMedia(peerId, true);
       this.emitMembers();
       this.emit({ type: 'peer-left', peerId, userId: target });
     }
   }
 
-  private async handleHostTransfer(
-    envelope: { from: string; d: unknown },
-    peerId: string,
-  ): Promise<void> {
-    if (!isHostTransferPayload(envelope.d)) {
-      return;
-    }
-    const hostPeer = this.peers.get(peerId);
-    if (
-      !hostPeer?.pub ||
-      envelope.from !== this.hostUserId ||
-      envelope.from === envelope.d.target ||
-      envelope.d.epoch <= this.epochValue
-    ) {
-      return;
-    }
-    const verified = await verifyEnvelope(envelope as Envelope, hostPeer.pub);
-    if (!verified) {
-      return;
-    }
+  private async handleHostTransfer(envelope: Envelope, hostPeer: PeerAuth): Promise<void> {
+    if (!isHostTransferPayload(envelope.d) || this.meta.mode === 'stream' ||
+        !hostPeer.pub || !this.isHostPeer(hostPeer) ||
+        envelope.from === envelope.d.target || envelope.d.epoch <= this.epochValue) return;
+    if (!(await verifyEnvelope(envelope, hostPeer.pub)) || !this.isCurrentPeer(hostPeer) ||
+        !this.isHostPeer(hostPeer)) return;
     const target = envelope.d.target;
-    const known =
-      target === this.selfUserId || this.members.has(target) || this.peersHasUser(target);
-    if (!known) {
-      return;
-    }
+    if (target !== this.selfUserId && !this.members.has(target)) return;
     this.epochValue = envelope.d.epoch;
     this.hostUserId = target;
     if (target === this.selfUserId) {
@@ -2592,15 +2442,6 @@ export class RoomClient {
     this.emitDebug();
   }
 
-  private peersHasUser(userId: string): boolean {
-    for (const peer of this.peers.values()) {
-      if (peer.userId === userId) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /** Завершить комнату локально (закрыта, кик, бан, уход хоста). */
   private finish(reason: string): void {
     if (this.stopped) {
@@ -2609,12 +2450,11 @@ export class RoomClient {
     this.stopped = true;
     this.clearTimers();
     this.images.dispose();
+    this.voiceStream = null;
     this.screenStream = null;
     this.streamActive = false;
     this.streamInfo = null;
-    this.pendingScreens.clear();
-    this.pendingJoins.clear();
-    this.disposeChannel();
+    this.resetPeerState();
     this.setPhase('closed');
     this.emit({ type: 'closed', reason });
   }
@@ -2627,8 +2467,14 @@ export class RoomClient {
       return;
     }
     const now = this.now();
+    const sample = this.lastLocal;
+    // Между timeupdate и heartbeat может пройти до секунды. Сравниваем
+    // позиции на одном времени, чтобы равные плееры не притормаживали друг друга.
+    const elapsed = Math.min(1000, Math.max(0, now - this.lastLocalAt)) / 1000;
+    const time = sample.playing ? sample.time + elapsed * sample.rate : sample.time;
+    const local = { ...sample, time: sample.duration > 0 ? Math.min(time, sample.duration) : time };
     const action = planCorrection({
-      local: this.lastLocal,
+      local,
       remote: this.stateValue,
       receivedAt: this.stateReceivedAt,
       now,
@@ -2642,6 +2488,14 @@ export class RoomClient {
   }
 
   // ---------- Отправка ----------
+
+  private sendToReadyPeers(envelope: Envelope): void {
+    const channel = this.channelValue;
+    if (!channel) return;
+    for (const peer of this.peers.values()) {
+      if (peer.readyNotified) channel.send(envelope, peer.peerId);
+    }
+  }
 
   private send(type: string, data: unknown, to?: string, id?: string): void {
     if (!this.channelValue) {
@@ -2663,26 +2517,31 @@ export class RoomClient {
     };
   }
 
-  private async sendSigned(type: string, data: unknown, to?: string): Promise<void> {
-    if (!this.channelValue) {
-      return;
-    }
-    const envelope = createEnvelope(type, data, this.selfUserId, this.code, {
-      to,
-      now: this.now(),
+  private sendSigned(type: string, data: unknown, to?: string): Promise<boolean> {
+    const channel = this.channelValue;
+    const peer = to ? this.peers.get(to) : undefined;
+    if (!channel || this.stopped || (to && !peer)) return Promise.resolve(false);
+    const envelope = createEnvelope(type, data, this.selfUserId, this.code, { to, now: this.now() });
+    const current = () => !this.stopped && this.channelValue === channel && (!peer || this.isCurrentPeer(peer));
+    // WebCrypto может завершить две подписи в обратном порядке. Снимки состава
+    // и настройки отправляем по порядку, не перенося сообщения в новый канал.
+    const sending = this.signedSends.then(async () => {
+      if (!current()) return false;
+      try {
+        envelope.sig = await signEnvelope(envelope, this.identity.privateJwk);
+        if (!current()) return false;
+        channel.send(envelope, to);
+        return true;
+      } catch (error) {
+        if (current()) this.emit({
+          type: 'error',
+          message: `Не удалось отправить ${type}: ${error instanceof Error ? error.message : String(error)}`,
+        });
+        return false;
+      }
     });
-    try {
-      envelope.sig = await signEnvelope(envelope, this.identity.privateJwk);
-    } catch (error) {
-      this.emit({
-        type: 'error',
-        message: `Не удалось подписать ${type}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      });
-      return;
-    }
-    this.channelValue.send(envelope, to);
+    this.signedSends = sending.then(() => undefined);
+    return sending;
   }
 
   private sendCommand(action: PlaybackAction): void {
@@ -2702,19 +2561,13 @@ export class RoomClient {
     }
   }
 
+  private playbackSnapshot(): PlaybackState {
+    const state = this.stateValue;
+    return { ...state, t: sampleFromState(state, this.stateReceivedAt, this.now()).time };
+  }
+
   private sendState(to?: string): void {
-    this.send(
-      'state',
-      {
-        playing: this.stateValue.playing,
-        t: this.stateValue.t,
-        rate: this.stateValue.rate,
-        src: this.stateValue.src,
-        seq: this.stateValue.seq,
-        by: this.stateValue.by,
-      },
-      to,
-    );
+    this.send('state', this.playbackSnapshot(), to);
   }
 
   private sourceWithDuration(sample: PlaybackSample): PlaybackSource {
@@ -2739,10 +2592,6 @@ export class RoomClient {
     });
   }
 
-  private relayCountValue(): number {
-    return this.channelValue?.relayCount() ?? 0;
-  }
-
   private rememberId(id: string): void {
     this.seenIds.add(id);
     if (this.seenIds.size > MAX_SEEN_IDS) {
@@ -2762,10 +2611,7 @@ export class RoomClient {
 
   private clearTimers(): void {
     this.clearConnectCheck();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.clearReconnect();
     if (this.monitorTimer) {
       clearInterval(this.monitorTimer);
       this.monitorTimer = null;
@@ -2773,10 +2619,6 @@ export class RoomClient {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
-    }
-    if (this.hintTimer) {
-      clearTimeout(this.hintTimer);
-      this.hintTimer = null;
     }
   }
 }

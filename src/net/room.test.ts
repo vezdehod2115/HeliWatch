@@ -30,13 +30,14 @@ class FakeChannel implements Channel {
   readonly receivedBlobs: unknown[] = [];
   /** Записи вызовов голосового API: проверяем replaceTrack без renegotiation. */
   readonly streamCalls: string[] = [];
+  readonly removedVoicePeers: string[] = [];
   /** Записи видеопотока: addScreenStream/removeScreenStream (этап 5). */
   readonly screenStreams: MediaStream[] = [];
   readonly removedScreenStreams: MediaStream[] = [];
   micTrack: MediaStreamTrack | null = null;
   mutedCalls: boolean[] = [];
 
-  constructor(selfId: string) {
+  constructor(selfId: string, private readonly relays = 1) {
     this.selfId = selfId;
   }
 
@@ -58,9 +59,13 @@ class FakeChannel implements Channel {
     }
   }
 
-  addStream(stream: MediaStream): void {
-    this.micTrack = stream.getAudioTracks?.()[0] ?? null;
-    this.streamCalls.push('addStream');
+  addVoiceStream(stream: MediaStream, peerId: string): void {
+    this.micTrack = stream.getAudioTracks()[0] ?? null;
+    this.streamCalls.push(peerId);
+  }
+
+  removeVoiceStream(peerId: string): void {
+    this.removedVoicePeers.push(peerId);
   }
 
   addScreenStream(stream: MediaStream): void {
@@ -81,7 +86,7 @@ class FakeChannel implements Channel {
   }
 
   relayCount(): number {
-    return 1;
+    return this.relays;
   }
 
   leave(): void {
@@ -91,11 +96,20 @@ class FakeChannel implements Channel {
     this.peers.clear();
   }
 
-  link(other: FakeChannel): void {
+  link(other: FakeChannel, announce = true): void {
     this.peers.set(other.selfId, other);
     other.peers.set(this.selfId, this);
-    this.onPeerJoin?.(other.selfId);
-    other.onPeerJoin?.(this.selfId);
+    if (announce) {
+      this.onPeerJoin?.(other.selfId);
+      other.onPeerJoin?.(this.selfId);
+    }
+  }
+
+  unlink(other: FakeChannel): void {
+    this.peers.delete(other.selfId);
+    other.peers.delete(this.selfId);
+    this.onPeerLeave?.(other.selfId);
+    other.onPeerLeave?.(this.selfId);
   }
 }
 
@@ -117,6 +131,7 @@ async function settle(...clients: RoomClient[]): Promise<void> {
 async function createPair(
   mode: RoomMode = 'site',
   beforeSettle?: (hostChannel: FakeChannel, guestChannel: FakeChannel) => void,
+  now?: () => number,
 ): Promise<{
   host: RoomClient;
   guest: RoomClient;
@@ -142,6 +157,7 @@ async function createPair(
     connect: async () => hostChannel,
     onEvent: (event) => hostEvents.push(event),
     initialUrl: mode === 'site' ? 'https://example.com/' : undefined,
+    now,
     autoTimers: false,
   });
   const guest = new RoomClient({
@@ -153,6 +169,7 @@ async function createPair(
     profile: profile('Гость'),
     connect: async () => guestChannel,
     onEvent: (event) => guestEvents.push(event),
+    now,
     autoTimers: false,
   });
 
@@ -197,6 +214,95 @@ describe('RoomClient: выход до подключения', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('RoomClient: жизненный цикл канала', () => {
+  it('переходит на следующую стратегию после reject и после нуля релеев, не дублируя попытки', async () => {
+    const identity = await createIdentity();
+    const noRelay = new FakeChannel('peer-mqtt', 0);
+    const leaveNoRelay = vi.spyOn(noRelay, 'leave');
+    const healthy = new FakeChannel('peer-torrent');
+    const connect = vi.fn<(strategy: string, roomId: string) => Promise<Channel>>()
+      .mockRejectedValueOnce(new Error('relay unavailable'))
+      .mockResolvedValueOnce(noRelay)
+      .mockResolvedValueOnce(healthy);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const room = new RoomClient({
+      code: generateRoomCode(), role: 'host', mode: 'site', identity,
+      profile: profile('Хост'), connect, onEvent: () => undefined,
+    });
+    vi.useFakeTimers();
+    try {
+      await Promise.all([room.start(), room.start()]);
+      expect(room.phase).toBe('reconnecting');
+      expect(connect.mock.calls.map(([strategy]) => strategy)).toEqual(['nostr']);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(connect.mock.calls.map(([strategy]) => strategy)).toEqual(['nostr', 'mqtt']);
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(room.phase).toBe('reconnecting');
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(connect.mock.calls.map(([strategy]) => strategy)).toEqual(['nostr', 'mqtt', 'torrent']);
+      expect(leaveNoRelay).toHaveBeenCalledOnce();
+      expect(room.phase).toBe('joined');
+      const leaving = room.stop();
+      await vi.advanceTimersByTimeAsync(25);
+      await leaving;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warning.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('входит даже если пира обнаружили до подписки и первое hello не было доставлено', async () => {
+    const code = generateRoomCode();
+    const hostChannel = new FakeChannel('host-already-there');
+    const guestChannel = new FakeChannel('guest-already-there');
+    hostChannel.link(guestChannel, false);
+    const host = new RoomClient({
+      code, role: 'host', mode: 'site', identity: await createIdentity(),
+      profile: profile('Хост'), connect: async () => hostChannel, onEvent: () => undefined, autoTimers: false,
+    });
+    const guest = new RoomClient({
+      code, role: 'guest', mode: 'site', identity: await createIdentity(),
+      profile: profile('Гость'), connect: async () => guestChannel, onEvent: () => undefined, autoTimers: false,
+    });
+    await host.start();
+    await guest.start();
+    await settle(host, guest);
+    expect(guest.phase).toBe('joined');
+    expect(guest.hostId).toBe(host.selfUserId);
+    expect(guestChannel.received.filter((frame) => (frame as Envelope).t === 'welcome')).toHaveLength(1);
+  });
+
+  it('игнорирует завершившуюся проверку места участника, если соединение уже ушло', async () => {
+    const code = generateRoomCode();
+    const hostChannel = new FakeChannel('host-async');
+    const guestChannel = new FakeChannel('guest-async');
+    let finishCheck!: (banned: boolean) => void;
+    let startedCheck!: () => void;
+    const checkStarted = new Promise<void>((resolve) => { startedCheck = resolve; });
+    const host = new RoomClient({
+      code, role: 'host', mode: 'site', identity: await createIdentity(),
+      profile: profile('Хост'), connect: async () => hostChannel, onEvent: () => undefined,
+      isBanned: () => new Promise<boolean>((resolve) => { finishCheck = resolve; startedCheck(); }),
+      autoTimers: false,
+    });
+    const guest = new RoomClient({
+      code, role: 'guest', mode: 'site', identity: await createIdentity(),
+      profile: profile('Гость'), connect: async () => guestChannel, onEvent: () => undefined, autoTimers: false,
+    });
+    await host.start();
+    await guest.start();
+    hostChannel.link(guestChannel);
+    await checkStarted;
+    hostChannel.unlink(guestChannel);
+    finishCheck(false);
+    await settle(host, guest);
+    expect(host.memberList).toHaveLength(1);
+    expect(guest.phase).toBe('reconnecting');
+    expect(guestChannel.received.some((frame) => (frame as Envelope).t === 'welcome')).toBe(false);
   });
 });
 
@@ -422,6 +528,37 @@ describe('RoomClient: чат, реакции, «печатает…»', () => {
     expect(delivered.length).toBe(12);
   });
 
+  it('не обещает текст сверх лимита, и реакции не вытесняют текст', async () => {
+    let now = 0;
+    const { host, guest, guestEvents } = await createPair('site', undefined, () => now);
+    for (let index = 0; index < 16; index += 1) host.sendReaction('🔥');
+    for (let index = 0; index < 12; index += 1) {
+      now = index * 200;
+      expect(host.sendChat(`текст ${index}`)).not.toBeNull();
+    }
+    now += 200;
+    expect(host.sendChat('слишком быстро')).toBeNull();
+    await settle(host, guest);
+    expect(guestEvents.filter((event) => event.type === 'chat')).toHaveLength(12);
+    now = 10_000;
+    expect(host.sendChat('после паузы')).not.toBeNull();
+    await guest.whenIdle();
+    expect(guestEvents.filter((event) => event.type === 'chat')).toHaveLength(13);
+  });
+
+  it('обрабатывает повтор сообщения один раз и нормализует входящий текст', async () => {
+    const { host, guest, hostEvents, guestChannel } = await createPair();
+    const blank = createEnvelope('room-chat', { text: ' \u0007 ' }, guest.selfUserId, host.code);
+    guestChannel.send(blank);
+    const text = createEnvelope('room-chat', { text: '  кот\r\n\n\nпёс  ' }, guest.selfUserId, host.code);
+    guestChannel.send(text);
+    guestChannel.send(text);
+    await host.whenIdle();
+    expect(hostEvents.filter((event) => event.type === 'chat')).toMatchObject([
+      { message: { id: text.id, text: 'кот\n\nпёс' } },
+    ]);
+  });
+
   it('реакция и typing доходят до собеседника', async () => {
     const { host, guest, guestEvents } = await createPair();
     expect(host.sendReaction('🔥', { x: 0.2, y: 0.8 })).not.toBeNull();
@@ -578,7 +715,7 @@ describe('RoomClient: фото и голос', () => {
   });
 
   it('микрофон идёт addStream, mute — setMicMuted без повторного addStream', async () => {
-    const { host, hostChannel } = await createPair();
+    const { host, hostChannel, guestChannel } = await createPair();
     const track = { kind: 'audio', enabled: true } as unknown as MediaStreamTrack;
     const stream = {
       getAudioTracks: () => [track],
@@ -586,7 +723,7 @@ describe('RoomClient: фото и голос', () => {
     } as unknown as MediaStream;
 
     host.attachVoice(stream);
-    expect(hostChannel.streamCalls).toEqual(['addStream']);
+    expect(hostChannel.streamCalls).toEqual([guestChannel.selfId]);
     expect(track.enabled).toBe(true);
 
     host.setMicMuted(true);
@@ -596,7 +733,7 @@ describe('RoomClient: фото и голос', () => {
     host.setMicMuted(false);
     expect(hostChannel.mutedCalls).toEqual([true, false]);
     // Повторного addStream (renegotiation) нет — только replaceTrack.
-    expect(hostChannel.streamCalls).toEqual(['addStream']);
+    expect(hostChannel.streamCalls).toEqual([guestChannel.selfId]);
   });
 });
 
@@ -608,6 +745,7 @@ interface Stage6HostConfig {
   hostKnock?: boolean;
   hostPassword?: string | null;
   banned?: Set<string>;
+  now?: () => number;
 }
 
 async function stage6Pair(config: Stage6HostConfig = {}): Promise<{
@@ -645,6 +783,7 @@ async function stage6Pair(config: Stage6HostConfig = {}): Promise<{
       knock: config.hostKnock,
     },
     password: config.hostPassword ?? null,
+    now: config.now,
     isBanned: (userId) => config.banned?.has(userId) === true,
   });
   const guest = new RoomClient({
@@ -657,6 +796,7 @@ async function stage6Pair(config: Stage6HostConfig = {}): Promise<{
     onEvent: (event) => guestEvents.push(event),
     autoTimers: false,
     password: config.hostPassword ?? null,
+    now: config.now,
   });
 
   await host.start();
@@ -705,6 +845,42 @@ async function addStage6Guest(
 }
 
 describe('RoomClient: открытые/закрытые комнаты и пароль (этап 6)', () => {
+  it('текст, микрофон и раздача не доступны до принятия; медиа переподключается адресно', async () => {
+    const { host, guest, hostChannel, guestChannel, guestEvents } = await stage6Pair({
+      hostKnock: true, hostMode: 'stream',
+    });
+    const track = { kind: 'audio', enabled: true } as MediaStreamTrack;
+    const voice = { getAudioTracks: () => [track], getVideoTracks: () => [] } as unknown as MediaStream;
+    const screen = { getAudioTracks: () => [], getVideoTracks: () => [{}] } as unknown as MediaStream;
+    host.attachVoice(voice);
+    host.attachScreen(screen);
+    guestChannel.onPeerStream?.(voice, hostChannel.selfId, { kind: 'voice' });
+    expect(hostChannel.streamCalls).toEqual([]);
+    expect(hostChannel.screenStreams).toEqual([]);
+    expect(guestEvents.some((event) => event.type === 'voice-stream')).toBe(false);
+    expect(guest.sendChat('до входа')).toBeNull();
+    expect(host.sendChat('не для ожидающего')).not.toBeNull();
+    expect(guestChannel.received.some((frame) => (frame as Envelope).t === 'room-chat')).toBe(false);
+
+    expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+    await settle(host, guest);
+    expect(hostChannel.streamCalls).toEqual([guestChannel.selfId]);
+    expect(hostChannel.screenStreams).toEqual([screen]);
+    expect(guestEvents).toContainEqual({
+      type: 'voice-stream', peerId: hostChannel.selfId, userId: host.selfUserId, stream: voice,
+    });
+    hostChannel.unlink(guestChannel);
+    expect(guestEvents).toContainEqual({ type: 'peer-left', peerId: hostChannel.selfId, userId: host.selfUserId });
+    hostChannel.link(guestChannel);
+    await settle(host, guest);
+    expect(hostChannel.streamCalls).toEqual([guestChannel.selfId]);
+    expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+    await settle(host, guest);
+    expect(hostChannel.streamCalls).toEqual([guestChannel.selfId, guestChannel.selfId]);
+    host.detachVoice(voice);
+    expect(hostChannel.removedVoicePeers).toContain(guestChannel.selfId);
+  });
+
   it('пароль комнаты проверяется при входе, без него — отказ', async () => {
     const { host, hostChannel, guestEvents, hostIdentity } = await stage6Pair({
       hostPassword: 'тайный кот',
@@ -776,6 +952,48 @@ describe('RoomClient: открытые/закрытые комнаты и пар
     }
     // У первого гостя welcome обновил состав.
     expect(guestEvents.some((event) => event.type === 'members')).toBe(true);
+  });
+
+  it('стук после проверки nonce можно принять позже, а отключённый запрос исчезает', async () => {
+    let now = 0;
+    const { host, guest, hostChannel, guestChannel, hostEvents } = await stage6Pair({
+      hostKnock: true, now: () => now,
+    });
+    expect(guest.phase).toBe('waiting');
+    hostChannel.unlink(guestChannel);
+    expect(host.joinRequests).toEqual([]);
+    expect(hostEvents).toContainEqual({ type: 'join-cancelled', peerId: guestChannel.selfId, userId: guest.selfUserId });
+    expect(host.acceptJoin(guest.selfUserId)).toBe(false);
+    hostChannel.link(guestChannel);
+    await settle(host, guest);
+    now = 61_000;
+    expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+    await settle(host, guest);
+    expect(guest.phase).toBe('joined');
+  });
+
+  it('при переполнении ожидающий получает отказ, а не успешное принятие', async () => {
+    const { host, guest, hostChannel, hostEvents } = await stage6Pair({ hostKnock: true, hostLimit: 2 });
+    const second = await addStage6Guest(host, hostChannel, 'Ожидающий');
+    expect(host.joinRequests).toHaveLength(2);
+    expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+    expect(host.acceptJoin(second.guest.selfUserId)).toBe(false);
+    await settle(host, guest, second.guest);
+    expect(second.guest.phase).toBe('error');
+    expect(host.joinRequests).toEqual([]);
+    expect(hostEvents).toContainEqual(expect.objectContaining({
+      type: 'join-decision', userId: second.guest.selfUserId, accepted: false, reason: 'room-full',
+    }));
+    expect(hostChannel.peers.has(second.channel.selfId)).toBe(false);
+  });
+
+  it('поздний отказ входа не закрывает принятого гостя и не меняет фазу хоста', async () => {
+    const { code, host, guest, hostChannel, guestChannel } = await stage6Pair();
+    hostChannel.send(createEnvelope('join-deny', { reason: 'nonce-replayed' }, host.selfUserId, code));
+    guestChannel.send(createEnvelope('join-deny', { reason: 'room-full' }, guest.selfUserId, code));
+    await Promise.all([host.whenIdle(), guest.whenIdle()]);
+    expect(host.phase).toBe('joined');
+    expect(guest.phase).toBe('joined');
   });
 
   it('лимит комнаты: третий гость не входит, если лимит 2', async () => {
@@ -952,7 +1170,7 @@ describe('RoomClient: открытые/закрытые комнаты и пар
     guestChannel.link(second.channel);
     await settle(host, guest, second.guest);
 
-    guest.publishAction({ kind: 'seek', t: 42 }, { ...SAMPLE, time: 42 });
+    guest.publishAction({ kind: 'seek', t: 42 }, { ...SAMPLE, playing: false, time: 42 });
     await settle(host, guest, second.guest);
     expect(host.playback.by).toBe(guest.selfUserId);
 

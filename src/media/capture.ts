@@ -102,6 +102,15 @@ interface AudioGraph {
  */
 const audioGraphs = new WeakMap<HTMLVideoElement, AudioGraph>();
 
+/** Вызывается при удалении элемента, не при временной остановке раздачи. */
+export function releaseVideoAudio(video: HTMLVideoElement): void {
+  const graph = audioGraphs.get(video);
+  if (!graph) return;
+  audioGraphs.delete(video);
+  graph.source.disconnect();
+  void graph.context.close().catch(() => undefined);
+}
+
 type CaptureElement = HTMLVideoElement & {
   captureStream?: () => MediaStream;
   mozCaptureStream?: () => MediaStream;

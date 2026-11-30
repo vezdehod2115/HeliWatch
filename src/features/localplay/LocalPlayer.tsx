@@ -1,7 +1,6 @@
 import {
   forwardRef,
   useCallback,
-  useEffect,
   useImperativeHandle,
   useRef,
   type ChangeEvent,
@@ -10,6 +9,7 @@ import {
 import { Icon } from '../../app/icons';
 import type { PlaybackView } from '../../app/playback';
 import type { PlaybackAction, PlaybackSample } from '../../net/protocol';
+import { releaseVideoAudio } from '../../media/capture';
 import { cancelPipRecovery, handlePipPause, holdsPipPause, isPipRecovery } from '../../native/pipPlayback';
 
 export interface LocalPlayerHandle {
@@ -77,26 +77,28 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       if (previous && !video) {
         cancelPipRecovery(previous);
         previous.pause();
+        releaseVideoAudio(previous);
       }
       videoRef.current = video;
     }, []);
     const inputRef = useRef<HTMLInputElement>(null);
     const suppressUntil = useRef(0);
-    const pending = useRef<PlaybackAction[]>([]);
     const lastProgress = useRef(0);
-    const play = (video: HTMLVideoElement): void => {
+    const play = async (video: HTMLVideoElement): Promise<boolean> => {
       video.muted = false;
       if (video.volume === 0) video.volume = 1;
       // Синхронно с кнопкой Play разблокируем и AudioContext захвата файла.
       onPlayed?.();
-      void video.play().catch((error: unknown) => {
-        if (video !== videoRef.current || (error instanceof DOMException && error.name === 'AbortError')) return;
-        onNotice(
-          error instanceof DOMException && error.name === 'NotAllowedError'
-            ? 'Нажмите «Играть», чтобы запустить видео со звуком'
-            : 'Не удалось запустить видео',
-        );
-      });
+      try {
+        await video.play();
+        return video === videoRef.current && !video.paused;
+      } catch (error: unknown) {
+        if (video === videoRef.current && !(error instanceof DOMException && error.name === 'AbortError')) {
+          onNotice(error instanceof DOMException && error.name === 'NotAllowedError'
+            ? 'Нажмите «Играть», чтобы запустить видео со звуком' : 'Не удалось запустить видео');
+        }
+        return false;
+      }
     };
     const isStream = variant === 'stream';
 
@@ -123,14 +125,13 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
 
     const applyNow = (action: PlaybackAction): void => {
       const video = videoRef.current;
-      if (!video) {
-        pending.current.push(action);
-        return;
-      }
+      // RoomScreen применит последний снимок на loadedmetadata. Старые
+      // команды не должны попадать на ещё не выбранный или другой файл.
+      if (!video || video.readyState < 1) return;
       suppressUntil.current = Date.now() + REMOTE_GUARD_MS;
       switch (action.kind) {
         case 'play':
-          play(video);
+          void play(video);
           break;
         case 'pause':
           cancelPipRecovery(video);
@@ -138,11 +139,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
           video.pause();
           break;
         case 'seek':
-          try {
-            video.currentTime = Math.max(0, action.t ?? 0);
-          } catch {
-            pending.current.push(action);
-          }
+          video.currentTime = Math.max(0, action.t ?? 0);
           break;
         case 'rate': {
           const rate = action.rate ?? 1;
@@ -157,13 +154,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
     useImperativeHandle(
       ref,
       () => ({
-        apply: (action) => {
-          if (videoRef.current && videoRef.current.readyState >= 1) {
-            applyNow(action);
-          } else {
-            pending.current.push(action);
-          }
-        },
+        apply: applyNow,
         sample: currentSample,
         seekTo: (time) => applyNow({ kind: 'seek', t: time }),
         duration: () => currentSample().duration,
@@ -184,11 +175,6 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       }),
       [],
     );
-
-    useEffect(() => {
-      pending.current = [];
-      suppressUntil.current = Date.now() + REMOTE_GUARD_MS;
-    }, [src]);
 
     const report = (action: PlaybackAction): void => {
       if (Date.now() < suppressUntil.current) {
@@ -213,11 +199,6 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       }
       const duration = Number.isFinite(video.duration) ? video.duration : 0;
       onMetadata(duration);
-      const actions = pending.current;
-      pending.current = [];
-      for (const action of actions) {
-        applyNow(action);
-      }
       handleProgress(true);
     };
 
@@ -229,10 +210,14 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
         return;
       }
       cancelPipRecovery(video);
+      suppressUntil.current = Date.now() + REMOTE_GUARD_MS;
       if (video.paused) {
-        play(video);
+        void play(video).then((playing) => {
+          if (playing) onUserAction({ kind: 'play' }, currentSample());
+        });
       } else {
         video.pause();
+        onUserAction({ kind: 'pause' }, currentSample());
       }
     };
 

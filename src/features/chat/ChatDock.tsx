@@ -15,6 +15,7 @@ export interface VoiceView {
   /** Кто сейчас говорит (имена). */
   speaking: string[];
   busy: boolean;
+  canStart: boolean;
 }
 
 interface ChatDockProps {
@@ -22,6 +23,7 @@ interface ChatDockProps {
   unread: number;
   open: boolean;
   reactionsOpen: boolean;
+  canSend: boolean;
   voice: VoiceView;
   onOpen: () => void;
   onToggleReactions: () => void;
@@ -48,6 +50,7 @@ export function ChatDock({
   unread,
   open,
   reactionsOpen,
+  canSend,
   voice,
   onOpen,
   onToggleReactions,
@@ -89,10 +92,10 @@ export function ChatDock({
         type="button"
         className={`hw-mic${voice.active ? ' is-on' : ''}${voice.muted ? ' is-muted' : ''}`}
         onClick={onToggleMic}
-        disabled={!voice.supported || voice.busy}
+        disabled={!voice.supported || voice.busy || (!voice.active && !voice.canStart)}
         aria-pressed={voice.active && !voice.muted}
         aria-label={micLabel}
-        title={voice.supported ? micLabel : 'Микрофон доступен только в приложении'}
+        title={voice.supported ? micLabel : 'Микрофон недоступен в этой среде'}
       >
         <Icon name={voice.muted || !voice.active ? 'mic-off' : 'mic'} size={18} />
         <span
@@ -139,6 +142,7 @@ export function ChatDock({
         type="button"
         className={`hw-iconbtn hw-iconbtn--dock${reactionsOpen ? ' is-active' : ''}`}
         onClick={onToggleReactions}
+        disabled={!canSend}
         aria-expanded={reactionsOpen}
         aria-label="Быстрые реакции"
         title="Реакции"
@@ -178,6 +182,7 @@ export function ChatDock({
                   type="button"
                   className="hw-reactionbtn"
                   onClick={() => onReaction(emoji)}
+                  disabled={!canSend}
                   title={REACTION_LABELS[emoji] ?? emoji}
                   aria-label={REACTION_LABELS[emoji] ?? emoji}
                 >

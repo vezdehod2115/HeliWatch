@@ -103,8 +103,8 @@ class QueueChannel implements Channel {
   }
 
   unlink(peer: QueueChannel): void {
-    this.peers.delete(peer.selfId);
-    peer.peers.delete(this.selfId);
+    if (this.peers.delete(peer.selfId)) this.onPeerLeave?.(peer.selfId);
+    if (peer.peers.delete(this.selfId)) peer.onPeerLeave?.(this.selfId);
   }
 
   leave(): void {
@@ -114,7 +114,7 @@ class QueueChannel implements Channel {
 
 const code = generateRoomCode(new Uint8Array([1, 2, 3, 4, 5, 6]));
 
-async function participant(selfId: string, role: RoomRole, mode: RoomMode = 'site', knock = false) {
+async function participant(selfId: string, role: RoomRole, mode: RoomMode = 'site', knock = false, now?: () => number) {
   const channel = new QueueChannel(selfId);
   const events: RoomEvent[] = [];
   const client = new RoomClient({
@@ -126,6 +126,7 @@ async function participant(selfId: string, role: RoomRole, mode: RoomMode = 'sit
     connect: async () => channel,
     onEvent: (event) => events.push(event),
     meta: { knock },
+    now,
     autoTimers: false,
   });
   await client.start();
@@ -186,6 +187,49 @@ describe('Очередь сайта: порядок и подтверждени�
 });
 
 describe('RoomClient: синхронизация очереди сайта', () => {
+  it('при смене страницы не наследует время, скорость и длительность предыдущего ролика', async () => {
+    const host = await participant('host', 'host');
+    host.client.publishSource({ mode: 'site', url: FIRST.url, duration: 300 }, VIDEO_SAMPLE);
+    host.client.publishSiteUrl(SECOND.url);
+    expect(host.client.playback).toMatchObject({
+      playing: false, t: 0, rate: 1, src: { url: SECOND.url, duration: 0 },
+    });
+  });
+
+  it('поздний гость и повторная синхронизация не возвращают позицию к последней кнопке play', async () => {
+    let clock = Date.now();
+    const now = () => clock;
+    const host = await participant('host', 'host', 'site', false, now);
+    host.client.publishSource({ mode: 'site', url: FIRST.url, duration: 300 }, VIDEO_SAMPLE);
+    clock += 2000;
+    // Плеер сообщил актуальную позицию; отличие от проекции означает буферизацию.
+    host.client.checkCorrection({ ...VIDEO_SAMPLE, time: 91 });
+    const guest = await participant('guest', 'guest', 'site', false, now);
+    clock += 2000;
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(guest.client.phase).toBe('joined'));
+    expect(guest.client.playback.t).toBe(94);
+    const seq = guest.client.playback.seq;
+
+    clock += 6000;
+    host.client.checkCorrection({ ...VIDEO_SAMPLE, time: 102 });
+    guest.client.requestResync();
+    await vi.waitFor(() => expect(guest.client.playback.t).toBe(102));
+    expect(guest.client.playback.seq).toBe(seq);
+  });
+
+  it('применяет первую команду участника, который перехватил управление', async () => {
+    const host = await participant('host', 'host');
+    const guest = await participant('guest', 'guest');
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(guest.client.phase).toBe('joined'));
+    guest.client.publishAction({ kind: 'seek', t: 42 }, { ...VIDEO_SAMPLE, playing: false, time: 42 });
+    await vi.waitFor(() => expect(host.events).toContainEqual({
+      type: 'command', action: { kind: 'seek', t: 42 }, from: guest.client.selfUserId,
+    }));
+    expect(host.client.playback.t).toBe(42);
+  });
+
   it('после welcome отдаёт уже обновлённую очередь и выбранный во время входа источник', async () => {
     const host = await participant('host', 'host');
     const guest = await participant('guest', 'guest');
@@ -222,13 +266,14 @@ describe('RoomClient: синхронизация очереди сайта', () 
     expect(host.client.acceptJoin(guest.client.selfUserId)).toBe(true);
     await vi.waitFor(() => expect(queueEvents(guest.events)).toEqual([queueEvent([FIRST, SECOND], 1)]));
 
-    host.channel.unlink(guest.channel);
+    await guest.client.stop();
+    await vi.waitFor(() => expect(host.client.memberList).toHaveLength(1));
     host.client.publishQueue([], 0);
-    await guest.client.start();
-    host.channel.link(guest.channel);
+    const rejoined = await participant('guest-again', 'guest');
+    host.channel.link(rejoined.channel);
     await vi.waitFor(() => expect(host.client.joinRequests).toHaveLength(1));
-    expect(host.client.acceptJoin(guest.client.selfUserId)).toBe(true);
-    await vi.waitFor(() => expect(queueEvents(guest.events).at(-1)).toEqual(queueEvent([], 0)));
+    expect(host.client.acceptJoin(rejoined.client.selfUserId)).toBe(true);
+    await vi.waitFor(() => expect(queueEvents(rejoined.events)).toEqual([queueEvent([], 0)]));
   });
 
   it('игнорирует действия гостя; после передачи новый хост сохраняет очередь и играет из неё', async () => {

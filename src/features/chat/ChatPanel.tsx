@@ -17,6 +17,7 @@ interface ChatPanelProps {
   recents: string[];
   saveHistory: boolean;
   notice: string | null;
+  canSend: boolean;
   /**
    * В режиме «Сайт» чат стоит под видео-окном, а не накрывает его целиком:
    * видео остаётся сверху, сообщения прокручиваются в оставшейся области.
@@ -146,6 +147,7 @@ export function ChatPanel({
   recents,
   saveHistory,
   notice,
+  canSend,
   docked = false,
   onDraft,
   onSend,
@@ -179,9 +181,9 @@ export function ChatPanel({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      onSend();
+      if (canSend) onSend();
     }
   };
 
@@ -262,6 +264,7 @@ export function ChatPanel({
             type="button"
             className="hw-reactionbtn"
             onClick={() => onReact(emoji)}
+            disabled={!canSend}
             title={REACTION_LABELS[emoji] ?? emoji}
             aria-label={REACTION_LABELS[emoji] ?? emoji}
           >
@@ -284,6 +287,7 @@ export function ChatPanel({
           type="button"
           className="hw-iconbtn hw-iconbtn--small"
           onClick={() => fileRef.current?.click()}
+          disabled={!canSend}
           aria-label="Отправить фото"
           title="Фото до 2 МБ"
         >
@@ -313,7 +317,7 @@ export function ChatPanel({
           type="button"
           className="hw-send"
           onClick={onSend}
-          disabled={draft.trim().length === 0}
+          disabled={!canSend || draft.trim().length === 0}
           aria-label="Отправить"
         >
           <Icon name="send" size={20} />

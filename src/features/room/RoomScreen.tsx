@@ -15,6 +15,7 @@ import {
   type BrowseQueueIntent,
 } from './siteQueue';
 import { SiteBrowseSession } from './siteBrowseSession';
+import { planSiteAlignment } from './sitePlayback';
 import { LocalPlayer, type LocalPlayerHandle } from '../localplay/LocalPlayer';
 import {
   RemoteStreamPlayer,
@@ -264,6 +265,7 @@ export function RoomScreen({
   const onLeaveRef = useRef(onLeave);
   const onJoinedRef = useRef(onJoined);
   const voiceEngineRef = useRef<VoiceEngine | null>(null);
+  const pendingMic = useRef<VoiceEngine | null>(null);
   const duckingRef = useRef<DuckingController | null>(null);
   const memberNameRef = useRef<(peerId: string) => string>(() => 'Друг');
   const preparedRef = useRef(new Map<string, PreparedImage>());
@@ -413,79 +415,92 @@ export function RoomScreen({
     site.status.title, localView, localFile, chat.messages, streamInfo,
   ]);
 
+  const clearRateCorrection = useCallback((): boolean => {
+    if (correctionTimer.current === null) return false;
+    window.clearTimeout(correctionTimer.current);
+    correctionTimer.current = null;
+    return true;
+  }, []);
+
   const applyRemote = useCallback((action: PlaybackAction) => {
+    if (roomMediaStopped.current) return;
     if (modeRef.current === 'site') {
-      // Поиск открыт в отдельном WebView, поэтому команды комнаты продолжают работать.
-      if (queueLaunch.current || guestSiteSyncUrl.current) return;
+      // Поиск — отдельный WebView; команды актуальны только для готового плеера комнаты.
+      const { loading, video } = siteRef.current.status;
+      if (queueLaunch.current || guestSiteSyncUrl.current || loading || !video.found) return;
       applyingRemoteUntil.current = Date.now() + 800;
       siteRef.current.applyPlayback(action);
-    } else {
+    } else if (localRef.current?.video()?.readyState) {
       applyingRemoteUntil.current = Date.now() + 800;
-      localRef.current?.apply(action);
+      localRef.current.apply(action);
     }
   }, []);
 
   const applyStateToLocal = useCallback(
     (state: PlaybackState) => {
-      if (modeRef.current !== 'local' || !localRef.current) {
-        return;
-      }
+      const local = localRef.current;
+      if (modeRef.current !== 'local' || !local?.video()?.readyState) return;
+      clearRateCorrection();
       const receivedAt = useRoomStore.getState().stateReceivedAt || Date.now();
       const projected = projectState(state, receivedAt, Date.now());
-      applyRemote({ kind: 'seek', t: projected });
+      const duration = local.duration();
+      const atEnd = duration > 0 && projected >= duration;
+      applyRemote({ kind: 'seek', t: atEnd ? duration : projected });
       applyRemote({ kind: 'rate', rate: state.rate });
-      applyRemote({ kind: state.playing ? 'play' : 'pause' });
+      applyRemote({ kind: state.playing && !atEnd ? 'play' : 'pause' });
     },
-    [applyRemote],
+    [applyRemote, clearRateCorrection],
   );
 
   const applyCorrection = useCallback(
     (action: PlaybackAction) => {
+      if (action.kind === 'rate') clearRateCorrection();
+      applyRemote(action);
       if (action.kind === 'rate' && action.holdMs && action.restoreRate !== undefined) {
-        applyRemote({ kind: 'rate', rate: action.rate ?? 1 });
-        if (correctionTimer.current !== null) {
-          window.clearTimeout(correctionTimer.current);
-        }
         correctionTimer.current = window.setTimeout(() => {
           correctionTimer.current = null;
-          applyRemote({ kind: 'rate', rate: action.restoreRate ?? 1 });
+          // На время коррекции ведущий мог успеть сменить скорость.
+          applyRemote({ kind: 'rate', rate: clientRef.current?.playback.rate ?? action.restoreRate });
         }, action.holdMs);
-        return;
       }
-      applyRemote(action);
     },
-    [applyRemote],
+    [applyRemote, clearRateCorrection],
   );
 
   const reportAction = useCallback((action: PlaybackAction, sample: PlaybackSample) => {
-    if (Date.now() < applyingRemoteUntil.current) {
-      return;
+    const client = clientRef.current;
+    if (!client || client.phase !== 'joined') return;
+    // Пользовательские кнопки не блокируем защитой от эха: она нужна только
+    // для событий media/WebView, вызванных программно.
+    if (clearRateCorrection() && action.kind !== 'rate') {
+      sample = { ...sample, rate: client.playback.rate };
+      applyRemote({ kind: 'rate', rate: sample.rate });
     }
-    if (useRoomStore.getState().phase !== 'joined') {
-      return;
-    }
-    clientRef.current?.publishAction(action, sample);
-  }, []);
+    client.publishAction(action, sample);
+  }, [applyRemote, clearRateCorrection]);
 
-  const loadSiteOnce = useCallback((url: string) => {
-    if (!url || url === lastLoadedUrl.current) {
-      return;
-    }
+  const loadSiteOnce = useCallback((url: string, realign = false) => {
+    if (!url) return;
+    const sameTarget = sameSiteQueueUrl(url, lastLoadedUrl.current);
+    if (sameTarget && !realign) return;
+    clearRateCorrection();
     lastLoadedUrl.current = url;
     guestSiteSyncUrl.current = url;
-    void siteRef.current.openUrl(url);
-  }, []);
+    if (!sameSiteQueueUrl(url, siteRef.current.status.url)) void siteRef.current.openUrl(url);
+  }, [clearRateCorrection]);
 
   const stopRoomMedia = useCallback(() => {
     if (roomMediaStopped.current) return;
     roomMediaStopped.current = true;
+    clearRateCorrection();
     localRef.current?.apply({ kind: 'pause' });
     remoteRef.current?.stop();
     streamEngineRef.current?.stop();
     streamEngineRef.current = null;
+    pendingMic.current = null;
     voiceEngineRef.current?.stop();
     void stopSession(code);
-  }, [code]);
+  }, [clearRateCorrection, code]);
 
   const leave = useCallback(() => {
     if (leaving.current) {
@@ -514,15 +529,15 @@ export function RoomScreen({
 
   const sendChat = useCallback(() => {
     const client = clientRef.current;
-    if (!client) {
+    const store = useChatStore.getState();
+    if (!store.draft.trim()) return;
+    if (!client || client.phase !== 'joined') {
+      notifyRef.current('Дождитесь подключения к комнате — черновик сохранён');
       return;
     }
-    const store = useChatStore.getState();
     const message = client.sendChat(store.draft);
     if (!message) {
-      if (store.draft.trim()) {
-        notifyRef.current('Слишком быстро — попробуйте ещё раз');
-      }
+      notifyRef.current('Слишком быстро — попробуйте ещё раз');
       return;
     }
     store.addMessage(message);
@@ -706,26 +721,28 @@ export function RoomScreen({
   const toggleMic = useCallback(() => {
     const client = clientRef.current;
     const engine = voiceEngineRef.current;
-    if (!client || !engine || roomMediaStopped.current) {
-      return;
-    }
+    if (!client || !engine || roomMediaStopped.current || pendingMic.current) return;
     if (!engine.active) {
+      if (client.phase !== 'joined') return;
+      pendingMic.current = engine;
       setVoiceBusy(true);
-      void engine
-        .start()
-        .then((stream) => {
-          if (roomMediaStopped.current) return;
-          client.attachVoice(stream);
-          client.setMicMuted(false);
-          setVoiceActive(true);
-          setVoiceMuted(false);
-        })
-        .catch((error: unknown) => {
-          if (!roomMediaStopped.current) notifyRef.current(describeVoiceError(error));
-        })
-        .finally(() => {
-          if (!roomMediaStopped.current) setVoiceBusy(false);
-        });
+      const isCurrent = () => !roomMediaStopped.current &&
+        clientRef.current === client && voiceEngineRef.current === engine;
+      void engine.start().then((stream) => {
+        if (!isCurrent() || engine.stream !== stream) return;
+        // Запрос приглушить микрофон мог прийти, пока Android спрашивал разрешение.
+        const muted = client.micMuted;
+        engine.setMuted(muted);
+        client.attachVoice(stream);
+        setVoiceActive(true);
+        setVoiceMuted(muted);
+      }).catch((error: unknown) => {
+        if (isCurrent()) notifyRef.current(describeVoiceError(error));
+      }).finally(() => {
+        if (pendingMic.current !== engine) return;
+        pendingMic.current = null;
+        if (isCurrent()) setVoiceBusy(false);
+      });
       return;
     }
     const muted = !client.micMuted;
@@ -785,7 +802,7 @@ export function RoomScreen({
       code,
       role,
       mode: initialMode ?? 'site',
-      phase: role === 'host' ? 'joined' : 'connecting',
+      phase: 'connecting',
       selfUserId: identity.userId,
       driverId: identity.userId,
       hostUserId: role === 'host' ? identity.userId : null,
@@ -814,20 +831,17 @@ export function RoomScreen({
       })
       .catch(() => undefined);
 
-    const chatStore = useChatStore.getState();
-    chatStore.init(code);
+    useChatStore.getState().init(code, { saveHistory: settings.chatHistory });
+    const activeChat = () => !roomMediaStopped.current && useChatStore.getState().roomCode === code;
+    const loadingHistory = () => activeChat() && useChatStore.getState().saveHistory;
+    void readSetting<unknown>(SETTINGS_KEYS.emojiRecent, []).then((recents) => {
+      if (activeChat()) useChatStore.getState().setRecents(sanitizeRecent(recents));
+    });
 
-    // Настройки этапа 7 уже загружены Shell: история, ducking и акцент берутся
-    // из store, а из SQLite читаем только недавние эмодзи.
-    void (async () => {
-      const recents = await readSetting<unknown>(SETTINGS_KEYS.emojiRecent, []);
-      if (roomMediaStopped.current) return;
-      const store = useChatStore.getState();
-      store.setSaveHistory(settings.chatHistory);
-      store.setRecents(sanitizeRecent(recents));
-      duckingRef.current?.setEnabled(settings.voiceDucking);
-      if (settings.chatHistory) {
+    if (settings.chatHistory) {
+      void (async () => {
         const stored = await listRoomMessages(code);
+        if (!loadingHistory()) return;
         const messages: ChatMessage[] = [];
         for (const row of stored) {
           const self = row.from === identity.userId;
@@ -846,24 +860,30 @@ export function RoomScreen({
           if (!row.imagePath) {
             continue;
           }
-          const url = await mediaImageUrl(row.imagePath);
-          if (!url) {
-            continue;
+          const url = await mediaImageUrl(row.imagePath, { owned: true });
+          const store = useChatStore.getState();
+          if (url) {
+            if (!loadingHistory() || store.images[row.id]) URL.revokeObjectURL(url);
+            else store.setImage(row.id, url);
           }
-          useChatStore.getState().setImage(row.id, url);
-          messages.push({ ...base, kind: 'image', imageId: row.id });
+          if (!loadingHistory()) return;
+          if (store.images[row.id] || url) messages.push({ ...base, kind: 'image', imageId: row.id });
         }
-        if (messages.length > 0) {
-          useChatStore.getState().loadMessages(messages);
-        }
-      }
-    })();
+        useChatStore.getState().loadMessages(messages);
+      })();
+    }
 
     // Age-gate: подсказка включается/выключается настройкой (этап 7).
     void sendSiteCommand({ cmd: 'setAgeGate', on: settings.ageGate });
 
     // Голос и ducking живут столько же, сколько комната.
     const engine = new VoiceEngine({
+      onLocalEnded: (stream) => {
+        if (roomMediaStopped.current || voiceEngineRef.current !== engine) return;
+        clientRef.current?.detachVoice(stream);
+        setVoiceActive(false);
+        setVoiceLevel(0);
+      },
       onLocal: (decision) => {
         setVoiceLevel(decision.level);
         duckingRef.current?.setSpeaking('self', decision.speaking);
@@ -899,7 +919,7 @@ export function RoomScreen({
     });
     voiceEngineRef.current = engine;
     duckingRef.current = new DuckingController({
-      enabled: true,
+      enabled: settings.voiceDucking,
       apply: (volume) => {
         if (modeRef.current === 'site') {
           siteRef.current.setVolume(volume);
@@ -916,7 +936,12 @@ export function RoomScreen({
       const store = useRoomStore.getState();
       switch (event.type) {
         case 'phase':
-          store.patch({ phase: event.phase });
+          if (event.phase === 'error') {
+            stopRoomMedia();
+            setRemoteStreams({});
+            setVoiceActive(false);
+          }
+          store.patch({ phase: event.phase, ...(event.message ? { hint: event.message } : {}) });
           break;
         case 'strategy':
           store.patch({ strategy: event.strategy });
@@ -962,6 +987,9 @@ export function RoomScreen({
           notifyRef.current(`${event.request.name} просится в комнату`);
           break;
         }
+        case 'join-cancelled':
+          store.patch({ joinRequests: store.joinRequests.filter((item) => item.peerId !== event.peerId) });
+          break;
         case 'join-decision':
           store.patch({
             joinRequests: useRoomStore
@@ -1049,7 +1077,7 @@ export function RoomScreen({
             if (event.state.src.url) {
               lastPublishedUrl.current = event.state.src.url;
               if (!client.selfIsHost) {
-                loadSiteOnce(event.state.src.url);
+                loadSiteOnce(event.state.src.url, true);
               }
             }
           } else if (role === 'guest' || localFileRef.current) {
@@ -1075,10 +1103,13 @@ export function RoomScreen({
           break;
         }
         case 'command':
+          if (event.action.kind === 'rate') clearRateCorrection();
           applyRemote(event.action);
           break;
         case 'correction':
-          applyCorrection(event.action);
+          if (modeRef.current !== 'site' || (!guestSiteSyncUrl.current && !queueLaunch.current)) {
+            applyCorrection(event.action);
+          }
           break;
         case 'site-url':
           if (!client.selfIsHost) {
@@ -1338,6 +1369,7 @@ export function RoomScreen({
               : 'closed';
           stopRoomMedia();
           setRemoteStreams({});
+          setVoiceActive(false);
           store.patch({ phase: 'closed' });
           if (closeTimer.current !== null) {
             window.clearTimeout(closeTimer.current);
@@ -1357,6 +1389,7 @@ export function RoomScreen({
             return next;
           });
           voiceEngineRef.current?.detachRemote(event.peerId);
+          if (event.userId) useChatStore.getState().setTyping(event.userId, '', false);
           if (
             useRoomStore.getState().mode === 'stream' &&
             event.userId === useRoomStore.getState().hostUserId
@@ -1581,7 +1614,7 @@ export function RoomScreen({
         if (event.event === 'note' && queueLaunch.current?.playRequested) queueLaunch.current = null;
         if (event.event !== 'video' || queueLaunch.current || guestSiteSyncUrl.current) return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
-        if (!videoEvent || videoEvent === 'selected' || videoEvent.startsWith('remote-')) return;
+        if (data.found !== true || !videoEvent || videoEvent === 'selected' || videoEvent.startsWith('remote-')) return;
         if (Date.now() < applyingRemoteUntil.current) {
           if (videoEvent === 'ended') nextQueueRef.current();
           return;
@@ -1636,9 +1669,9 @@ export function RoomScreen({
     }
     if (sameSiteQueueUrl(url, lastPublishedUrl.current)) return;
     lastPublishedUrl.current = url;
-    client.publishSiteUrl(url);
+    client.publishSiteUrl(url, site.status.video.found ? site.status.video : undefined);
     syncQueueIndex(url);
-  }, [selfHost, site.status.loading, site.status.url, snapshot.mode, snapshot.phase]);
+  }, [selfHost, site.status.loading, site.status.url, site.status.video, snapshot.mode, snapshot.phase]);
 
   // Команда play в старом документе потеряется. Хост ждёт плеер выбранной
   // страницы, а поздний/медленный гость применяет последний state после загрузки.
@@ -1659,16 +1692,13 @@ export function RoomScreen({
       }
       return;
     }
-    const target = guestSiteSyncUrl.current;
-    const state = client.playback;
-    if (!target) return;
+    const now = Date.now();
+    const actions = planSiteAlignment(
+      guestSiteSyncUrl.current, site.status, client.playback, snapshot.stateReceivedAt || now, now,
+    );
+    if (actions === null) return;
     guestSiteSyncUrl.current = '';
-    if (state.src.url !== target || !sameSiteQueueUrl(url, target) || state.by === client.selfUserId) return;
-    const receivedAt = snapshot.stateReceivedAt || Date.now();
-    const time = projectState(state, receivedAt, Date.now());
-    if (Math.abs(time - video.time) > 0.2) applyRemote({ kind: 'seek', t: time });
-    if (state.rate !== video.rate) applyRemote({ kind: 'rate', rate: state.rate });
-    if (state.playing !== video.playing) applyRemote({ kind: state.playing ? 'play' : 'pause' });
+    for (const action of actions) applyRemote(action);
   }, [applyRemote, selfHost, site, snapshot.mode, snapshot.phase, snapshot.stateReceivedAt]);
 
   // Системный back на корне истории сайта выходит из комнаты.
@@ -1765,6 +1795,7 @@ export function RoomScreen({
 
   const pickFile = useCallback(
     (file: File) => {
+      clearRateCorrection();
       // Смена файла в режиме B: старую раздачу гасим до подмены blob-URL.
       if (modeRef.current === 'stream' && role === 'host') {
         stopHostStream('host-stop');
@@ -1795,7 +1826,7 @@ export function RoomScreen({
         notifyRef.current(`Файл выбран: ${file.name}`);
       }
     },
-    [role, stopHostStream],
+    [clearRateCorrection, role, stopHostStream],
   );
 
   // Освобождаем blob-URL и захват при размонтировании.
@@ -1845,12 +1876,11 @@ export function RoomScreen({
         }));
         return;
       }
-      // Источник публикует хост (у него продолжительность в state) или
-      // текущий driver. Просто выбор файла гостем не должен перехватывать
-      // управление — иначе гость молча станет ведущим.
-      const isDriver = useRoomStore.getState().driverId === identity.userId;
-      if (role === 'host' || isDriver) {
-        clientRef.current?.publishSource(
+      // Выбор своего файла не перехватывает управление у действующего ведущего.
+      const client = clientRef.current;
+      const remote = client?.playback;
+      if (client && remote && (remote.by === identity.userId || (client.selfIsHost && !remote.src.fileName))) {
+        client.publishSource(
           {
             mode: 'local',
             fileName: file.name,
@@ -1859,9 +1889,7 @@ export function RoomScreen({
           },
           sample,
         );
-      }
-      const remote = useRoomStore.getState().playback;
-      if (remote && remote.by !== identity.userId) {
+      } else if (remote && remote.by !== identity.userId) {
         applyStateToLocal(remote);
       }
       setLocalView((current) => ({
@@ -1880,7 +1908,7 @@ export function RoomScreen({
 
   const onProgress = useCallback((view: PlaybackView) => {
     setLocalView(view);
-    if (Date.now() < applyingRemoteUntil.current) {
+    if (!view.found || Date.now() < applyingRemoteUntil.current) {
       return;
     }
     if (useRoomStore.getState().phase !== 'joined') {
@@ -2089,6 +2117,7 @@ export function RoomScreen({
       return;
     }
     if (snapshot.mode === 'site') {
+      if (siteRef.current.status.loading || guestSiteSyncUrl.current) return;
       siteRef.current.applyPlayback(action);
     } else {
       // UI/медиасессия получают подтверждённое состояние из событий <video>.
@@ -2160,18 +2189,19 @@ export function RoomScreen({
   }, []);
 
   const openSite = (input: string) => {
-    if (!selfHost) {
-      return;
-    }
+    const client = clientRef.current;
+    if (!client?.selfIsHost || client.phase !== 'joined') return;
     const url = normalizeUrl(input);
     if (!url) {
       notifyRef.current('Не понял адрес сайта');
       return;
     }
     queueLaunch.current = null;
-    void siteRef.current.openUrl(url).then(() => {
-      clientRef.current?.publishSiteUrl(url);
-    });
+    clearRateCorrection();
+    lastPublishedUrl.current = url;
+    client.publishSiteUrl(url);
+    syncQueueIndex(url);
+    void siteRef.current.openUrl(url);
   };
 
   const copyLink = async () => {
@@ -2376,7 +2406,8 @@ export function RoomScreen({
         ? `Ведёт ${snapshot.members.find((member) => member.userId === snapshot.driverId)?.name ?? 'друг'}`
         : undefined;
 
-  const waiting = snapshot.phase === 'connecting' || snapshot.phase === 'reconnecting';
+  const connected = snapshot.phase === 'joined';
+  const waiting = snapshot.phase === 'connecting' || snapshot.phase === 'waiting' || snapshot.phase === 'reconnecting';
   const lastMessage = chat.messages.length > 0 ? (chat.messages[chat.messages.length - 1] ?? null) : null;
   const typingNames = Object.values(chat.typing).map((peer) => peer.name);
   const speakingNames = Object.values(speaking);
@@ -2391,7 +2422,7 @@ export function RoomScreen({
       {/* Закрываем сайт зелёным фоном: прозрачным остаётся только окно видео.
           В поиске сайт показывается целиком, поэтому фон не рендерим. */}
       {snapshot.mode === 'site' && !pipActive && !browse && !fullscreen && (
-        <RoomBackdrop hole={!waiting && siteVideo.found ? windowRect : null} />
+        <RoomBackdrop hole={connected && siteVideo.found ? windowRect : null} />
       )}
 
       {!pipActive && !browse && !fullscreen && (
@@ -2457,18 +2488,8 @@ export function RoomScreen({
           status={site.status}
           zonesOpen={zonesOpen}
           onOpen={openSite}
-          onTestPage={() => {
-            if (selfHost) {
-              void siteRef.current.openUrl(TEST_PAGE_URL);
-              clientRef.current?.publishSiteUrl(TEST_PAGE_URL);
-            }
-          }}
-          onYoutube={() => {
-            if (selfHost) {
-              void siteRef.current.openUrl(YOUTUBE_URL);
-              clientRef.current?.publishSiteUrl(YOUTUBE_URL);
-            }
-          }}
+          onTestPage={() => openSite(TEST_PAGE_URL)}
+          onYoutube={() => openSite(YOUTUBE_URL)}
           onNav={(action) => {
             queueLaunch.current = null;
             site.nav(action);
@@ -2497,14 +2518,13 @@ export function RoomScreen({
               <div className="hw-roomwait" data-hw-region="roomwait">
                 <span className="hw-spinner" aria-hidden="true" />
                 <strong>
-                  {snapshot.phase === 'reconnecting'
-                    ? 'Переподключаемся…'
-                    : 'Подключаемся к комнате'}
+                  {snapshot.phase === 'reconnecting' ? 'Переподключаемся…' :
+                    snapshot.phase === 'waiting' && !selfHost ? 'Ждём ответа хоста' : 'Подключаемся к комнате'}
                 </strong>
-                <span>Код {code}. Сайт откроется, когда хост ответит.</span>
+                <span>Код {code}</span>
               </div>
             )}
-            {!pipActive && !browse && !waiting && (
+            {!pipActive && !browse && connected && (
               <VideoWindow
                 found={siteVideo.found}
                 playing={view.playing}
@@ -2554,6 +2574,7 @@ export function RoomScreen({
           />
         ) : (
           <LocalPlayer
+            key={localFile?.url ?? ''}
             ref={localRef}
             src={roomMediaStopped.current ? null : (localFile?.url ?? null)}
             fileName={localFile?.name ?? null}
@@ -2598,7 +2619,8 @@ export function RoomScreen({
             emojiOpen={chat.emojiOpen}
             recents={chat.recents}
             saveHistory={chat.saveHistory}
-            notice={chat.notice}
+            notice={chat.notice ?? (!connected ? 'Отправка доступна после подключения' : null)}
+            canSend={connected}
             docked={snapshot.mode === 'site'}
             onDraft={onDraft}
             onSend={sendChat}
@@ -2654,6 +2676,7 @@ export function RoomScreen({
           unread={chat.unread}
           open={chat.open}
           reactionsOpen={reactionsOpen}
+          canSend={connected}
           voice={{
             supported: isVoiceSupported(),
             active: voiceActive,
@@ -2661,6 +2684,7 @@ export function RoomScreen({
             level: voiceLevel,
             speaking: speakingNames,
             busy: voiceBusy,
+            canStart: connected,
           }}
           onOpen={() => {
             const store = useChatStore.getState();

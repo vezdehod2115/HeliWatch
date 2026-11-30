@@ -31,28 +31,27 @@ export interface CorrectionInput {
 export function planCorrection(input: CorrectionInput): PlaybackAction | null {
   const { local, remote, receivedAt, now, lastCorrectionAt } = input;
 
-  if (now - lastCorrectionAt < CORRECTION_COOLDOWN_MS) {
-    return null;
-  }
-
-  // Сначала выравниваем play/pause: пока состояния разные, seek бессмысленен.
-  if (local.playing !== remote.playing) {
-    return { kind: remote.playing ? 'play' : 'pause' };
-  }
-
-  if (!remote.playing) {
+  if (lastCorrectionAt !== 0 && now - lastCorrectionAt < CORRECTION_COOLDOWN_MS) {
     return null;
   }
 
   const projected = projectState(remote, receivedAt, now);
-  const drift = local.time - projected;
-  const distance = Math.abs(drift);
-
-  if (distance > SEEK_THRESHOLD_SEC) {
-    return { kind: 'seek', t: projected };
+  // У локальных файлов может быть разная длина. Не перезапускаем свой файл
+  // с начала, если ведущий уже находится за его концом.
+  const atLocalEnd = local.duration > 0 && projected >= local.duration;
+  const target = atLocalEnd ? local.duration : projected;
+  const shouldPlay = remote.playing && !atLocalEnd;
+  if (local.playing !== shouldPlay) {
+    return { kind: shouldPlay ? 'play' : 'pause' };
   }
 
-  if (distance >= RATE_THRESHOLD_SEC) {
+  const drift = local.time - target;
+  const distance = Math.abs(drift);
+  if (distance > SEEK_THRESHOLD_SEC || (!shouldPlay && distance >= RATE_THRESHOLD_SEC)) {
+    return { kind: 'seek', t: target };
+  }
+
+  if (shouldPlay && distance >= RATE_THRESHOLD_SEC) {
     // Догоняем или притормаживаем; исходную скорость вернёт UI по holdMs.
     const factor = drift > 0 ? 0.95 : 1.05;
     return {
@@ -63,7 +62,8 @@ export function planCorrection(input: CorrectionInput): PlaybackAction | null {
     };
   }
 
-  return null;
+  const rate = clampRate(remote.rate);
+  return Math.abs(local.rate - rate) > 0.01 ? { kind: 'rate', rate } : null;
 }
 
 /**

@@ -21,13 +21,12 @@ export interface Channel {
   send: (data: unknown, to?: string) => void;
   sendBlob: (data: ArrayBuffer, to?: string) => void;
   knownPeers: () => string[];
-  /** Сколько открытых сокетов релея: 0 — сигналинг недоступен. */
+  /** Число открытых сокетов (не гарантия подписки или обнаружения пиров). */
   relayCount: () => number;
-  /**
-   * Голос: добавить поток во все соединения. Первое включение микрофона —
-   * единственная renegotiation за сессию (§4.6).
-   */
-  addStream?: (stream: MediaStream) => void;
+  /** Микрофон добавляется адресно, только после авторизации пира в комнате. */
+  addVoiceStream?: (stream: MediaStream, peerId: string) => void;
+  /** Отозвать микрофон у конкретного пира или убрать закончившийся захват. */
+  removeVoiceStream?: (peerId: string) => void;
   /**
    * Микрофон вкл/выкл через `sender.replaceTrack(track | null)` —
    * без renegotiation и без повторного `getUserMedia`.
@@ -35,11 +34,10 @@ export interface Channel {
   setMicMuted?: (track: MediaStreamTrack, muted: boolean) => void;
   /**
    * Стрим файла хоста (этап 5): видео+звук одним MediaStream с метаданными
-   * `{kind:'screen'}`. Без `peerId` — всем, с ним — конкретному зрителю после
-   * его авторизации (поздний пир не получает поток до welcome).
+   * `{kind:'screen'}`. Отправляется только конкретному авторизованному зрителю.
    */
-  addScreenStream?: (stream: MediaStream, peerId?: string) => void;
-  /** Остановить раздачу: removeStream и сброс кеша для поздних пиров. */
-  removeScreenStream?: (stream: MediaStream) => void;
+  addScreenStream?: (stream: MediaStream, peerId: string) => void;
+  /** Остановить раздачу для зрителя (без peerId — для всей комнаты). */
+  removeScreenStream?: (stream: MediaStream, peerId?: string) => void;
   leave: () => void;
 }

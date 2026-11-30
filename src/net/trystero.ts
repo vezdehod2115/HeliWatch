@@ -9,7 +9,7 @@
  * поэтому стратегии берём из пакетов `@trystero-p2p/*` той же версии.
  */
 
-import type { JoinRoomConfig, JsonValue } from 'trystero';
+import type { JoinRoom, JoinRoomConfig, JsonValue, MessageAction, Room } from 'trystero';
 import { APP_ID } from './protocol';
 import { buildRtcConfig } from './ice';
 import type { Channel } from './transport';
@@ -67,35 +67,20 @@ function roomConfig(): JoinRoomConfig {
   };
 }
 
-type ActionLike = {
-  send: (data: JsonValue, options?: { target?: string }) => Promise<void>;
-  onMessage: ((data: unknown, context: { peerId: string }) => void) | null;
-};
-
 type StrategyModule = {
-  joinRoom: (config: JoinRoomConfig, roomId: string) => RoomLike;
+  joinRoom: JoinRoom;
   selfId: string;
 };
 
-type RoomLike = {
-  makeAction: (namespace: string) => ActionLike;
-  onPeerJoin: ((peerId: string) => void) | null;
-  onPeerLeave: ((peerId: string) => void) | null;
-  onPeerStream: ((
-    stream: MediaStream,
-    peerId: string,
-    metadata?: JsonValue,
-  ) => void) | null;
-  getPeers: () => Record<string, RTCPeerConnection>;
-  addStream: (
-    stream: MediaStream,
-    options?: { target?: string; metadata?: JsonValue },
-  ) => Promise<void>[];
-  removeStream: (stream: MediaStream, options?: { target?: string }) => void;
-  leave: () => Promise<void>;
-};
-
 type RelayGetter = () => Record<string, unknown>;
+
+interface MicBinding {
+  stream: MediaStream;
+  track: MediaStreamTrack;
+  connection: RTCPeerConnection;
+  /** Кешируется только после точного совпадения track и живёт до отзыва. */
+  sender?: RTCRtpSender;
+}
 
 function countOpenRelays(getter: RelayGetter | undefined): number {
   if (!getter) {
@@ -150,7 +135,7 @@ async function loadStrategy(strategy: StrategyId): Promise<{
 class TrysteroChannel implements Channel {
   readonly selfId: string;
   readonly strategy: string;
-  onPeerJoin: ((peerId: string) => void) | null = null;
+  private onPeerJoinValue: Channel['onPeerJoin'] = null;
   onPeerLeave: ((peerId: string) => void) | null = null;
   onMessage: ((data: unknown, peerId: string) => void) | null = null;
   onBlobMessage: ((data: unknown, peerId: string) => void) | null = null;
@@ -158,22 +143,17 @@ class TrysteroChannel implements Channel {
     | ((stream: MediaStream, peerId: string, metadata?: unknown) => void)
     | null = null;
 
-  private readonly room: RoomLike;
+  private readonly room: Room;
   private readonly getRelaySockets?: RelayGetter;
-  private readonly action: ActionLike;
-  private readonly blobAction: ActionLike;
-  private micTrack: MediaStreamTrack | null = null;
-  private micStream: MediaStream | null = null;
-  private micMuted = false;
-  /** Sender'ы микрофона по пирам: нужны, когда трек снят через replaceTrack(null). */
-  private readonly micSenders = new Map<string, RTCRtpSender>();
-  /** Стрим файла хоста: кеш нужен, чтобы отдать его поздно подключившемуся пиру. */
-  private screenStream: MediaStream | null = null;
+  private readonly action: MessageAction<JsonValue>;
+  private readonly blobAction: MessageAction<ArrayBuffer>;
+  private readonly mics = new Map<string, MicBinding>();
+  private readonly screens = new Map<string, { stream: MediaStream; connection: RTCPeerConnection }>();
   private closed = false;
 
   constructor(
     strategy: StrategyId,
-    room: RoomLike,
+    room: Room,
     selfId: string,
     getRelaySockets?: RelayGetter,
   ) {
@@ -182,7 +162,7 @@ class TrysteroChannel implements Channel {
     this.selfId = selfId;
     this.getRelaySockets = getRelaySockets;
 
-    const action = room.makeAction('hw');
+    const action = room.makeAction<JsonValue>('hw');
     this.action = action;
     action.onMessage = (data, context) => {
       if (!this.closed) {
@@ -190,7 +170,7 @@ class TrysteroChannel implements Channel {
       }
     };
 
-    const blobAction = room.makeAction('hw-blob');
+    const blobAction = room.makeAction<ArrayBuffer>('hw-blob');
     this.blobAction = blobAction;
     blobAction.onMessage = (data, context) => {
       if (!this.closed) {
@@ -198,18 +178,9 @@ class TrysteroChannel implements Channel {
       }
     };
 
-    room.onPeerJoin = (peerId) => {
-      if (this.closed) {
-        return;
-      }
-      // Поздно подключившемуся пиру микрофон нужен без getUserMedia.
-      if (this.micTrack) {
-        this.sendMicTo(peerId);
-      }
-      this.onPeerJoin?.(peerId);
-    };
     room.onPeerLeave = (peerId) => {
-      this.micSenders.delete(peerId);
+      this.mics.delete(peerId);
+      this.screens.delete(peerId);
       if (!this.closed) {
         this.onPeerLeave?.(peerId);
       }
@@ -219,6 +190,17 @@ class TrysteroChannel implements Channel {
         this.onPeerStream?.(stream, peerId, metadata);
       }
     };
+  }
+
+  get onPeerJoin(): Channel['onPeerJoin'] {
+    return this.onPeerJoinValue;
+  }
+
+  set onPeerJoin(listener: Channel['onPeerJoin']) {
+    this.onPeerJoinValue = listener;
+    // Trystero 0.26 синхронно повторяет события для уже подключённых пиров.
+    // Регистрируем именно теперь: в constructor слушателя Channel ещё нет.
+    this.room.onPeerJoin = this.closed ? null : listener;
   }
 
   send(data: unknown, to?: string): void {
@@ -237,95 +219,96 @@ class TrysteroChannel implements Channel {
       return;
     }
     void this.blobAction
-      .send(data as unknown as JsonValue, to ? { target: to } : undefined)
+      .send(data, to ? { target: to } : undefined)
       .catch((error: unknown) => {
         console.warn('[heliwatch] не удалось отправить чанк фото', error);
       });
   }
 
-  addStream(stream: MediaStream): void {
-    if (this.closed) {
-      return;
-    }
-    const track = stream.getAudioTracks()[0] ?? null;
-    if (!track) {
-      return;
-    }
-    this.micTrack = track;
-    this.micStream = stream;
-    this.micMuted = !track.enabled;
+  addVoiceStream(stream: MediaStream, peerId: string): void {
+    if (this.closed) return;
+    const connection = this.peerConnection(peerId);
+    const [track, extra] = stream.getAudioTracks();
+    if (!connection || !track || extra || track.readyState !== 'live' || stream.getVideoTracks().length > 0) return;
+    const previous = this.mics.get(peerId);
+    if (previous?.stream === stream && previous.connection === connection) return;
+    this.removeVoiceStream(peerId);
+    const mic: MicBinding = { stream, track, connection };
+    this.mics.set(peerId, mic);
+    const onError = (error: unknown) => {
+      if (this.mics.get(peerId) !== mic) return;
+      this.removeVoiceStream(peerId);
+      console.warn('[heliwatch] не удалось добавить микрофон', error);
+    };
     try {
-      // Первое включение микрофона: одна renegotiation на соединение (§4.6).
-      const pending = this.room.addStream(stream, {
-        metadata: { kind: 'voice' },
-      });
-      void Promise.all(pending)
-        .then(() => {
-          if (this.closed) {
-            return;
-          }
-          this.indexMicSenders();
-          if (this.micMuted) {
-            this.applyMicMuted(true);
-          }
-        })
-        .catch((error: unknown) => {
-          console.warn('[heliwatch] не удалось добавить микрофон', error);
-        });
+      const pending = this.room.addStream(stream, { target: peerId, metadata: { kind: 'voice' } });
+      void Promise.all(pending).then(() => {
+        // Trystero сперва отправляет metadata, затем добавляет sender. За это
+        // время пир мог потерять доступ или переключиться на другой канал.
+        if (this.mics.get(peerId) !== mic) {
+          this.releaseMic(peerId, mic);
+        } else if (this.peerConnection(peerId) === connection && !track.enabled) {
+          this.replaceMicTrack(this.micSenderFor(mic), null);
+        }
+      }).catch(onError);
     } catch (error) {
-      console.warn('[heliwatch] addStream упал', error);
-      return;
+      onError(error);
     }
   }
 
+  removeVoiceStream(peerId: string): void {
+    const mic = this.mics.get(peerId);
+    if (!mic) return;
+    this.mics.delete(peerId);
+    this.releaseMic(peerId, mic);
+  }
+
   setMicMuted(track: MediaStreamTrack, muted: boolean): void {
-    if (this.closed) {
-      return;
+    if (this.closed) return;
+    // Мгновенная тишина даже пока metadata не отправлены и sender ещё нет.
+    track.enabled = !muted;
+    for (const [peerId, mic] of this.mics) {
+      if (mic.track === track && mic.connection === this.peerConnection(peerId)) {
+        this.replaceMicTrack(this.micSenderFor(mic), muted ? null : track);
+      }
     }
-    if (!this.micTrack) {
-      this.micTrack = track;
-    }
-    this.micMuted = muted;
-    this.indexMicSenders();
-    this.applyMicMuted(muted);
   }
 
   // ---------- Стрим файла хоста (этап 5) ----------
 
-  addScreenStream(stream: MediaStream, peerId?: string): void {
-    if (this.closed || stream.getVideoTracks().length === 0) {
-      return;
-    }
-    this.screenStream = stream;
-    if (peerId) {
-      // Новый зритель получает поток только после успешного welcome.
-      this.sendScreenTo(peerId, stream);
-      return;
-    }
+  addScreenStream(stream: MediaStream, peerId: string): void {
+    if (this.closed || stream.getVideoTracks().length === 0) return;
+    const connection = this.peerConnection(peerId);
+    if (!connection) return;
+    const previous = this.screens.get(peerId);
+    if (previous?.stream === stream && previous.connection === connection) return;
+    if (previous) this.removeScreenStream(previous.stream, peerId);
+    const binding = { stream, connection };
+    this.screens.set(peerId, binding);
+    const onError = (error: unknown) => {
+      if (this.screens.get(peerId) !== binding) return;
+      this.removeScreenStream(stream, peerId);
+      console.warn('[heliwatch] не удалось добавить видеопоток', error);
+    };
     try {
-      const pending = this.room.addStream(stream, {
-        metadata: { kind: 'screen' },
-      });
-      void Promise.all(pending).catch((error: unknown) => {
-        console.warn('[heliwatch] не удалось добавить видеопоток', error);
-      });
+      const pending = this.room.addStream(stream, { target: peerId, metadata: { kind: 'screen' } });
+      void Promise.all(pending).then(() => {
+        // Добавление асинхронно: сняли доступ до прихода sender — повторяем remove.
+        if (this.screens.get(peerId)?.stream !== stream && this.peerConnection(peerId) === connection) {
+          this.removeScreenFrom(stream, peerId);
+        }
+      }).catch(onError);
     } catch (error) {
-      console.warn('[heliwatch] addStream видеопотока упал', error);
+      onError(error);
     }
   }
 
-  removeScreenStream(stream: MediaStream): void {
-    if (this.screenStream === stream) {
-      this.screenStream = null;
-    }
-    if (this.closed) {
-      return;
-    }
-    try {
-      // removeStream сам инициирует renegotiation на каждом соединении.
-      this.room.removeStream(stream);
-    } catch (error) {
-      console.warn('[heliwatch] не удалось убрать видеопоток', error);
+  removeScreenStream(stream: MediaStream, peerId?: string): void {
+    for (const id of peerId === undefined ? this.screens.keys() : [peerId]) {
+      const binding = this.screens.get(id);
+      if (binding?.stream !== stream) continue;
+      this.screens.delete(id);
+      if (this.peerConnection(id) === binding.connection) this.removeScreenFrom(stream, id);
     }
   }
 
@@ -354,116 +337,58 @@ class TrysteroChannel implements Channel {
     this.onMessage = null;
     this.onBlobMessage = null;
     this.onPeerStream = null;
-    this.micTrack = null;
-    this.micStream = null;
-    this.micSenders.clear();
-    this.screenStream = null;
+    for (const peerId of this.mics.keys()) this.removeVoiceStream(peerId);
+    this.screens.clear();
     void this.room.leave().catch(() => undefined);
   }
 
   // ---------- Микрофон ----------
 
-  private indexMicSenders(): void {
-    if (!this.micTrack) {
-      return;
-    }
+  private micSenderFor(mic: MicBinding): RTCRtpSender | undefined {
+    const senders = mic.connection.getSenders();
+    // При mute sender.track === null. Допускается только ранее проверенный
+    // sender именно этого микрофона; audio дорожка видео не подходит.
+    const sender = senders.find((item) => item.track === mic.track) ??
+      (mic.sender?.track === null && senders.includes(mic.sender) ? mic.sender : undefined);
+    mic.sender = sender;
+    return sender;
+  }
+
+  private replaceMicTrack(sender: RTCRtpSender | undefined, track: MediaStreamTrack | null): void {
+    void sender?.replaceTrack(track).catch((error: unknown) => {
+      console.warn('[heliwatch] replaceTrack микрофона не сработал', error);
+    });
+  }
+
+  private releaseMic(peerId: string, mic: MicBinding): void {
+    const next = this.mics.get(peerId);
+    // Позднее завершение addStream не должно снимать такой же поток с новой
+    // авторизованной привязки или работать по уже заменённому соединению.
+    if (this.peerConnection(peerId) !== mic.connection ||
+        (next?.connection === mic.connection && next.stream === mic.stream)) return;
+    const sender = this.micSenderFor(mic);
     try {
-      for (const [peerId, pc] of this.peerConnections()) {
-        const sender = pc.getSenders().find((item) => item.track === this.micTrack);
-        if (sender) {
-          this.micSenders.set(peerId, sender);
-        }
-      }
+      this.room.removeStream(mic.stream, { target: peerId });
     } catch (error) {
-      console.warn('[heliwatch] не удалось найти sender микрофона', error);
+      console.warn('[heliwatch] не удалось убрать микрофон', error);
     }
+    // В том числе закрываем sender, у которого уже был поставлен в очередь unmute.
+    this.replaceMicTrack(sender, null);
   }
 
-  private applyMicMuted(muted: boolean): void {
-    const track = this.micTrack;
-    if (!track) {
-      return;
-    }
-    for (const [peerId, pc] of this.peerConnections()) {
-      const sender = this.micSenderFor(peerId, pc);
-      if (!sender) {
-        continue;
-      }
-      // replaceTrack(null) — тишина без renegotiation; обратно — тот же трек.
-      void Promise.resolve(sender.replaceTrack(muted ? null : track)).catch((error: unknown) => {
-        console.warn('[heliwatch] replaceTrack микрофона не сработал', error);
-      });
-    }
-  }
-
-  private micSenderFor(peerId: string, pc: RTCPeerConnection): RTCRtpSender | null {
-    const cached = this.micSenders.get(peerId);
-    if (cached) {
-      return cached;
-    }
+  private removeScreenFrom(stream: MediaStream, peerId: string): void {
     try {
-      const senders = pc.getSenders();
-      const sender =
-        senders.find((item) => item.track === this.micTrack) ??
-        senders.find((item) => item.track?.kind === 'audio') ??
-        null;
-      if (sender) {
-        this.micSenders.set(peerId, sender);
-      }
-      return sender;
+      this.room.removeStream(stream, { target: peerId });
+    } catch (error) {
+      console.warn('[heliwatch] не удалось убрать видеопоток', error);
+    }
+  }
+
+  private peerConnection(peerId: string): RTCPeerConnection | undefined {
+    try {
+      return this.room.getPeers()[peerId];
     } catch {
-      return null;
-    }
-  }
-
-  private sendMicTo(peerId: string): void {
-    const stream = this.micStream;
-    if (!stream) {
-      return;
-    }
-    try {
-      // Поздний пир получает микрофон своим addStream — в рамках его соединения.
-      const pending = this.room.addStream(stream, {
-        target: peerId,
-        metadata: { kind: 'voice' },
-      });
-      void Promise.all(pending)
-        .then(() => {
-          if (this.closed) {
-            return;
-          }
-          this.indexMicSenders();
-          if (this.micMuted) {
-            this.applyMicMuted(true);
-          }
-        })
-        .catch((error: unknown) => {
-          console.warn('[heliwatch] микрофон для нового пира не добавлен', error);
-        });
-    } catch (error) {
-      console.warn('[heliwatch] getPeers недоступен', error);
-    }
-  }
-
-  private sendScreenTo(peerId: string, stream: MediaStream): void {
-    try {
-      const pending = this.room.addStream(stream, {
-        target: peerId,
-        metadata: { kind: 'screen' },
-      });
-      void Promise.all(pending).catch((error: unknown) => {
-        console.warn('[heliwatch] видеопоток для нового пира не добавлен', error);
-      });
-    } catch (error) {
-      console.warn('[heliwatch] getPeers недоступен для видеопотока', error);
-    }
-  }
-
-  private peerConnections(): Array<[string, RTCPeerConnection]> {
-    try {
-      return Object.entries(this.room.getPeers());
-    } catch {
-      return [];
+      return undefined;
     }
   }
 }

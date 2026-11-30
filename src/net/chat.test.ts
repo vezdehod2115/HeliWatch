@@ -42,6 +42,8 @@ describe('normalizeChatText', () => {
     expect(normalizeChatText('a\u0007b')).toBe('ab');
     const long = 'x'.repeat(CHAT_MAX_LENGTH + 500);
     expect(normalizeChatText(long)?.length).toBe(CHAT_MAX_LENGTH);
+    expect(normalizeChatText('a\rb')).toBe('a\nb');
+    expect(normalizeChatText(`${'x'.repeat(CHAT_MAX_LENGTH - 1)}😀`)).toBe('x'.repeat(CHAT_MAX_LENGTH - 1));
   });
 });
 

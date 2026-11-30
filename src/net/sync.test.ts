@@ -71,8 +71,26 @@ describe('planCorrection', () => {
     ).not.toBeNull();
   });
 
-  it('на паузе seek не нужен', () => {
-    expect(plan(local({ time: 20 }), remote({ playing: false }))).toEqual({ kind: 'pause' });
+  it('догоняет перемотку даже при паузе на обоих устройствах', () => {
+    const paused = remote({ playing: false, t: 42 });
+    expect(plan(local({ time: 20 }), paused)).toEqual({ kind: 'pause' });
+    expect(plan(local({ playing: false, time: 20 }), paused)).toEqual({ kind: 'seek', t: 42 });
+    expect(plan(local({ playing: false, time: 42.1 }), paused)).toBeNull();
+  });
+
+  it('восстанавливает скорость ведущего, даже если позиции уже совпали', () => {
+    expect(plan(local({ time: 13 }), remote({ rate: 1.5 }))).toEqual({ kind: 'rate', rate: 1.5 });
+    expect(plan(local({ playing: false, time: 10 }), remote({ playing: false, rate: 2 })))
+      .toEqual({ kind: 'rate', rate: 2 });
+  });
+
+  it('не ждёт cooldown перед первой коррекцией', () => {
+    expect(plan(local({ time: 20 }), remote(), { now: 1000 })).toEqual({ kind: 'seek', t: 10 });
+  });
+
+  it('не запускает заново короткий локальный файл, если ведущий уже за его концом', () => {
+    const ended = local({ time: 60, duration: 60, playing: false });
+    expect(plan(ended, remote({ t: 75 }))).toBeNull();
   });
 });
 
