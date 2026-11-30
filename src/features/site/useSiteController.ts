@@ -117,7 +117,7 @@ export function useSiteController(): SiteController {
     if (!url) {
       return false;
     }
-    setStatus((current) => ({ ...current, loading: true }));
+    setStatus((current) => ({ ...current, video: EMPTY_STATUS.video, loading: true }));
     await openSite(url);
     return true;
   }, []);

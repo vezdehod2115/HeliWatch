@@ -68,6 +68,8 @@ export interface SiteEvent {
   t?: string;
   event?: string;
   data?: unknown;
+  /** Идентификатор временного WebView поиска. Такие события не относятся к плееру. */
+  browseId?: string;
   [key: string]: unknown;
 }
 
@@ -78,9 +80,6 @@ export type NavAction =
   | 'stop'
   | 'back-capture-on'
   | 'back-capture-off'
-  /** Этап 8.2: сайт под строкой состояния в полноэкранном поиске. */
-  | 'browse-inset-on'
-  | 'browse-inset-off'
   | 'video-fullscreen-on'
   | 'video-fullscreen-off';
 

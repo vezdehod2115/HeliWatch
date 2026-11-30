@@ -4,7 +4,7 @@
  * Цепочка: кадр 16×16 → средний цвет в линейном пространстве → OKLCH-коррекция
  * (L 0.62–0.86, C ≥ 0.06, оттенок сохраняется, при C < 0.05 — мятный) →
  * проверка контраста к фону ≥ 4.5:1 → EMA-сглаживание → дедбенд ΔE < 4 →
- * не чаще 1.5 с → тёмные оттенки общего фонового градиента.
+ * не чаще 1.5 с → общая тёмная палитра фона и панелей.
  *
  * Фоллбэк `#6ff0c4` включается, когда кадра нет, видео на паузе, canvas
  * tainted, акцент выключен в настройках или комната закрыта. В PiP самплинг
@@ -453,7 +453,7 @@ function backgroundTone(base: Rgb, color: Rgb, weight: number): string {
   });
 }
 
-/** Меняются только цвета фона; токены кнопок, статусов и фокуса остаются фирменными. */
+/** Общие точки градиента, из которых CSS выводит оттенки фона и панелей. */
 export function accentCssVariables(accent: AccentColor): Record<string, string> {
   return {
     '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, accent.rgb, 0.22),
@@ -461,7 +461,7 @@ export function accentCssVariables(accent: AccentColor): Record<string, string> 
   };
 }
 
-/** Применить палитру фонового градиента к документу. */
+/** Применить базовую палитру поверхностей к документу. */
 export function applyAccentToDocument(accent: AccentColor): void {
   if (typeof document === 'undefined') {
     return;

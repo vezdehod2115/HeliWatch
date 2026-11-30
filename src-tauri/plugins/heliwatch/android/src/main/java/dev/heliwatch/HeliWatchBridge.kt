@@ -53,6 +53,8 @@ object HeliWatchBridge {
   private var activityRef: WeakReference<AppCompatActivity>? = null
   private var containerRef: HeliWatchContainer? = null
   private var siteRef: WebView? = null
+  private data class BrowsePage(val id: String, val view: WebView)
+  private var browsePage: BrowsePage? = null
   private var tauriRef: WebView? = null
   private var pluginRef: HeliWatchPlugin? = null
 
@@ -134,7 +136,7 @@ object HeliWatchBridge {
     tauriWebView.settings.mediaPlaybackRequiresUserGesture = false
     transparent(tauriWebView)
 
-    val site = SiteWebViewFactory.create(host, NativeBridge(::onPageMessage))
+    val site = SiteWebViewFactory.create(host, NativeBridge { onPageMessage(it) })
     siteRef = site
 
     val container = HeliWatchContainer(host, site, tauriWebView)
@@ -192,22 +194,55 @@ object HeliWatchBridge {
     }
     hookSource = source
     siteRef?.let { injectHook(it) }
+    browsePage?.view?.let { injectHook(it) }
     flushPending()
   }
 
-  fun loadUrl(rawUrl: String) {
+  fun loadUrl(rawUrl: String, browseId: String?, startBrowse: Boolean): Boolean {
     val url = rawUrl.trim()
-    if (url.isEmpty()) {
-      return
+    val scheme = Uri.parse(url).scheme?.lowercase()
+    if (browseId != null) {
+      if ((scheme != "http" && scheme != "https") || browseId.isBlank() || browseId.length > 64) return false
+      if (startBrowse && browsePage?.id != browseId && !beginBrowse(browseId)) return false
+      val page = browsePage?.takeIf { it.id == browseId } ?: return false
+      page.view.loadUrl(url)
+      return true
     }
-    val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
     if (scheme != "https" && scheme != "http" && scheme != "file") {
       emitError("Неподдерживаемый адрес: $url")
-      return
+      return false
     }
-    val site = siteRef ?: return
+    val site = siteRef ?: return false
     siteQuiescent = url == BLANK_SITE_URL
     site.loadUrl(url)
+    return true
+  }
+
+  private fun beginBrowse(id: String): Boolean {
+    val activity = activityRef?.get() ?: return false
+    val container = containerRef ?: return false
+    if (!SessionState.roomActive || SessionState.mode != "site" ||
+      activity.isInPictureInPictureMode || activity.isFinishing || activity.isDestroyed) return false
+    closeBrowsePage()
+    val view = SiteWebViewFactory.create(activity, NativeBridge { message ->
+      if (browsePage?.id == id) onPageMessage(message, id)
+    }, search = true)
+    if (!container.showBrowse(view, statusBarHeight())) {
+      view.destroy()
+      return false
+    }
+    browsePage = BrowsePage(id, view)
+    return true
+  }
+
+  private fun closeBrowsePage(id: String? = null) {
+    val page = browsePage ?: return
+    if (id != null && page.id != id) return
+    browsePage = null
+    containerRef?.hideBrowse(page.view)
+    page.view.stopLoading()
+    page.view.removeJavascriptInterface("HeliNative")
+    page.view.destroy()
   }
 
   /** The lower WebView survives React routes, so hiding it does not stop its media. */
@@ -227,9 +262,9 @@ object HeliWatchBridge {
     site.loadUrl(BLANK_SITE_URL)
   }
 
-  fun navigate(action: String) {
-    if (Looper.myLooper() != Looper.getMainLooper()) {
-      mainHandler.post { navigate(action) }
+  fun navigate(action: String, browseId: String?) {
+    if (browseId != null) {
+      if (action == "browse-close") closeBrowsePage(browseId)
       return
     }
     if (action == "video-fullscreen-on" || action == "video-fullscreen-off") {
@@ -246,15 +281,6 @@ object HeliWatchBridge {
       backCaptured = false
       return
     }
-    // Поиск: сайт под строкой состояния, иначе поисковая строка сайта скрыта.
-    if (action == "browse-inset-on") {
-      setSiteInset(true)
-      return
-    }
-    if (action == "browse-inset-off") {
-      setSiteInset(false)
-      return
-    }
     val site = siteRef ?: return
     if (siteQuiescent) return
     when (action) {
@@ -264,12 +290,6 @@ object HeliWatchBridge {
       "stop" -> site.stopLoading()
       else -> Log.w(TAG, "navigate: неизвестное действие $action")
     }
-  }
-
-  /** Сдвиг сайта под строку состояния в режиме полноэкранного поиска. */
-  fun setSiteInset(top: Boolean) {
-    val container = containerRef ?: return
-    container.setSiteInsetTop(if (top) statusBarHeight() else 0)
   }
 
   private fun isFullscreen() = (roomFullscreen && SessionState.roomActive) || containerRef?.isFullscreen == true
@@ -323,24 +343,24 @@ object HeliWatchBridge {
     return insets.systemWindowInsetTop
   }
 
-  fun runPageCommand(cmd: JSObject?) {
-    if (cmd == null) {
-      return
+  fun runPageCommand(cmd: JSObject?, browseId: String?) {
+    if (cmd == null) return
+    val name = cmd.optString("cmd")
+    val target = if (browseId != null) {
+      // У поискового окна только явное подтверждение. Управление и рамка — у плеера.
+      if (name != "confirmSelection") return
+      browsePage?.takeIf { it.id == browseId }?.view ?: return
+    } else {
+      if (name == "confirmSelection" || name == "setBrowse") return
+      siteRef ?: return
     }
-    if (Looper.myLooper() != Looper.getMainLooper()) {
-      mainHandler.post { runPageCommand(cmd) }
-      return
-    }
-    val site = siteRef ?: return
-    val on = cmd.optBoolean("on")
-    when (cmd.optString("cmd")) {
-      "setWindow" -> containerRef?.setSiteFrame(if (on) siteFrame(cmd, site) else null)
-      "setBrowse" -> if (on) containerRef?.setSiteFrame(null)
+    if (name == "setWindow") {
+      containerRef?.setSiteFrame(if (cmd.optBoolean("on")) siteFrame(cmd, target) else null)
     }
     val json = cmd.toString()
     val script =
       "(function(){try{return !!(window.__heliwatch&&window.__heliwatch.apply($json));}catch(e){return false;}})();"
-    site.evaluateJavascript(script, null)
+    target.evaluateJavascript(script, null)
   }
 
   private fun siteFrame(cmd: JSObject, site: WebView): Rect? {
@@ -373,18 +393,22 @@ object HeliWatchBridge {
     }
   }
 
+  private fun isCurrentSite(view: WebView) = view === siteRef || view === browsePage?.view
+  private fun isBlankSite(view: WebView) = view === siteRef && siteQuiescent
+
   fun onPageStarted(webView: WebView, url: String?) {
-    if (siteQuiescent && url != BLANK_SITE_URL) return
+    if (!isCurrentSite(webView) || (isBlankSite(webView) && url != BLANK_SITE_URL)) return
     emitNav(webView, url, loading = true)
   }
 
   fun onPageCommitVisible(webView: WebView, url: String?) {
-    if (siteQuiescent && url != BLANK_SITE_URL) return
+    if (!isCurrentSite(webView) || (isBlankSite(webView) && url != BLANK_SITE_URL)) return
     injectHook(webView)
   }
 
   fun onPageFinished(webView: WebView, url: String?) {
-    if (siteQuiescent) {
+    if (!isCurrentSite(webView)) return
+    if (isBlankSite(webView)) {
       if (url != BLANK_SITE_URL) return
       // Clear history after the blank navigation, so Back cannot resurrect the old player.
       webView.clearHistory()
@@ -394,10 +418,8 @@ object HeliWatchBridge {
   }
 
   fun onTitle(webView: WebView, title: String?) {
-    if (siteQuiescent || title.isNullOrBlank()) {
-      return
-    }
-    emitEvent(JSObject().apply {
+    if (!isCurrentSite(webView) || isBlankSite(webView) || title.isNullOrBlank()) return
+    emitSiteEvent(webView, JSObject().apply {
       put("t", "nav")
       put("url", webView.url ?: "")
       put("title", title)
@@ -407,9 +429,12 @@ object HeliWatchBridge {
     })
   }
 
-  fun onPageError(message: String?) {
-    if (siteQuiescent) return
-    emitError("Страница не загрузилась: ${message ?: "неизвестная ошибка"}")
+  fun onPageError(webView: WebView, message: String?) {
+    if (!isCurrentSite(webView) || isBlankSite(webView)) return
+    emitSiteEvent(webView, JSObject().apply {
+      put("t", "error")
+      put("message", "Страница не загрузилась: ${message ?: "неизвестная ошибка"}")
+    })
   }
 
   fun openExternal(uri: Uri): Boolean {
@@ -485,7 +510,8 @@ object HeliWatchBridge {
 
   fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
     val container = containerRef
-    if (siteQuiescent || container == null || activityRef?.get()?.isInPictureInPictureMode == true) {
+    if (siteQuiescent || container == null || container.isBrowsing ||
+      activityRef?.get()?.isInPictureInPictureMode == true) {
       callback.onCustomViewHidden()
       return
     }
@@ -653,6 +679,7 @@ object HeliWatchBridge {
       return
     }
     if (inPip) {
+      closeBrowsePage()
       TimerGuard.keepAlive()
       // Some Android versions deliver this callback before onPause.
       preparePipPlayback()
@@ -660,7 +687,6 @@ object HeliWatchBridge {
     // The site WebView owns the video in site mode; React owns it for files and streams.
     val siteMode = SessionState.mode == "site"
     containerRef?.setPipMode(inPip, keepReact = !siteMode)
-    if (inPip) setSiteInset(false)
     setSitePipClass(inPip)
     if (inPip) {
       val webView = if (siteMode) siteRef else tauriRef
@@ -728,13 +754,13 @@ object HeliWatchBridge {
     if (code != null && SessionState.roomActive && SessionState.code != code.trim()) return
     roomFullscreen = false
     resetPipPlayback(reportPause = false)
+    closeBrowsePage()
     closeSitePage()
     SessionState.reset()
     activityRef?.get()?.applicationContext?.let { SessionService.sync(it) }
     // Disable auto-entry and actions on all supported Android versions before dismissing PiP.
     pipRef?.apply()
     pipRef?.exit()
-    setSiteInset(false)
     setKeepScreenOn(false)
     setSitePipClass(false)
     if (containerRef?.isFullscreen == true) hideFullscreen() else updateFullscreenUi()
@@ -888,7 +914,7 @@ object HeliWatchBridge {
           hideFullscreen()
           return
         }
-        if (backCaptured || roomFullscreen) {
+        if (backCaptured || roomFullscreen || browsePage != null) {
           // Панель React открыта: отдаём back ей, историю сайта не трогаем.
           emitEvent(JSObject().apply {
             put("t", "back-overlay")
@@ -925,11 +951,14 @@ object HeliWatchBridge {
 
   private fun injectHook(webView: WebView) {
     val source = hookSource ?: return
-    val script = PageHook.wrap(source)
+    if (!isCurrentSite(webView)) return
+    val search = webView === browsePage?.view
+    val script = PageHook.wrap("window.__heliwatchSearch = $search;\n$source")
     webView.evaluateJavascript(script) { result ->
+      if (!isCurrentSite(webView)) return@evaluateJavascript
       val ok = result == "\"ok\"" || result == "\"already\""
-      if (ok && activityRef?.get()?.isInPictureInPictureMode == true) setSitePipClass(true)
-      emitEvent(JSObject().apply {
+      if (!search && ok && activityRef?.get()?.isInPictureInPictureMode == true) setSitePipClass(true)
+      emitSiteEvent(webView, JSObject().apply {
         put("t", "hook")
         put("ready", ok)
         put("href", webView.url ?: "")
@@ -937,26 +966,36 @@ object HeliWatchBridge {
     }
   }
 
-  private fun onPageMessage(message: JSONObject) {
-    if (siteQuiescent) return
+  private fun onPageMessage(message: JSONObject, browseId: String? = null) {
+    if (browseId == null && siteQuiescent) return
     val type = message.optString("t")
-    if (type.isEmpty() || type.length > 32) {
-      return
-    }
+    if (type.isEmpty() || type.length > 32) return
+    if (browseId != null && type != "hook-ready" && type != "selection" &&
+      !(type == "video" && message.optString("event") == "selected")) return
     emitEvent(JSObject().apply {
       put("t", "page")
       put("event", type)
       put("data", message)
+      if (browseId != null) put("browseId", browseId)
     })
   }
 
+  private fun emitSiteEvent(view: WebView, payload: JSObject) {
+    if (view !== siteRef) {
+      val page = browsePage?.takeIf { it.view === view } ?: return
+      payload.put("browseId", page.id)
+    }
+    emitEvent(payload)
+  }
+
   private fun emitNav(webView: WebView, url: String?, loading: Boolean) {
-    emitEvent(JSObject().apply {
+    val blank = isBlankSite(webView)
+    emitSiteEvent(webView, JSObject().apply {
       put("t", "nav")
       put("url", url ?: webView.url ?: "")
-      put("title", if (siteQuiescent) "" else webView.title ?: "")
-      put("canGoBack", !siteQuiescent && webView.canGoBack())
-      put("canGoForward", !siteQuiescent && webView.canGoForward())
+      put("title", if (blank) "" else webView.title ?: "")
+      put("canGoBack", !blank && webView.canGoBack())
+      put("canGoForward", !blank && webView.canGoForward())
       put("loading", loading)
     })
   }

@@ -6,15 +6,14 @@ import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
-/**
- * Создание WebView сайта: мобильный Chrome-UA, куки, автоплей, файлы.
- * Это единственный WebView, в который добавляется JavascriptInterface.
- */
+/** WebView сайта: мобильный UA, куки и ограниченный мост к приложению. */
 object SiteWebViewFactory {
-  fun create(activity: Activity, bridge: NativeBridge): WebView {
+  fun create(activity: Activity, bridge: NativeBridge, search: Boolean = false): WebView {
     val webView = WebView(activity)
-    webView.setBackgroundColor(Color.TRANSPARENT)
+    webView.setBackgroundColor(if (search) Color.BLACK else Color.TRANSPARENT)
     webView.isFocusable = true
     webView.isFocusableInTouchMode = true
     webView.overScrollMode = android.view.View.OVER_SCROLL_NEVER
@@ -23,10 +22,10 @@ object SiteWebViewFactory {
       javaScriptEnabled = true
       domStorageEnabled = true
       databaseEnabled = true
-      mediaPlaybackRequiresUserGesture = false
+      mediaPlaybackRequiresUserGesture = search
       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-      allowFileAccess = true
-      allowContentAccess = true
+      allowFileAccess = !search
+      allowContentAccess = !search
       javaScriptCanOpenWindowsAutomatically = false
       setSupportMultipleWindows(false)
       useWideViewPort = true
@@ -44,9 +43,13 @@ object SiteWebViewFactory {
       setAcceptThirdPartyCookies(webView, true)
     }
 
+    if (search && WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+      // Muting the whole WebView also covers players inside cross-origin frames.
+      WebViewCompat.setAudioMuted(webView, true)
+    }
     webView.addJavascriptInterface(bridge, "HeliNative")
-    webView.webViewClient = SiteWebViewClient()
-    webView.webChromeClient = SiteChromeClient(activity)
+    webView.webViewClient = SiteWebViewClient(search)
+    webView.webChromeClient = SiteChromeClient(activity, search)
 
     return webView
   }

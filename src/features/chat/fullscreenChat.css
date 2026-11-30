@@ -18,9 +18,9 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border: 1px solid rgb(157 191 183 / 0.4);
+  border: 1px solid var(--hw-surface-line);
   border-radius: var(--radius-hw-xs);
-  background: rgb(4 24 22 / 0.94);
+  background: var(--hw-surface-inset);
   color: #e9fffa;
   font-size: 12px;
 }

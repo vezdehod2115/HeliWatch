@@ -68,18 +68,17 @@
 .hw-screen,
 .hw-app--room:is(.hw-app--local, .hw-app--stream):not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing),
 .hw-room-backdrop {
-  background-color: var(--color-hw-bg);
+  background-color: var(--hw-ambient-end);
   background-image: var(--hw-app-gradient);
 }
 
 .hw-panel {
   pointer-events: auto;
-  background: linear-gradient(155deg, rgb(13 46 42 / 0.94), rgb(5 25 23 / 0.92));
-  border: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line);
   box-shadow:
     var(--shadow-hw-panel),
     inset 0 1px 0 rgb(255 255 255 / 0.05);
-  backdrop-filter: blur(18px) saturate(1.15);
 }
 
 .hw-topbar {
@@ -205,8 +204,8 @@
   height: 40px;
   padding: 0 12px;
   border-radius: var(--radius-hw-xs);
-  background: rgb(2 16 15 / 0.72);
-  border: 1px solid rgb(var(--hw-accent-rgb) / 0.12);
+  background: var(--hw-surface-inset);
+  border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-ink);
   font-size: 14px;
   outline: none;
@@ -414,8 +413,8 @@
   justify-content: center;
   gap: 6px;
   border-radius: var(--radius-hw-sm);
-  border: 1px solid var(--color-hw-line);
-  background: rgb(2 18 16 / 0.5);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-inset);
   color: var(--color-hw-muted);
   font-size: 13px;
   font-weight: 600;
@@ -428,7 +427,7 @@
 .hw-tbtn:active {
   transform: scale(0.97);
   color: var(--color-hw-accent);
-  border-color: var(--color-hw-line-strong);
+  border-color: var(--hw-surface-line-strong);
 }
 
 .hw-play {
@@ -675,8 +674,8 @@
 
 .hw-card {
   border-radius: var(--radius-hw-lg);
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(160deg, rgb(13 46 42 / 0.72), rgb(5 25 23 / 0.72));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
   padding: 12px;
   display: flex;
@@ -711,8 +710,8 @@
   height: 46px;
   padding: 0 14px;
   border-radius: 14px;
-  background: rgb(2 16 15 / 0.78);
-  border: 1px solid rgb(var(--hw-accent-rgb) / 0.14);
+  background: var(--hw-surface-inset);
+  border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-ink);
   font-size: 14px;
   outline: none;
@@ -964,8 +963,8 @@
     calc(var(--hw-safe-left) + 8px);
   padding: 6px 8px;
   border-radius: var(--radius-hw-lg);
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(155deg, rgb(13 46 42 / 0.94), rgb(5 25 23 / 0.92));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
   display: flex;
   flex-direction: column;
@@ -1152,8 +1151,8 @@
   max-width: 280px;
   padding: 16px;
   border-radius: var(--radius-hw-lg);
-  border: 1px solid var(--color-hw-line);
-  background: rgb(3 20 18 / 0.9);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
   display: flex;
   flex-direction: column;
@@ -1180,7 +1179,8 @@
 
 /* ---------- Локальный плеер ---------- */
 
-.hw-player {
+.hw-player,
+.hw-streamplayer {
   position: relative;
   flex: 1;
   min-height: 0;
@@ -1190,6 +1190,15 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Только рамка окна; видео внутри само рисует нейтральные поля. */
+.hw-app--room:not(.hw-app--fullscreen, .hw-app--pip, .hw-app--browsing)
+  :is(.hw-player, .hw-streamplayer) {
+  margin: 4px calc(var(--hw-safe-right) + 8px) 4px calc(var(--hw-safe-left) + 8px);
+  border: 2px solid var(--hw-surface-line);
+  border-radius: var(--radius-hw-sm);
+  background: var(--hw-app-gradient);
 }
 
 .hw-video {
@@ -1212,8 +1221,8 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: rgb(6 32 29 / 0.72);
-  border: 1px solid var(--color-hw-line-strong);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line-strong);
   color: var(--color-hw-accent);
   box-shadow: var(--shadow-hw-glow);
   pointer-events: auto;
@@ -1229,8 +1238,8 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgb(3 20 18 / 0.72);
-  border: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-muted);
   font-size: 11px;
   pointer-events: auto;
@@ -1253,8 +1262,8 @@
   max-width: 300px;
   padding: 22px 18px;
   border-radius: var(--radius-hw-lg);
-  border: 1px solid var(--color-hw-line);
-  background: rgb(4 24 22 / 0.92);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   text-align: center;
 }
 
@@ -1347,8 +1356,8 @@
   width: min(100%, 320px);
   padding: 20px 18px;
   border-radius: var(--radius-hw-lg);
-  border: 1px solid var(--color-hw-line);
-  background: rgb(7 31 28 / 0.98);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
   display: flex;
   flex-direction: column;
@@ -1437,10 +1446,9 @@
   padding: 5px 6px;
   border-radius: 999px;
   pointer-events: auto;
-  background: linear-gradient(155deg, rgb(13 46 42 / 0.95), rgb(5 25 23 / 0.93));
-  border: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line);
   box-shadow: var(--shadow-hw-panel);
-  backdrop-filter: blur(18px) saturate(1.15);
 }
 
 .hw-mic {
@@ -1567,8 +1575,8 @@
   gap: 2px;
   padding: 5px 6px;
   border-radius: var(--radius-hw-md);
-  background: rgb(7 31 28 / 0.98);
-  border: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line);
   box-shadow: var(--shadow-hw-panel);
   animation: hw-pop var(--duration-fast) var(--ease-hw);
 }
@@ -1608,6 +1616,17 @@
   border-bottom: 1px solid var(--color-hw-line);
   backdrop-filter: blur(20px) saturate(1.1);
   animation: hw-chat-in var(--duration-base) var(--ease-hw);
+}
+
+@supports (color: color-mix(in srgb, white, black)) {
+  .hw-chatpanel {
+    --hw-chat-coverage: calc(var(--hw-chat-alpha, 0.92) * 100%);
+    background: linear-gradient(
+      var(--hw-gradient-angle),
+      color-mix(in srgb, var(--hw-surface-start) var(--hw-chat-coverage), transparent),
+      color-mix(in srgb, var(--hw-surface-end) var(--hw-chat-coverage), transparent)
+    );
+  }
 }
 
 .hw-chathead {
@@ -1810,8 +1829,8 @@
   max-height: 92px;
   padding: 8px 11px;
   border-radius: 16px;
-  border: 1px solid var(--color-hw-line);
-  background: rgb(3 20 18 / 0.7);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-inset);
   color: var(--color-hw-ink);
   font-size: 12.5px;
   line-height: 1.35;
@@ -2122,7 +2141,7 @@
   align-items: center;
   gap: 6px;
   padding: 8px 10px calc(8px + var(--hw-safe-bottom));
-  background: linear-gradient(180deg, rgb(4 18 16 / 0), rgb(4 18 16 / 0.88) 62%);
+  background: linear-gradient(180deg, transparent, rgb(0 0 0 / 0.86) 8px);
   color: #eaf7f2;
   font-size: 12px;
   line-height: 1.3;
@@ -2164,14 +2183,6 @@
 
 /* ==================== Этап 5: стрим файла хоста ==================== */
 
-/*
- * Режим B: видео хоста приходит зрителям MediaStream-треком. Визуально это
- * тот же чёрный плеер, что и локальный файл, но без выбора файла и перемотки.
- */
-.hw-app--stream .hw-mid {
-  background: #000;
-}
-
 .hw-streambar {
   flex: none;
   display: flex;
@@ -2180,8 +2191,8 @@
   margin: 0 calc(var(--hw-safe-right) + 10px) 2px calc(var(--hw-safe-left) + 10px);
   padding: 6px 10px;
   border-radius: 999px;
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(155deg, rgb(13 46 42 / 0.95), rgb(5 25 23 / 0.93));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   color: var(--color-hw-muted);
   font-size: 11px;
   pointer-events: none;
@@ -2220,18 +2231,6 @@
   color: #ffd9dd;
 }
 
-.hw-streamplayer {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  pointer-events: auto;
-  background: #000;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .hw-streamplayer-wait {
   position: absolute;
   inset: 0;
@@ -2242,7 +2241,7 @@
   gap: 8px;
   padding: 24px 20px;
   text-align: center;
-  background: radial-gradient(circle at 50% 42%, rgb(9 44 39 / 0.9), rgb(2 12 11 / 0.97));
+  background: var(--hw-surface-gradient);
   color: var(--color-hw-muted);
   font-size: 11.5px;
 }
@@ -2281,8 +2280,8 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgb(3 20 18 / 0.72);
-  border: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-muted);
   font-size: 11px;
   pointer-events: none;
@@ -2310,6 +2309,7 @@
 
 /* В PiP служебные полосы не нужны: остаётся видео и строка сообщения. */
 .hw-app--pip .hw-streambar,
+.hw-app--pip .hw-streamplayer-wait,
 .hw-app--pip .hw-streamplayer-bar {
   display: none;
 }
@@ -2549,8 +2549,8 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-hw-md);
-  border: 1px solid var(--color-hw-line-strong);
-  background: rgb(7 38 34 / 0.94);
+  border: 1px solid var(--hw-surface-line-strong);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
 }
 
@@ -2600,8 +2600,8 @@
   gap: 10px;
   padding: 14px;
   border-radius: var(--radius-hw-xl);
-  border: 1px solid var(--color-hw-line-strong);
-  background: linear-gradient(160deg, #0d322d, #051b19);
+  border: 1px solid var(--hw-surface-line-strong);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
 }
 
@@ -2773,8 +2773,8 @@
     calc(var(--hw-safe-left) + 10px);
   padding: 8px 10px;
   border-radius: var(--radius-hw-lg);
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(155deg, rgb(13 46 42 / 0.9), rgb(5 25 23 / 0.86));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
 }
 
@@ -2817,8 +2817,8 @@
   gap: 10px;
   padding: 11px 12px;
   border-radius: var(--radius-hw-md);
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(160deg, rgb(13 46 42 / 0.8), rgb(5 25 23 / 0.78));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   color: var(--color-hw-accent);
   text-align: left;
   min-width: 0;
@@ -3007,8 +3007,8 @@
   gap: 10px;
   padding: 10px 12px;
   border-radius: var(--radius-hw-md);
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(160deg, rgb(13 46 42 / 0.72), rgb(5 25 23 / 0.7));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   color: var(--color-hw-ink);
   text-align: left;
 }
@@ -3188,8 +3188,8 @@
   gap: 2px;
   padding: 11px 12px;
   border-radius: var(--radius-hw-md);
-  border: 1px solid var(--color-hw-line);
-  background: linear-gradient(160deg, rgb(13 46 42 / 0.72), rgb(5 25 23 / 0.7));
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
 }
 
 .hw-stat span {
@@ -3509,7 +3509,7 @@
   aspect-ratio: 16 / 9;
   margin: 4px auto;
   border-radius: 18px;
-  border: 1px solid var(--color-hw-line-strong);
+  border: 1px solid var(--hw-surface-line);
   overflow: hidden;
   pointer-events: auto;
   display: flex;
@@ -3520,16 +3520,17 @@
 }
 
 .hw-videowindow.is-empty {
-  background: rgb(2 16 15 / 0.55);
+  background: var(--hw-surface-gradient);
   border-style: dashed;
 }
 
 .hw-videowindow.is-found {
+  /* Кадр из нативного WebView виден насквозь, без цветной плёнки. */
   background: transparent;
 }
 
 .hw-videowindow.has-controls {
-  border-color: rgb(var(--hw-accent-rgb) / 0.55);
+  border-color: var(--hw-surface-line-strong);
 }
 
 /*
@@ -3551,12 +3552,20 @@
   box-shadow: none;
 }
 
+.hw-app--fullscreen {
+  --hw-surface-gradient: var(--hw-player-fullscreen-gradient);
+}
+
 .hw-videowindow.is-fullscreen .hw-videowindow-controls {
-  padding-bottom: calc(8px + var(--hw-safe-bottom));
+  left: calc(var(--hw-safe-left) + 8px);
+  right: calc(var(--hw-safe-right) + 8px);
+  bottom: calc(var(--hw-safe-bottom) + 8px);
+  max-width: 560px;
+  margin-inline: auto;
 }
 
 .hw-videowindow.is-fullscreen .hw-videowindow-top {
-  padding: calc(8px + var(--hw-safe-top)) calc(10px + var(--hw-safe-right)) 16px
+  padding: calc(8px + var(--hw-safe-top)) calc(10px + var(--hw-safe-right)) 8px
     calc(10px + var(--hw-safe-left));
 }
 
@@ -3578,8 +3587,8 @@
   width: 38px;
   height: 38px;
   border-radius: 999px;
-  background: rgb(4 24 22 / 0.9);
-  border: 1px solid var(--color-hw-line-strong);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line-strong);
   color: var(--color-hw-ink);
   box-shadow: var(--shadow-hw-panel);
   pointer-events: auto;
@@ -3653,14 +3662,18 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px 16px;
-  background: linear-gradient(180deg, rgb(2 14 13 / 0.72), transparent);
+  padding: 8px 10px;
   pointer-events: none;
 }
 
 .hw-videowindow-title {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  margin-right: auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3677,8 +3690,8 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 999px;
-  background: rgb(2 14 13 / 0.7);
-  border: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-accent);
   font-size: 10.5px;
   font-weight: 700;
@@ -3692,22 +3705,24 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: rgb(6 32 29 / 0.78);
-  border: 1px solid var(--color-hw-line-strong);
+  background: var(--hw-surface-gradient);
+  border: 1px solid var(--hw-surface-line-strong);
   color: var(--color-hw-accent);
   box-shadow: var(--shadow-hw-glow);
 }
 
 .hw-videowindow-controls {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 22px 10px 8px;
-  background: linear-gradient(0deg, rgb(2 14 13 / 0.94), rgb(2 14 13 / 0.55) 60%, transparent);
+  padding: 6px 8px 5px;
+  border-radius: var(--radius-hw-xs);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-gradient);
   pointer-events: auto;
 }
 
@@ -3759,7 +3774,7 @@
 .hw-videowindow-hint {
   margin-left: auto;
   font-size: 10px;
-  color: rgb(234 247 242 / 0.5);
+  color: var(--color-hw-dim);
 }
 
 /* ---------- Комната: видео сверху, чат под ним (этап 8.1) ---------- */
@@ -3900,8 +3915,8 @@
   gap: 4px;
   padding: 5px 6px;
   border-radius: var(--radius-hw-sm);
-  border: 1px solid rgb(var(--hw-accent-rgb) / 0.1);
-  background: rgb(2 18 16 / 0.5);
+  border: 1px solid var(--hw-surface-line);
+  background: var(--hw-surface-inset);
 }
 
 .hw-queue-row.is-active {

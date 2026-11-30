@@ -1,4 +1,5 @@
 import pipPlaybackSource from './inject/pip-playback.js?raw';
+import qualitySource from './inject/site-quality.js?raw';
 import hookSource from './inject/site-hook.js?raw';
 import type { NavAction, SiteEvent } from '../features/site/types';
 import { callPlugin, isNativeRuntime, onSiteEvent } from './nativeBridge';
@@ -16,7 +17,7 @@ export const YOUTUBE_URL = 'https://m.youtube.com/';
 export type SiteUnlisten = () => void;
 
 /** Первый старт: отдаём Kotlin исходник инжекта. Вызывается один раз за сессию. */
-export async function initSite(hook: string = `${pipPlaybackSource}\n${hookSource}`): Promise<boolean> {
+export async function initSite(hook: string = `${pipPlaybackSource}\n${qualitySource}\n${hookSource}`): Promise<boolean> {
   const result = await callPlugin<{ ok?: boolean }>('site_init', { hook });
   return result?.ok === true;
 }
@@ -49,12 +50,18 @@ export async function setSiteVolume(volume: number): Promise<void> {
   await callPlugin('site_cmd', { cmd: { cmd: 'setVolume', volume } });
 }
 
-/**
- * Режим поиска: сдвинуть сайт под строку состояния, чтобы шапка сайта
- * (поиск YouTube/Google) не пряталась за часами и батареей.
- */
-export async function setBrowseInset(on: boolean): Promise<void> {
-  await navigateSite(on ? 'browse-inset-on' : 'browse-inset-off');
+/** Поиск загружается отдельно и никогда не навигирует WebView плеера. */
+export async function openBrowseSite(browseId: string, url: string, startBrowse = false): Promise<boolean> {
+  const result = await callPlugin<{ ok: boolean }>('site_load', { browseId, url, startBrowse });
+  return result?.ok === true;
+}
+
+export async function closeBrowseSite(browseId: string): Promise<void> {
+  await callPlugin('site_nav', { action: 'browse-close', browseId });
+}
+
+export async function confirmBrowseSite(browseId: string, href: string): Promise<void> {
+  await callPlugin('site_cmd', { browseId, cmd: { cmd: 'confirmSelection', href } });
 }
 
 /** Иммерсивный просмотр, не пересоздающий WebView или плеер. */

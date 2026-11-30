@@ -13,7 +13,7 @@ import android.webkit.WebViewClient
  * и продублирован на onPageFinished — для страниц, где первый колбэк не пришёл.
  * Сам скрипт идемпотентен.
  */
-class SiteWebViewClient : WebViewClient() {
+class SiteWebViewClient(private val search: Boolean) : WebViewClient() {
   override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
     HeliWatchBridge.onPageStarted(view, url)
   }
@@ -32,10 +32,9 @@ class SiteWebViewClient : WebViewClient() {
   ): Boolean {
     val uri = request.url
     val scheme = uri.scheme?.lowercase()
-    if (scheme == "http" || scheme == "https" || scheme == "file") {
-      return false
-    }
-    return !HeliWatchBridge.openExternal(uri)
+    if (scheme == "http" || scheme == "https" || (!search && scheme == "file")) return false
+    // Переход на внешнее приложение не должен сворачивать комнату из поиска.
+    return search || !HeliWatchBridge.openExternal(uri)
   }
 
   override fun onReceivedError(
@@ -44,7 +43,7 @@ class SiteWebViewClient : WebViewClient() {
     error: WebResourceError,
   ) {
     if (request.isForMainFrame) {
-      HeliWatchBridge.onPageError(error.description?.toString())
+      HeliWatchBridge.onPageError(view, error.description?.toString())
     }
   }
 }

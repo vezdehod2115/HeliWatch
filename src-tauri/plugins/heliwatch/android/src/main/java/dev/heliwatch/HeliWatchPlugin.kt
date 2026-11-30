@@ -49,11 +49,11 @@ class HeliWatchPlugin(
   fun hasSiteListener(): Boolean = hasListener(EVENT)
 
   @Command
-  fun siteInit(invoke: Invoke) {
+  fun siteInit(invoke: Invoke) = onMain(invoke) {
     val hook = invoke.getArgs().getString("hook", null)
     if (hook.isNullOrBlank()) {
       invoke.reject("site_init: пустой hook")
-      return
+      return@onMain
     }
     HeliWatchBridge.setHookSource(hook)
     invoke.resolve(JSObject().put("ok", true))
@@ -61,29 +61,32 @@ class HeliWatchPlugin(
 
   @Command
   fun siteLoad(invoke: Invoke) = onMain(invoke) {
-    val url = invoke.getArgs().getString("url", null)
+    val args = invoke.getArgs()
+    val url = args.getString("url", null)
     if (url.isNullOrBlank()) {
       invoke.reject("site_load: пустой url")
       return@onMain
     }
-    HeliWatchBridge.loadUrl(url)
-    invoke.resolve()
+    val ok = HeliWatchBridge.loadUrl(url, args.getString("browseId", null), args.optBoolean("startBrowse"))
+    invoke.resolve(JSObject().put("ok", ok))
   }
 
   @Command
-  fun siteNav(invoke: Invoke) {
-    val action = invoke.getArgs().getString("action", null)
+  fun siteNav(invoke: Invoke) = onMain(invoke) {
+    val args = invoke.getArgs()
+    val action = args.getString("action", null)
     if (action.isNullOrBlank()) {
       invoke.reject("site_nav: пустое действие")
-      return
+      return@onMain
     }
-    HeliWatchBridge.navigate(action)
+    HeliWatchBridge.navigate(action, args.getString("browseId", null))
     invoke.resolve()
   }
 
   @Command
-  fun siteCmd(invoke: Invoke) {
-    HeliWatchBridge.runPageCommand(invoke.getArgs().getJSObject("cmd"))
+  fun siteCmd(invoke: Invoke) = onMain(invoke) {
+    val args = invoke.getArgs()
+    HeliWatchBridge.runPageCommand(args.getJSObject("cmd"), args.getString("browseId", null))
     invoke.resolve()
   }
 

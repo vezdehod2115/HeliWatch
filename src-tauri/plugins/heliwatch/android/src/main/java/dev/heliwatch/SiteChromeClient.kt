@@ -12,16 +12,21 @@ import android.webkit.WebView
 /** Fullscreen-видео, системный пикер файла, микрофон и консоль сайта. */
 class SiteChromeClient(
   private val context: Context,
+  private val search: Boolean,
 ) : WebChromeClient() {
   override fun onShowFileChooser(
     webView: WebView,
     filePathCallback: ValueCallback<Array<android.net.Uri>>,
     fileChooserParams: FileChooserParams,
   ): Boolean {
-    return HeliWatchBridge.showFileChooser(filePathCallback, fileChooserParams)
+    return !search && HeliWatchBridge.showFileChooser(filePathCallback, fileChooserParams)
   }
 
   override fun onPermissionRequest(request: PermissionRequest) {
+    if (search) {
+      request.deny()
+      return
+    }
     val wantsAudio = request.resources.any {
       it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
     }
@@ -34,11 +39,11 @@ class SiteChromeClient(
   }
 
   override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-    HeliWatchBridge.showFullscreen(view, callback)
+    if (search) callback.onCustomViewHidden() else HeliWatchBridge.showFullscreen(view, callback)
   }
 
   override fun onHideCustomView() {
-    HeliWatchBridge.hideFullscreen()
+    if (!search) HeliWatchBridge.hideFullscreen()
   }
 
   override fun onCreateWindow(

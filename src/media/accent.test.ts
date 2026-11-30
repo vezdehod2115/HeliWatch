@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ACCENT_C_MIN,
   ACCENT_DEADBAND,
@@ -13,6 +13,7 @@ import {
   FALLBACK_ACCENT,
   accentCssVariables,
   accentFromSiteFrame,
+  applyAccentToDocument,
   averageFrameColor,
   contrastRatio,
   correctAccent,
@@ -104,7 +105,7 @@ describe('акцент: события и CSS', () => {
     expect(accentFromSiteFrame(undefined)).toEqual({ rgb: null, tainted: false });
   });
 
-  it('меняет только две точки фонового градиента и возвращает мятную палитру', () => {
+  it('меняет общие точки фона и панелей, а не фирменный цвет действий', () => {
     expect(accentCssVariables(FALLBACK_ACCENT)).toEqual({
       '--hw-ambient-start': '#1f3e39',
       '--hw-ambient-end': '#0a1619',
@@ -113,6 +114,27 @@ describe('акцент: события и CSS', () => {
     const blue = accentCssVariables(correctAccent({ r: 30, g: 60, b: 220 }));
     expect(red['--hw-ambient-start']).not.toBe(blue['--hw-ambient-start']);
     expect(red['--hw-ambient-end']).not.toBe(blue['--hw-ambient-end']);
+  });
+
+  it('пишет одну палитру в документ, не сбрасывая её при входе и выходе из PiP', () => {
+    const setProperty = vi.fn();
+    vi.stubGlobal('document', { documentElement: { style: { setProperty } } });
+    try {
+      const controller = new AccentController({ apply: applyAccentToDocument });
+      controller.push({ r: 230, g: 45, b: 28 }, 1000);
+      expect(controller.currentAccent.hex).not.toBe(ACCENT_FALLBACK);
+      expect(setProperty.mock.calls).toEqual(Object.entries(accentCssVariables(controller.currentAccent)));
+
+      setProperty.mockClear();
+      controller.setPip(true);
+      controller.setPip(false);
+      expect(setProperty).not.toHaveBeenCalled();
+
+      controller.setEnabled(false);
+      expect(setProperty.mock.calls).toEqual(Object.entries(accentCssVariables(FALLBACK_ACCENT)));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('обе точки градиента читаются даже с приглушённым текстом', () => {

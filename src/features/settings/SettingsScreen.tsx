@@ -143,9 +143,9 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
           >
             <Icon name="broadcast" size={16} />
             <span>
-              <strong>Динамический фон</strong>
+              <strong>Динамическая тема</strong>
               <small>
-                Градиент приложения берёт цвет из видео. Без кадра используется мятный фон.
+                Цвет из кадра меняет градиент фона, панелей и плеера. Без кадра тема мятная.
               </small>
             </span>
           </button>

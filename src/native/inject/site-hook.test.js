@@ -16,8 +16,8 @@ class Target {
     this.listeners.set(type, (this.listeners.get(type) ?? []).filter((entry) => entry.listener !== listener));
   }
 
-  emit(type) {
-    const event = { type, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+  emit(type, target) {
+    const event = { type, target, preventDefault: vi.fn(), stopPropagation: vi.fn() };
     for (const { listener } of this.listeners.get(type) ?? []) {
       listener(event);
     }
@@ -63,7 +63,7 @@ function video(properties = {}) {
 
 // Исполняем тот же raw-скрипт, который Kotlin загружает в WebView, а команды
 // и события проверяем через публичный API и HeliNative, не через внутренние функции.
-function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], viewport, dpr } = {}) {
+function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], viewport, dpr, search = false } = {}) {
   const messages = [];
   const location = new URL(href);
   const document = Object.assign(new Target(), {
@@ -72,12 +72,13 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     documentElement: element(),
     body: element(),
     head: element(),
-    querySelectorAll: (selector) => selector === 'video' ? videos : [],
+    querySelectorAll: (selector) => selector === 'video' || selector === 'video,audio' ? videos : [],
     createElement: () => element({ getContext: () => null }),
   });
   const window = Object.assign(new Target(), {
     innerWidth: 400,
     innerHeight: 800,
+    __heliwatchSearch: search,
     visualViewport: viewport,
     devicePixelRatio: dpr,
     getComputedStyle: (node) => ({ opacity: '1', visibility: 'visible', ...node.computedStyle }),
@@ -116,6 +117,20 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('выбор ролика через site-hook', () => {
+  it('независимый WebView сразу ищет варианты и оставляет предпросмотр без звука', () => {
+    const clip = video({ tagName: 'VIDEO' });
+    const page = load({ videos: [clip], search: true });
+    expect(clip.muted).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(page.availability()).toMatchObject({ selectable: true, href: page.location.href });
+    clip.muted = false;
+    page.document.emit('volumechange', clip);
+    expect(clip.muted).toBe(true);
+    expect(page.confirm()).toBe(true);
+    expect(page.selected()).toHaveLength(1);
+    expect(clip.muted).toBe(true);
+  });
+
   it('не принимает autoplay, касание или drag за подтверждение и не отменяет прокрутку', () => {
     const clip = video({ muted: true });
     const page = load({ videos: [clip] });

@@ -4,7 +4,8 @@
  * Здесь же живут переменные для анимаций и безопасных зон экрана.
  * Тема меняется в одном месте — этот файл.
  *
- * Кадр видео меняет только `--hw-ambient-*`; элементы управления не перекрашиваются.
+ * Кадр видео задаёт общую палитру поверхностей через `--hw-ambient-*`.
+ * Акцент действий, цвета текста, фокуса и статусов остаются фирменными.
  */
 @import 'tailwindcss';
 
@@ -26,7 +27,15 @@
   /* Мятная палитра до первого кадра и в WebView без @property. */
   --hw-ambient-start: #1f3e39;
   --hw-ambient-end: #0a1619;
-  --hw-app-gradient: linear-gradient(155deg, var(--hw-ambient-start), var(--hw-ambient-end));
+  --hw-gradient-angle: 155deg;
+  --hw-app-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
+  --hw-surface-start: var(--hw-ambient-start);
+  --hw-surface-end: var(--hw-ambient-end);
+  --hw-surface-inset: var(--hw-ambient-end);
+  --hw-surface-line: var(--hw-ambient-start);
+  --hw-surface-line-strong: var(--color-hw-line-strong);
+  --hw-surface-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-surface-start), var(--hw-surface-end));
+  --hw-player-fullscreen-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
   --hw-accent-rgb: 111 240 196;
   --hw-accent: rgb(var(--hw-accent-rgb));
   --hw-accent-soft: rgb(var(--hw-accent-rgb) / 0.12);
@@ -42,6 +51,22 @@
   transition:
     --hw-ambient-start 700ms var(--ease-hw),
     --hw-ambient-end 700ms var(--ease-hw);
+}
+
+@supports (color: color-mix(in srgb, white, black)) {
+  :root {
+    /* Одна пара анимируемых цветов: панели чуть светлее, углубления темнее. */
+    --hw-surface-start: color-mix(in srgb, var(--hw-ambient-start) 84%, #414145);
+    --hw-surface-end: color-mix(in srgb, var(--hw-ambient-start) 35%, var(--hw-ambient-end));
+    --hw-surface-inset: color-mix(in srgb, var(--hw-ambient-start) 18%, var(--hw-ambient-end));
+    --hw-surface-line: color-mix(in srgb, var(--hw-ambient-start) 82%, #9a9da0);
+    --hw-surface-line-strong: color-mix(in srgb, var(--hw-ambient-start) 64%, #bdc1c4);
+    --hw-player-fullscreen-gradient: linear-gradient(
+      var(--hw-gradient-angle),
+      color-mix(in srgb, var(--hw-ambient-start) 55%, #131416),
+      var(--hw-ambient-end)
+    );
+  }
 }
 
 @theme {

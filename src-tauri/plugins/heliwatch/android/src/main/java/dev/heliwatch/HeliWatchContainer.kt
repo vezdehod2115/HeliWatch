@@ -10,7 +10,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 
 /**
- * Контейнер двух WebView: сайт снизу, прозрачный React сверху, слот fullscreen.
+ * Контейнер WebView: плеер снизу, временный поиск поверх него, прозрачный React сверху.
  *
  * Обычный hit-test тут не работает: верхний WebView съедает все касания.
  * Поэтому контейнер сам на ACTION_DOWN выбирает цель по прямоугольникам из React
@@ -26,6 +26,7 @@ class HeliWatchContainer(
   var onTap: ((WebViewTapRouter.Target, Float, Float) -> Unit)? = null
 
   private var gestureTarget: WebViewTapRouter.Target? = null
+  private var browseWebView: WebView? = null
   private var fullscreenView: View? = null
   private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
   private val slopPx = 6f * resources.displayMetrics.density
@@ -121,22 +122,25 @@ class HeliWatchContainer(
     tauriWebView.visibility = if (on && !keepReact) View.GONE else View.VISIBLE
   }
 
-  /**
-   * Режим поиска: сайт целиком уезжает вниз под строку состояния, иначе шапка
-   * сайта (поиск YouTube/Google) оказывается под часами и батареей.
-   *
-   * Сдвигаем именно WebView, а не padding: у страницы меняется viewport, и
-   * fixed-шапки сайтов остаются видимыми. При выходе из поиска возвращаем 0 —
-   * окно видео снова считается в полноэкранных координатах.
-   */
-  fun setSiteInsetTop(topPx: Int) {
-    val params = siteWebView.layoutParams as? FrameLayout.LayoutParams ?: return
-    val next = topPx.coerceAtLeast(0)
-    if (params.topMargin == next) {
-      return
-    }
-    params.topMargin = next
-    siteWebView.layoutParams = params
+  val isBrowsing: Boolean get() = browseWebView != null
+
+  /** Поиск перекрывает плеер, не меняя его видимость, размеры или WebView. */
+  fun showBrowse(webView: WebView, topPx: Int): Boolean {
+    val reactIndex = indexOfChild(tauriWebView)
+    if (reactIndex < 0 || pipMode || isFullscreen || browseWebView != null) return false
+    val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    params.topMargin = topPx.coerceAtLeast(0)
+    addView(webView, reactIndex, params)
+    browseWebView = webView
+    if (gestureTarget == WebViewTapRouter.Target.SITE) gestureTarget = WebViewTapRouter.Target.BLOCKED
+    return true
+  }
+
+  fun hideBrowse(webView: WebView) {
+    if (browseWebView !== webView) return
+    if (gestureTarget == WebViewTapRouter.Target.SITE) gestureTarget = WebViewTapRouter.Target.BLOCKED
+    browseWebView = null
+    removeView(webView)
   }
 
   /** Не даём WebView рисовать за пределами окна, даже если сайт переопределил CSS. */
@@ -205,7 +209,7 @@ class HeliWatchContainer(
 
   private fun childFor(target: WebViewTapRouter.Target): WebView? = when (target) {
     WebViewTapRouter.Target.REACT -> tauriWebView
-    WebViewTapRouter.Target.SITE -> siteWebView
+    WebViewTapRouter.Target.SITE -> browseWebView ?: siteWebView
     WebViewTapRouter.Target.BLOCKED -> null
   }
 }

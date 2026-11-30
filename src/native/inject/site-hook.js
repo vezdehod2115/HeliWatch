@@ -16,6 +16,7 @@
   }
 
   var VERSION = 1;
+  var searchPage = window.__heliwatchSearch === true;
   var pipPlayback = window.__heliwatchPipPlayback;
   var REMOTE_GUARD_MS = 800;
   var TIME_UPDATE_MS = 1000;
@@ -65,11 +66,21 @@
     ageGate: true,
     ageGateSeen: null,
     ageGateAt: 0,
-    browsing: false,
+    browsing: searchPage,
     selection: null,
     selectionTimer: null,
     confirmed: null,
   };
+  var siteQuality = !window.__heliwatchSearch && window.__heliwatchSiteQuality &&
+    window.__heliwatchSiteQuality(qualityScope, post);
+
+  function qualityScope() {
+    var video = state.video;
+    if (window.__heliwatchSearch || state.browsing || state.pipMode || !state.frame ||
+      !video || !video.isConnected || !isVideoPage()) return null;
+    var source = video.srcObject || videoSource(video);
+    return source ? { video: video, source: source, href: location.href, host: location.hostname } : null;
+  }
 
   function now() {
     return Date.now();
@@ -235,6 +246,10 @@
   /** Звук комнаты: снять mute, который сайт ставит автоплею. */
   function ensureSound(video) {
     try {
+      if (searchPage) {
+        video.muted = true;
+        return;
+      }
       if (video.volume !== state.volume) video.volume = state.volume;
       if (video.muted) video.muted = false;
     } catch (error) {
@@ -351,8 +366,8 @@
     if (type === 'pause' && pipPlayback && pipPlayback.onPause(state.video, emitPause)) return;
     // События, вызванные нашей же командой, не должны уходить обратно.
     if (
-      isRemoteGuard() &&
-      (type === 'play' || type === 'pause' || type === 'seeked' || type === 'ratechange')
+      (type === 'play' || type === 'pause' || type === 'seeked' || type === 'ratechange') &&
+      (isRemoteGuard() || (siteQuality && siteQuality.suppressEcho(state.video)))
     ) {
       return;
     }
@@ -645,8 +660,8 @@
   }
 
   function sampleFrame() {
-    // В PiP/окне комнаты кадр для акцента не нужен: экономим CPU и батарею.
-    if (state.pipMode) {
+    // Поиск не задаёт палитру комнаты; в PiP тоже экономим CPU и батарею.
+    if (searchPage || state.pipMode) {
       return;
     }
     var video = state.video || pickVideo();
@@ -773,6 +788,17 @@
 
   function boot() {
     try {
+      if (searchPage) {
+        // Запасной вариант для WebView без системного выключателя звука.
+        var mutePreview = function (event) {
+          var media = event.target;
+          if (media && /^(VIDEO|AUDIO)$/i.test(media.tagName) && !media.muted) media.muted = true;
+        };
+        document.addEventListener('play', mutePreview, true);
+        document.addEventListener('volumechange', mutePreview, true);
+        var media = document.querySelectorAll('video,audio');
+        for (var i = 0; i < media.length; i += 1) media[i].muted = true;
+      }
       // Только наблюдаем: ни события указателя, ни drag, ни навигацию не перехватываем.
       var passiveCapture = { passive: true, capture: true };
       document.addEventListener('scroll', queueSelectionScan, passiveCapture);
@@ -834,6 +860,9 @@
           return false;
         }
         var name = String(cmd.cmd || '');
+        if (name === 'probeQuality' || name === 'setQuality' || name === 'closeQuality') {
+          return !!(siteQuality && siteQuality.apply(cmd));
+        }
         if (name === 'setAgeGate') {
           // Настройка «подсказка age-gate» не требует видео на странице.
           state.ageGate = !!cmd.on;

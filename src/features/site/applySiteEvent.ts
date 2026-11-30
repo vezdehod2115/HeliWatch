@@ -110,6 +110,8 @@ function applyPageEvent(
 
 /** Чистое преобразование event → state: так проще тестировать на этапе 2. */
 export function applySiteEvent(state: SiteStatus, event: SiteEvent): SiteStatus {
+  // Навигация и медиасобытия поискового WebView не меняют снимок плеера комнаты.
+  if (event.browseId !== undefined) return state;
   switch (event.t) {
     case 'nav': {
       const loading = bool(event.loading, state.loading);

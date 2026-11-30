@@ -57,7 +57,7 @@ export function pushVideoFrame(video: HTMLVideoElement | null): void {
   instance().push(sample.rgb);
 }
 
-/** Нет кадра / пауза / выключенный акцент → мятный. */
+/** Нет кадра / пауза / выключенный акцент → мятная палитра поверхностей. */
 export function pushNoFrame(): void {
   if (!enabled) {
     return;

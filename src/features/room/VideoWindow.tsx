@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Icon } from '../../app/icons';
 import { formatTime } from '../../app/playback';
+import { SiteQualityButton } from '../site/quality/SiteQuality';
 
 export interface VideoWindowRect {
   x: number;
@@ -35,6 +36,7 @@ interface VideoWindowProps {
   onQueue: () => void;
   onAddToQueue: () => void;
   onToggleFullscreen?: () => void;
+  onOpenQuality?: () => void;
 }
 
 /**
@@ -67,6 +69,7 @@ export function VideoWindow({
   onQueue,
   onAddToQueue,
   onToggleFullscreen,
+  onOpenQuality,
 }: VideoWindowProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [dragValue, setDragValue] = useState<number | null>(null);
@@ -167,6 +170,7 @@ export function VideoWindow({
         <>
           <div className="hw-videowindow-top">
             <span className="hw-videowindow-title">{title || 'Видео'}</span>
+            {onOpenQuality && <SiteQualityButton onOpen={onOpenQuality} />}
             {onToggleFullscreen ? (
               <button
                 type="button"
