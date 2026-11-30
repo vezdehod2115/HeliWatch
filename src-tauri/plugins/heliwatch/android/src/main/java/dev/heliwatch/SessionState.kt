@@ -37,6 +37,8 @@ internal data class PlaybackProgress(
   }
 }
 
+internal enum class VideoShape { LANDSCAPE, PORTRAIT, UNCONSTRAINED }
+
 /** Copy of the web player's state. Only the Android main thread reads/writes it. */
 internal object SessionState {
   // A process-local counter would let a stale PendingIntent match after a process restart.
@@ -132,6 +134,12 @@ internal object SessionState {
     if (width != null) videoWidth = width.coerceAtLeast(0)
     if (height != null) videoHeight = height.coerceAtLeast(0)
     if (enabled != null) pipEnabled = enabled
+  }
+
+  fun videoShape(): VideoShape = when {
+    videoWidth <= 0 || videoHeight <= 0 || videoWidth == videoHeight -> VideoShape.UNCONSTRAINED
+    videoWidth > videoHeight -> VideoShape.LANDSCAPE
+    else -> VideoShape.PORTRAIT
   }
 
   fun aspectRatio(): Float = if (videoWidth > 0 && videoHeight > 0) {

@@ -206,9 +206,9 @@ async function checkMainActivity() {
       content.includes('// HW:PATCH:LIFECYCLE:END'),
   );
   check(
-    'onPause после super будит WebView (этап 8)',
-    content.includes('HeliWatchBridge.onActivityPauseAfterSuper()'),
-    'без этого Tauri-WebView замирает в PiP/фоне',
+    'onPause сохраняет воспроизведение до super и будит WebView после',
+    /onActivityPauseBeforeSuper\(\)\s+super\.onPause\(\)\s+HeliWatchBridge\.onActivityPauseAfterSuper\(\)/.test(content),
+    'без этого Tauri-WebView может остановиться в PiP',
   );
   check(
     'onStop после super будит WebView (этап 8)',

@@ -2401,9 +2401,9 @@
   grid-column: 1 / -1;
 }
 
-.hw-create-row .hw-field {
-  height: 46px;
-  font-size: 14px;
+.hw-create-grid .hw-field {
+  /* В вертикальной колонке сохраняем высоту общего поля вместо flex: 1. */
+  flex: none;
 }
 
 .hw-create-row select.hw-field {

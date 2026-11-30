@@ -1,3 +1,4 @@
+import pipPlaybackSource from './inject/pip-playback.js?raw';
 import hookSource from './inject/site-hook.js?raw';
 import type { NavAction, SiteEvent } from '../features/site/types';
 import { callPlugin, isNativeRuntime, onSiteEvent } from './nativeBridge';
@@ -15,7 +16,7 @@ export const YOUTUBE_URL = 'https://m.youtube.com/';
 export type SiteUnlisten = () => void;
 
 /** Первый старт: отдаём Kotlin исходник инжекта. Вызывается один раз за сессию. */
-export async function initSite(hook: string = hookSource): Promise<boolean> {
+export async function initSite(hook: string = `${pipPlaybackSource}\n${hookSource}`): Promise<boolean> {
   const result = await callPlugin<{ ok?: boolean }>('site_init', { hook });
   return result?.ok === true;
 }

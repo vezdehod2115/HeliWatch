@@ -39,6 +39,8 @@ const MAX_MESSAGES = 300;
 export interface ChatState {
   roomCode: string;
   messages: ChatMessage[];
+  /** Сигнал новой доставки, отдельно от истории и черновиков передачи фото. */
+  latestIncoming: ChatMessage | null;
   /** imageId → object URL (фото живут в памяти сессии). */
   images: Record<string, string>;
   transfers: Record<string, ChatTransfer>;
@@ -77,6 +79,7 @@ export interface ChatState {
 const initial = {
   roomCode: '',
   messages: [] as ChatMessage[],
+  latestIncoming: null as ChatMessage | null,
   images: {} as Record<string, string>,
   transfers: {} as Record<string, ChatTransfer>,
   reactions: [] as FloatingReaction[],
@@ -91,6 +94,10 @@ const initial = {
 };
 
 let reactionSeq = 0;
+
+function isIncomingDelivered(message: ChatMessage): boolean {
+  return !message.self && !message.pending && !message.failed;
+}
 
 export const useChatStore = create<ChatState>((set, get) => ({
   ...initial,
@@ -133,15 +140,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     const messages = [...state.messages, message].slice(-MAX_MESSAGES);
     const unread = message.self || state.open ? state.unread : state.unread + 1;
-    set({ messages, unread });
+    const latestIncoming = isIncomingDelivered(message) ? message : state.latestIncoming;
+    set({ messages, unread, latestIncoming });
   },
 
   updateMessage: (id, patch) =>
-    set((state) => ({
-      messages: state.messages.map((message) =>
-        message.id === id ? { ...message, ...patch } : message,
-      ),
-    })),
+    set((state) => {
+      let latestIncoming = state.latestIncoming;
+      const messages = state.messages.map((message) => {
+        if (message.id !== id) return message;
+        const updated = { ...message, ...patch };
+        // На image-start ещё нет автора. Сигнал даём после успешной доставки.
+        if (message.kind === 'image' && message.pending && isIncomingDelivered(updated)) {
+          latestIncoming = updated;
+        }
+        return updated;
+      });
+      return { messages, latestIncoming };
+    }),
 
   loadMessages: (messages) => set({ messages: messages.slice(-MAX_MESSAGES) }),
 

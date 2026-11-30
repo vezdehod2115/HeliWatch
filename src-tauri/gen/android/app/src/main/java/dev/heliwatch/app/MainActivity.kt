@@ -45,6 +45,7 @@ class MainActivity : TauriActivity() {
 
   // HW:PATCH:LIFECYCLE:BEGIN
   override fun onPause() {
+    HeliWatchBridge.onActivityPauseBeforeSuper()
     super.onPause()
     HeliWatchBridge.onActivityPauseAfterSuper()
   }

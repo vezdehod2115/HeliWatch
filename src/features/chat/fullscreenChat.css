@@ -1,0 +1,48 @@
+/* Внутри .hw-mid: над плеером файла/эфира и над .hw-videowindow (80). */
+.hw-fullscreen-chat {
+  position: absolute;
+  z-index: 81;
+  top: calc(var(--hw-safe-top) + 12px);
+  left: calc(var(--hw-safe-left) + 12px);
+  max-width: min(18rem, calc(100% - var(--hw-safe-left) - var(--hw-safe-right) - 68px));
+  pointer-events: none;
+}
+
+/* У сайта сверху заголовок, кнопки fullscreen и очереди, снизу — управление. */
+.hw-app--site .hw-fullscreen-chat {
+  top: calc(var(--hw-safe-top) + 60px);
+}
+
+.hw-fullscreen-chat__card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid rgb(157 191 183 / 0.4);
+  border-radius: var(--radius-hw-xs);
+  background: rgb(4 24 22 / 0.94);
+  color: #e9fffa;
+  font-size: 12px;
+}
+
+.hw-fullscreen-chat__card--typing {
+  color: #c2dad4;
+}
+
+.hw-fullscreen-chat__card svg {
+  flex: none;
+  color: #8de8ca;
+}
+
+.hw-fullscreen-chat__lines {
+  min-width: 0;
+}
+
+.hw-fullscreen-chat__card strong,
+.hw-fullscreen-chat__card span {
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

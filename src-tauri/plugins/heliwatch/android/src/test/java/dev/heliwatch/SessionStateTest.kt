@@ -94,6 +94,21 @@ class SessionStateTest {
   }
 
   @Test
+  fun fullscreenFollowsVideoShapeAndClearsItWhenTheSourceModeChanges() {
+    SessionState.begin("ABC123")
+    assertEquals(VideoShape.UNCONSTRAINED, SessionState.videoShape())
+    SessionState.update(100, mode = "site", width = 1920, height = 1080)
+    assertEquals(VideoShape.LANDSCAPE, SessionState.videoShape())
+    SessionState.update(200, width = 1080, height = 1920)
+    assertEquals(VideoShape.PORTRAIT, SessionState.videoShape())
+    SessionState.update(300, width = 1080, height = 1080)
+    assertEquals(VideoShape.UNCONSTRAINED, SessionState.videoShape())
+    SessionState.update(400, width = 1920, height = 1080)
+    SessionState.update(500, mode = "local")
+    assertEquals(VideoShape.UNCONSTRAINED, SessionState.videoShape())
+  }
+
+  @Test
   fun pipAspectRemainsInAndroidBounds() {
     SessionState.begin("ABC123")
     assertEquals(16f / 9f, SessionState.aspectRatio(), 0f)

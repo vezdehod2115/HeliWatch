@@ -2,6 +2,7 @@ package dev.heliwatch
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Rect
@@ -61,6 +62,7 @@ object HeliWatchBridge {
   private var backArmedUntil = 0L
   private var backCaptured = false
   private var roomFullscreen = false
+  private var previousOrientation: Int? = null
 
   /**
    * Системный пикер файла/фото открыт. Activity уходит в onPause, но комнату и
@@ -161,7 +163,7 @@ object HeliWatchBridge {
     tauriWebView.isFocusableInTouchMode = true
     transparent(tauriWebView)
 
-    pipRef = PiPController(host, container, { !fileChooserOpen }, ::onPipModeChanged)
+    pipRef = PiPController(host, container, { !fileChooserOpen }, ::preparePipPlayback, ::onPipModeChanged)
     TimerGuard.register(site, tauriWebView)
 
     // Пока React не прислал инжект, показываем прозрачную заглушку.
@@ -209,7 +211,7 @@ object HeliWatchBridge {
     }
     if (action == "video-fullscreen-on" || action == "video-fullscreen-off") {
       roomFullscreen = action == "video-fullscreen-on"
-      updateSystemBars()
+      updateFullscreenUi()
       return
     }
     // React открыл панель (чат/эмодзи/фото): системный back сначала закрывает её.
@@ -246,18 +248,40 @@ object HeliWatchBridge {
     container.setSiteInsetTop(if (top) statusBarHeight() else 0)
   }
 
-  private fun updateSystemBars() {
+  private fun isFullscreen() = (roomFullscreen && SessionState.roomActive) || containerRef?.isFullscreen == true
+
+  private fun updateFullscreenUi() {
     val activity = activityRef?.get() ?: return
-    if (activity.isInPictureInPictureMode) return
+    if (activity.isInPictureInPictureMode || activity.isFinishing || activity.isDestroyed) return
     val window = activity.window
     val controller = WindowCompat.getInsetsController(window, window.decorView)
     val bars = WindowInsetsCompat.Type.systemBars()
-    if (roomFullscreen || containerRef?.isFullscreen == true) {
+    if (isFullscreen()) {
       controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
       controller.hide(bars)
     } else {
       controller.show(bars)
     }
+    updateFullscreenOrientation()
+  }
+
+  private fun updateFullscreenOrientation() {
+    val activity = activityRef?.get() ?: return
+    if (activity.isInPictureInPictureMode || activity.isFinishing || activity.isDestroyed) return
+    val orientation = if (isFullscreen() && !activity.isInMultiWindowMode) {
+      when (SessionState.videoShape()) {
+        VideoShape.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        VideoShape.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        VideoShape.UNCONSTRAINED -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+      }
+    } else null
+    // A requested orientation is scoped to fullscreen; preserve Android's normal rotation setting outside it.
+    val requested = orientation ?: previousOrientation ?: return
+    runCatching {
+      if (orientation != null && previousOrientation == null) previousOrientation = activity.requestedOrientation
+      if (activity.requestedOrientation != requested) activity.requestedOrientation = requested
+      if (orientation == null) previousOrientation = null
+    }.onFailure { Log.w(TAG, "setRequestedOrientation", it) }
   }
 
   private fun statusBarHeight(): Int {
@@ -428,8 +452,19 @@ object HeliWatchBridge {
   }
 
   fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
-    containerRef?.showFullscreen(view, callback)
-    updateSystemBars()
+    val container = containerRef
+    if (container == null || activityRef?.get()?.isInPictureInPictureMode == true) {
+      callback.onCustomViewHidden()
+      return
+    }
+    if (SessionState.roomActive && SessionState.mode == "site" && container.hasSiteFrame) {
+      // Use the room's fullscreen window for shared video, so chat and controls remain available.
+      callback.onCustomViewHidden()
+      emitEvent(JSObject().apply { put("t", "room-fullscreen") })
+      return
+    }
+    container.showFullscreen(view, callback)
+    updateFullscreenUi()
     emitEvent(JSObject().apply {
       put("t", "fullscreen")
       put("on", true)
@@ -438,20 +473,21 @@ object HeliWatchBridge {
 
   fun hideFullscreen() {
     containerRef?.hideFullscreen()
-    updateSystemBars()
+    updateFullscreenUi()
     emitEvent(JSObject().apply {
       put("t", "fullscreen")
       put("on", false)
     })
   }
 
+  fun onActivityPauseBeforeSuper() {
+    pipRef?.onActivityPausing()
+  }
+
   fun onActivityPause() {
     TimerGuard.setForeground(false)
-    // Пока комната активна, сайт не усыпляем: видео должно играть в PiP, в фоне
-    // и во время выбора фото в чате (системный пикер ставит Activity на паузу).
-    if (!SessionState.roomActive) {
-      siteRef?.onPause()
-    }
+    // While a room is active, keep both WebViews running, including during the file chooser.
+    if (!TimerGuard.keepAlive()) siteRef?.onPause()
     if (!fileChooserOpen) {
       runCatching { CookieManager.getInstance().flush() }
       // Этап 7: парная комната друзей закрывается, когда приложение ушло в фон.
@@ -460,23 +496,11 @@ object HeliWatchBridge {
         put("active", false)
       })
     }
-    // Выбор фото в чате: WebView и видео остаются живыми, app-state не шлём,
-    // иначе React закрыл бы личные каналы и счёл это уходом из комнаты.
-    TimerGuard.keepAlive()
   }
 
-  /**
-   * WryActivity.onPause() ставит Tauri-WebView на паузу уже ПОСЛЕ вызова плагина,
-   * поэтому будим WebView ещё раз, когда Activity действительно остановилась.
-   * Без этого React-слой замирает в PiP: окно показывает стоп-кадр, а вернувшись
-   * в приложение пользователь видит «зависание» и лаги от накопившихся событий.
-   */
+  /** WryActivity.onPause() pauses its WebView; keep it awake while a room is active. */
   fun onActivityPauseAfterSuper() {
-    if (SessionState.roomActive) {
-      TimerGuard.keepAlive()
-      // Сайт тоже мог быть усыплён системой (Chromium останавливает таймеры).
-      runCatching { siteRef?.resumeTimers() }
-    }
+    TimerGuard.keepAlive()
   }
 
   fun onActivityStopAfterSuper() {
@@ -488,6 +512,7 @@ object HeliWatchBridge {
   fun onActivityResume() {
     TimerGuard.setForeground(true)
     siteRef?.onResume()
+    updateFullscreenUi()
     pipRef?.apply()
     // Do not resume based on onPause/onResume: that would undo a user/remote pause
     // or Chromium's own response to a loss of audio focus.
@@ -540,21 +565,41 @@ object HeliWatchBridge {
     pipRef?.onModeChanged(inPip)
   }
 
-  private fun onPipModeChanged(inPip: Boolean) {
-    // В режиме «Сайт» видео рисует нативный WebView: React-слой с панелями в
-    // маленьком окне не нужен и только нагружает композитор. В режимах файла
-    // и эфира видео живёт в React — его прятать нельзя.
-    containerRef?.setPipMode(inPip, keepReact = SessionState.mode != "site")
-    if (inPip) {
-      // PiP — полноэкранный кадр: сдвиг под строку состояния снимаем.
-      setSiteInset(false)
+  private fun preparePipPlayback() {
+    if (!SessionState.hasMedia) return
+    if (SessionState.mode == "site") {
+      siteRef?.evaluateJavascript("window.__heliwatch && window.__heliwatch.preparePipPlayback();", null)
+    } else {
+      tauriRef?.evaluateJavascript(
+        "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.prepare(" +
+          "document.querySelector('.hw-app--room .hw-mid video.hw-video'));", null,
+      )
     }
+  }
+
+  private fun resetPipPlayback(reportPause: Boolean) {
+    val script = "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.reset($reportPause);"
+    siteRef?.evaluateJavascript(script, null)
+    tauriRef?.evaluateJavascript(script, null)
+  }
+
+  private fun onPipModeChanged(inPip: Boolean) {
+    if (inPip) {
+      TimerGuard.keepAlive()
+      // Some Android versions deliver this callback before onPause.
+      preparePipPlayback()
+    }
+    // The site WebView owns the video in site mode; React owns it for files and streams.
+    val siteMode = SessionState.mode == "site"
+    containerRef?.setPipMode(inPip, keepReact = !siteMode)
+    if (inPip) setSiteInset(false)
     setSitePipClass(inPip)
     if (inPip) {
-      // PiP-окно живёт поверх других приложений: таймеры и видео не усыпляем.
-      siteRef?.onResume()
+      val webView = if (siteMode) siteRef else tauriRef
+      webView?.evaluateJavascript("window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.enter();", null)
     } else {
-      updateSystemBars()
+      resetPipPlayback(reportPause = true)
+      updateFullscreenUi()
     }
     emitEvent(JSObject().apply {
       put("t", "pip-mode")
@@ -584,6 +629,7 @@ object HeliWatchBridge {
       if (SessionState.roomActive && SessionState.code != code) stopSession()
       SessionState.begin(code)
       applySessionState(state)
+      if (isFullscreen()) updateFullscreenUi()
       pipRef?.apply()
       SessionService.sync(context, retry = true)
     }
@@ -602,6 +648,7 @@ object HeliWatchBridge {
       return
     }
     applySessionState(state)
+    if (isFullscreen()) updateFullscreenOrientation()
     pipRef?.apply()
     activityRef?.get()?.applicationContext?.let { context ->
       SessionService.sync(context)?.let(::onServiceError)
@@ -610,6 +657,8 @@ object HeliWatchBridge {
 
   fun stopSession(code: String? = null) {
     if (code != null && SessionState.code != code.trim()) return
+    roomFullscreen = false
+    resetPipPlayback(reportPause = false)
     SessionState.reset()
     activityRef?.get()?.applicationContext?.let { SessionService.sync(it) }
     // Disable auto-entry and actions on all supported Android versions before dismissing PiP.
@@ -618,6 +667,7 @@ object HeliWatchBridge {
     setSiteInset(false)
     setKeepScreenOn(false)
     setSitePipClass(false)
+    if (containerRef?.isFullscreen == true) hideFullscreen() else updateFullscreenUi()
   }
 
   internal fun isRoomVisible(): Boolean {
@@ -727,14 +777,12 @@ object HeliWatchBridge {
 
   fun destroy(activity: AppCompatActivity) {
     if (activityRef?.get() !== activity) return
-    roomFullscreen = false
     backCaptured = false
-    containerRef?.hideFullscreen()
-    updateSystemBars()
     backCallback?.remove()
     backCallback = null
     cancelPendingFileChooser()
     stopSession()
+    previousOrientation = null
     pipRef?.release()
     pipRef = null
     siteRef?.destroy()

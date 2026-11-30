@@ -37,6 +37,9 @@ class HeliWatchContainer(
   val isFullscreen: Boolean
     get() = fullscreenView != null
 
+  val hasSiteFrame: Boolean
+    get() = siteFrame != null
+
   init {
     setBackgroundColor(Color.TRANSPARENT)
     // WebView'ы добавляет HeliWatchBridge.attach ПОСЛЕ removeView(tauriWebView):

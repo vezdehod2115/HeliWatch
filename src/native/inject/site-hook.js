@@ -16,6 +16,7 @@
   }
 
   var VERSION = 1;
+  var pipPlayback = window.__heliwatchPipPlayback;
   var REMOTE_GUARD_MS = 800;
   var TIME_UPDATE_MS = 1000;
   var SELECTION_SCAN_MS = 120;
@@ -359,11 +360,22 @@
       }
       state.lastTimePost = stamp;
     }
-    if (type === 'pause' || type === 'ended') {
-      // Пауза — акцент возвращается к мятному: кадра больше нет.
-      postNoFrame();
+    if (type === 'play' && pipPlayback && pipPlayback.isRecovering(state.video)) return;
+    if (type === 'pause') {
+      if (!pipPlayback || !pipPlayback.onPause(state.video, emitPause)) emitPause();
+      return;
+    }
+    if (type === 'ended' || type === 'emptied') {
+      if (pipPlayback && state.video) pipPlayback.cancel(state.video);
+      if (type === 'ended') postNoFrame();
     }
     emitVideo(type);
+  }
+
+  function emitPause() {
+    // Пауза — акцент возвращается к мятному: кадра больше нет.
+    postNoFrame();
+    emitVideo('pause');
   }
 
   function detachVideo() {
@@ -810,6 +822,9 @@
       return true;
     },
     setPip: setPipMode,
+    preparePipPlayback: function () {
+      if (pipPlayback && !state.browsing) pipPlayback.prepare(state.video);
+    },
     apply: function (cmd) {
       try {
         if (!cmd || typeof cmd !== 'object') {
@@ -863,6 +878,7 @@
             });
           }
         } else if (name === 'pause') {
+          if (pipPlayback) pipPlayback.cancel(video);
           video.pause();
         } else if (name === 'seek') {
           var target = Number(cmd.t);

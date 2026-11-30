@@ -1,5 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import pipSource from './pip-playback.js?raw';
 import source from './site-hook.js?raw';
 
 class Target {
@@ -81,8 +82,10 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     devicePixelRatio: dpr,
     getComputedStyle: (node) => ({ opacity: '1', visibility: 'visible', ...node.computedStyle }),
     HeliNative: { post: (json) => messages.push(JSON.parse(json)) },
+    setTimeout,
+    clearTimeout,
   });
-  runInNewContext(source, {
+  runInNewContext(`${pipSource}\n${source}`, {
     document,
     window,
     location,
@@ -265,6 +268,51 @@ describe('выбор ролика через site-hook', () => {
     expect(page.hook.setPip(false)).toBe(true);
     expect(page.availability()?.selectable).toBe(true);
     expect(page.selected()).toEqual([]);
+  });
+});
+
+describe('переход сайта в Android PiP', () => {
+  function player() {
+    return video({
+      currentTime: 11,
+      play: vi.fn(async function () {
+        this.paused = false;
+        this.emit('play');
+        this.emit('playing');
+      }),
+      pause() {
+        if (this.paused) return;
+        this.paused = true;
+        this.emit('pause');
+      },
+    });
+  }
+
+  it('продолжает тот же ролик и не рассылает паузу/повторный play', async () => {
+    const clip = player();
+    const page = load({ videos: [clip] });
+    page.hook.preparePipPlayback();
+    clip.pause();
+    page.hook.setPip(true);
+    page.window.__heliwatchPipPlayback.enter();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(clip.play).toHaveBeenCalledOnce();
+    expect(clip.currentTime).toBe(11);
+    expect(page.messages.filter(({ event }) => event === 'play' || event === 'pause')).toEqual([]);
+    expect(page.messages.at(-1)).toMatchObject({ event: 'playing', playing: true });
+  });
+
+  it('не отменяет команду паузы, полученную при входе в PiP', () => {
+    const clip = player();
+    const page = load({ videos: [clip] });
+    page.hook.preparePipPlayback();
+    clip.pause();
+    expect(page.hook.apply({ cmd: 'pause' })).toBe(true);
+    page.hook.setPip(true);
+    page.window.__heliwatchPipPlayback.enter();
+    expect(clip.paused).toBe(true);
+    expect(clip.play).not.toHaveBeenCalled();
+    expect(page.messages.at(-1)).toMatchObject({ event: 'remote-pause', playing: false });
   });
 });
 

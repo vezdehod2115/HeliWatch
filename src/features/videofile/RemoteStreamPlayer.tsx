@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import { Icon } from '../../app/icons';
+import { handlePipPause } from '../../native/pipPlayback';
 import { viewerWaitingText } from './streamCopy';
 
 export interface RemoteStreamPlayerHandle {
@@ -91,7 +92,7 @@ export const RemoteStreamPlayer = forwardRef<RemoteStreamPlayerHandle, RemoteStr
             if (stream && video?.paused) playStream(video, stream);
           }}
           onPlaying={report}
-          onPause={report}
+          onPause={(event) => handlePipPause(event.currentTarget, report)}
           onLoadedMetadata={report}
           onResize={report}
           onError={() => onNotice('Поток от хоста не открылся: попросите перезапустить раздачу')}

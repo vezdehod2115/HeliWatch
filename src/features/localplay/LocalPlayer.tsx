@@ -9,6 +9,7 @@ import {
 import { Icon } from '../../app/icons';
 import type { PlaybackView } from '../../app/playback';
 import type { PlaybackAction, PlaybackSample } from '../../net/protocol';
+import { cancelPipRecovery, handlePipPause, isPipRecovery } from '../../native/pipPlayback';
 
 export interface LocalPlayerHandle {
   apply: (action: PlaybackAction) => void;
@@ -123,6 +124,8 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
           play(video);
           break;
         case 'pause':
+          cancelPipRecovery(video);
+          if (video.paused) handleProgress(true);
           video.pause();
           break;
         case 'seek':
@@ -216,6 +219,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
         inputRef.current?.click();
         return;
       }
+      cancelPipRecovery(video);
       if (video.paused) {
         play(video);
       } else {
@@ -252,16 +256,18 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
               preload="metadata"
               onClick={toggle}
               onLoadedMetadata={onLoadedMetadata}
+              onResize={() => handleProgress(true)}
               onTimeUpdate={() => handleProgress()}
-              onPlay={() => {
+              onPlay={(event) => {
                 onPlayed?.();
-                report({ kind: 'play' });
+                if (!isPipRecovery(event.currentTarget)) report({ kind: 'play' });
                 handleProgress(true);
               }}
-              onPause={() => {
+              onPause={(event) => handlePipPause(event.currentTarget, () => {
                 report({ kind: 'pause' });
                 handleProgress(true);
-              }}
+              })}
+              onEmptied={(event) => cancelPipRecovery(event.currentTarget)}
               onSeeked={() => {
                 const video = videoRef.current;
                 report({ kind: 'seek', t: video?.currentTime ?? 0 });

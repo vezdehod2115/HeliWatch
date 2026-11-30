@@ -329,12 +329,11 @@ async function patchMainActivity() {
       throw new Error('не удалось вставить onPictureInPictureModeChanged() в MainActivity.kt');
     }
 
-    // Этап 8: WryActivity.onPause() усыпляет Tauri-WebView ПОСЛЕ колбэка плагина,
-    // поэтому «будильник» TimerGuard внутри onPause не работает: React замирает,
-    // видео в PiP/фоне стоит, приложение выглядит зависшим. Повторяем пробуждение
-    // уже после super.onPause()/super.onStop().
+    // Запоминаем воспроизведение до того, как Wry приостановит WebView.
+    // После super.onPause()/super.onStop() снова включаем таймеры WebView.
     const lifecycleBlock = `  // HW:PATCH:LIFECYCLE:BEGIN
   override fun onPause() {
+    HeliWatchBridge.onActivityPauseBeforeSuper()
     super.onPause()
     HeliWatchBridge.onActivityPauseAfterSuper()
   }
@@ -352,7 +351,8 @@ async function patchMainActivity() {
     } else {
       next = next.replace(/\n}\s*$/, `\n\n${lifecycleBlock}\n}\n`);
     }
-    if (!next.includes('HeliWatchBridge.onActivityPauseAfterSuper()')) {
+    if (!next.includes('HeliWatchBridge.onActivityPauseBeforeSuper()') ||
+        !next.includes('HeliWatchBridge.onActivityPauseAfterSuper()')) {
       throw new Error('не удалось вставить onPause()-обвязку в MainActivity.kt');
     }
     return next;

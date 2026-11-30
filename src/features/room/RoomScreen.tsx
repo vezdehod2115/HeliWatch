@@ -22,6 +22,7 @@ import {
 } from '../videofile/streamCopy';
 import { ChatDock } from '../chat/ChatDock';
 import { ChatPanel } from '../chat/ChatPanel';
+import { FullscreenChatNotice } from '../chat/FullscreenChatNotice';
 import { FloatingReactions } from '../chat/Reactions';
 import { ImageViewer } from '../chat/ImageViewer';
 import { RemoteAudio } from '../voice/RemoteAudio';
@@ -1045,6 +1046,7 @@ export function RoomScreen({
           store.patch({ hint: event.message });
           break;
         case 'chat': {
+          if (clientRef.current !== client) break;
           const chatState = useChatStore.getState();
           chatState.setNotice(null);
           chatState.addMessage(event.message);
@@ -1064,7 +1066,9 @@ export function RoomScreen({
           });
           break;
         case 'typing':
-          useChatStore.getState().setTyping(event.from, event.name, event.on);
+          if (clientRef.current === client) {
+            useChatStore.getState().setTyping(event.from, event.name, event.on);
+          }
           break;
         // ---------- Этап 7: друзья и личка прямо в комнате ----------
         case 'peer-ready': {
@@ -1118,6 +1122,7 @@ export function RoomScreen({
           break;
         }
         case 'image-start': {
+          if (clientRef.current !== client) break;
           if (event.info.scope === 'dm' || event.info.scope === 'avatar') {
             // Фото лички и аватары не попадают в чат комнаты.
             break;
@@ -1142,6 +1147,7 @@ export function RoomScreen({
           break;
         }
         case 'image-progress': {
+          if (clientRef.current !== client) break;
           if (event.info.scope === 'dm' || event.info.scope === 'avatar') {
             break;
           }
@@ -1183,6 +1189,8 @@ export function RoomScreen({
             );
             break;
           }
+          // Проверка хеша фото может завершиться уже после ухода из комнаты.
+          if (clientRef.current !== client) break;
           const chatState = useChatStore.getState();
           const url = imageUrlFromBytes(event.bytes, event.mime);
           chatState.setImage(event.id, url);
@@ -1221,6 +1229,7 @@ export function RoomScreen({
           break;
         }
         case 'image-error': {
+          if (clientRef.current !== client) break;
           if (event.scope === 'dm' || event.scope === 'avatar') {
             break;
           }
@@ -1405,6 +1414,10 @@ export function RoomScreen({
           if (modeRef.current === 'site') {
             pushSiteFrame(event.data);
           }
+          return;
+        }
+        if (event.t === 'room-fullscreen') {
+          if (modeRef.current === 'site' && !browseRef.current) setFullscreen(true);
           return;
         }
         if (event.t === 'pip-mode') {
@@ -2289,8 +2302,9 @@ export function RoomScreen({
   }, [pipActive]);
 
   useEffect(() => {
-    void setVideoFullscreen(fullscreen && !pipActive && !browse);
-  }, [fullscreen, pipActive, browse]);
+    // Keep the fullscreen request across PiP; Android applies it only in the expanded window.
+    void setVideoFullscreen(fullscreen && !browse);
+  }, [fullscreen, browse]);
 
   // Хост публикует очередь при смене состава: поздний гость получит актуальный
   // список (welcome его не несёт).
@@ -2523,6 +2537,12 @@ export function RoomScreen({
           >
             <Icon name={fullscreen ? 'minimize' : 'maximize'} size={18} />
           </button>
+        )}
+
+        {/* Комнатный fullscreen — этот контейнер, в том числе над WebView сайта. */}
+        {fullscreen && !pipActive && !browse && !site.status.fullscreen &&
+          (snapshot.phase === 'joined' || snapshot.phase === 'reconnecting') && (
+          <FullscreenChatNotice key={code} roomCode={code} selfUserId={identity.userId} />
         )}
 
         {!pipActive && !browse && !fullscreen && chat.open && (

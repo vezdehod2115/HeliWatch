@@ -17,6 +17,7 @@ internal class PiPController(
   private val activity: AppCompatActivity,
   private val container: View,
   private val canAutoEnter: () -> Boolean,
+  private val preparePlayback: () -> Unit,
   private val onModeChanged: (Boolean) -> Unit,
 ) {
   val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
@@ -60,6 +61,7 @@ internal class PiPController(
       else -> null
     }
     if (lastError != null) return false
+    preparePlayback()
     val entered = runCatching { activity.enterPictureInPictureMode(build(params())) }
       .onFailure { Log.w(TAG, "enterPictureInPictureMode", it) }.getOrDefault(false)
     if (!entered) lastError = "Android не разрешил PiP: проверьте системные настройки HeliWatch"
@@ -68,7 +70,17 @@ internal class PiPController(
 
   fun onUserLeaveHint() {
     if (!shouldAutoEnter() || isInPip) return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) apply() else enter()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      preparePlayback()
+      apply()
+    } else {
+      enter()
+    }
+  }
+
+  fun onActivityPausing() {
+    // Android 12+ can enter PiP without calling onUserLeaveHint first.
+    if (shouldAutoEnter()) preparePlayback()
   }
 
   fun onModeChanged(inPip: Boolean) {
