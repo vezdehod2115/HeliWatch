@@ -7,6 +7,7 @@ import {
   type MouseEvent,
 } from 'react';
 import { Icon } from '../../app/icons';
+import { PlaybackControls, type PlaybackControlActions } from '../../app/PlaybackControls';
 import type { PlaybackView } from '../../app/playback';
 import type { PlaybackAction, PlaybackSample } from '../../net/protocol';
 import { releaseVideoAudio } from '../../media/capture';
@@ -35,6 +36,10 @@ interface LocalPlayerProps {
   variant?: 'local' | 'stream';
   streaming?: boolean;
   viewers?: number;
+  playbackView: PlaybackView;
+  playbackActions: PlaybackControlActions;
+  controlsOpen: boolean;
+  onToggleControls: () => void;
   onPick: (file: File) => void;
   onMetadata: (duration: number) => void;
   onProgress: (view: PlaybackView) => void;
@@ -62,6 +67,10 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       variant = 'local',
       streaming = false,
       viewers = 0,
+      playbackView,
+      playbackActions,
+      controlsOpen,
+      onToggleControls,
       onPick,
       onMetadata,
       onProgress,
@@ -101,6 +110,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       }
     };
     const isStream = variant === 'stream';
+    const controlsVisible = playbackView.found && controlsOpen;
 
     const currentSample = (): PlaybackSample => {
       const video = videoRef.current;
@@ -248,7 +258,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
               src={src}
               playsInline
               preload="metadata"
-              onClick={toggle}
+              onClick={onToggleControls}
               onLoadedMetadata={onLoadedMetadata}
               onResize={() => handleProgress(true)}
               onTimeUpdate={() => handleProgress()}
@@ -270,6 +280,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
               onRateChange={() => {
                 const video = videoRef.current;
                 report({ kind: 'rate', rate: video?.playbackRate ?? 1 });
+                handleProgress(true);
               }}
               onError={() => {
                 onProgress({ ...view(), found: false, playing: false });
@@ -287,7 +298,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
                 });
               }}
             />
-            {!view().playing && (
+            {!playbackView.playing && !controlsVisible && (
               <button
                 type="button"
                 className="hw-player-play"
@@ -299,7 +310,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
             )}
             <div className="hw-player-file">
               <Icon name={isStream ? 'broadcast' : 'video'} size={14} />
-              <span>{fileName}</span>
+              <span className="hw-player-filename">{fileName}</span>
               {isStream && streaming ? (
                 <span className="hw-livechip">
                   эфир · {viewers}
@@ -316,6 +327,29 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
                 {isStream ? 'Другой файл' : 'Сменить'}
               </button>
             </div>
+            {controlsVisible && (
+              <PlaybackControls {...playbackView} actions={playbackActions}>
+                <div className="hw-videowindow-row">
+                  <button
+                    type="button"
+                    className="hw-videowindow-playbtn"
+                    onClick={toggle}
+                    aria-label={playbackView.playing ? 'Пауза' : 'Играть'}
+                  >
+                    <Icon name={playbackView.playing ? 'pause' : 'play'} size={22} />
+                  </button>
+                  <button
+                    type="button"
+                    className="hw-iconbtn hw-iconbtn--small"
+                    onClick={onToggleControls}
+                    aria-label="Скрыть панель"
+                    title="Скрыть"
+                  >
+                    <Icon name="chevron-down" size={18} />
+                  </button>
+                </div>
+              </PlaybackControls>
+            )}
           </>
         ) : (
           <div className="hw-player-empty">

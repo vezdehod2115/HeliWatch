@@ -323,87 +323,7 @@
   font-weight: 650;
 }
 
-/* ---------- Нижняя панель ---------- */
-
-.hw-bottombar {
-  flex: none;
-  margin: 0 calc(var(--hw-safe-right) + 10px) calc(var(--hw-safe-bottom) + 10px)
-    calc(var(--hw-safe-left) + 10px);
-  padding: 9px 10px;
-  border-radius: var(--radius-hw-lg);
-  transition:
-    transform var(--duration-base) var(--ease-hw),
-    border-radius var(--duration-base) var(--ease-hw),
-    padding var(--duration-base) var(--ease-hw);
-  background: linear-gradient(var(--hw-gradient-angle), var(--hw-player-shade), var(--hw-player-scrim));
-}
-
-.hw-bottombar.is-collapsed {
-  align-self: center;
-  padding: 0;
-  border-radius: 999px;
-}
-
-.hw-bottombar.is-collapsed .hw-collapsed {
-  display: flex;
-}
-
-.hw-collapsed {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 44px;
-  padding: 0 14px;
-  border-radius: 999px;
-  color: var(--color-hw-ink);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: auto;
-}
-
-.hw-videorow {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 1px 4px 7px;
-}
-
-.hw-video-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-hw-muted);
-  white-space: nowrap;
-}
-
-.hw-video-label.is-live {
-  color: var(--color-hw-accent);
-}
-
-.hw-time {
-  margin-left: auto;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-hw-dim);
-  white-space: nowrap;
-}
-
-.hw-collapsebtn {
-  width: 32px;
-  height: 32px;
-  flex: none;
-  margin: -6px -2px -6px 0;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  color: var(--color-hw-dim);
-}
-
-.hw-transport {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+/* ---------- Кнопки управления поверх видео ---------- */
 
 .hw-tbtn {
   height: 46px;
@@ -429,33 +349,6 @@
   transform: scale(0.97);
   color: var(--color-hw-accent);
   border-color: var(--hw-surface-line-strong);
-}
-
-.hw-play {
-  width: 54px;
-  height: 54px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--color-hw-accent);
-  color: #04231e;
-  box-shadow: var(--shadow-hw-glow);
-  transition: transform var(--duration-fast) var(--ease-hw);
-}
-
-.hw-play:active {
-  transform: scale(0.94);
-}
-
-.hw-play:disabled {
-  box-shadow: none;
-}
-
-.hw-tbtn--icon {
-  flex: none;
-  width: 46px;
-  padding: 0;
 }
 
 /* ---------- Тост ---------- */
@@ -603,23 +496,6 @@
 
   .hw-statusrow {
     display: none;
-  }
-
-  .hw-bottombar {
-    padding: 6px 8px;
-  }
-
-  .hw-videorow {
-    padding-bottom: 4px;
-  }
-
-  .hw-tbtn {
-    height: 40px;
-  }
-
-  .hw-play {
-    width: 46px;
-    height: 46px;
   }
 }
 
@@ -1238,9 +1114,9 @@
 
 .hw-player-file {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: calc(var(--hw-safe-bottom) + 8px);
+  top: 8px;
+  left: 8px;
+  right: 48px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1253,7 +1129,7 @@
   pointer-events: auto;
 }
 
-.hw-player-file span {
+.hw-player-filename {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1298,53 +1174,6 @@
 
 .hw-player-empty .hw-primary {
   width: 100%;
-}
-
-/* ---------- Нижняя панель: скорость и синхронизация ---------- */
-
-.hw-raterow {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 4px 1px;
-  min-width: 0;
-}
-
-.hw-rate-label {
-  font-size: 10.5px;
-  color: var(--color-hw-dim);
-  margin-right: 2px;
-}
-
-.hw-rate {
-  height: 26px;
-  min-width: 40px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--color-hw-line);
-  color: var(--color-hw-muted);
-  font-size: 10.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-
-.hw-rate.is-active {
-  color: var(--color-hw-accent);
-  border-color: var(--color-hw-line-strong);
-  background: var(--color-hw-accent-soft);
-}
-
-.hw-driver {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--color-hw-dim);
-  white-space: nowrap;
-}
-
-.hw-tbtn--sync {
-  flex: none;
-  padding: 0 10px;
-  font-size: 12px;
 }
 
 /* ---------- Сообщение комнаты ---------- */
@@ -1422,14 +1251,6 @@
   .hw-roombar-meta {
     display: none;
   }
-
-  .hw-raterow {
-    padding-top: 4px;
-  }
-
-  .hw-rate {
-    height: 24px;
-  }
 }
 
 /* ==================== Этап 3: голос, чат, реакции, фото ==================== */
@@ -1442,6 +1263,20 @@
   flex-direction: column;
 }
 
+.hw-room-media {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* На телефоне видео сайта сохраняет пропорции, а чат получает остальное место. */
+.hw-app--site .hw-mid--with-chat .hw-room-media {
+  flex: 0 1 auto;
+}
+
 /* ---------- Док комнаты: микрофон, последнее сообщение, реакции ---------- */
 
 .hw-chatdock {
@@ -1450,7 +1285,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 calc(var(--hw-safe-right) + 10px) 6px calc(var(--hw-safe-left) + 10px);
+  margin: 6px calc(var(--hw-safe-right) + 10px) calc(var(--hw-safe-bottom) + 8px) calc(var(--hw-safe-left) + 10px);
   padding: 5px 6px;
   border-radius: 999px;
   pointer-events: auto;
@@ -1508,15 +1343,8 @@
   border-radius: 999px;
   text-align: left;
   font-size: 11.5px;
-  color: var(--color-hw-muted);
-  background: rgb(3 20 18 / 0.35);
-  border: 1px solid transparent;
-  transition: border-color var(--duration-fast) var(--ease-hw);
-}
-
-.hw-lastmsg.is-open {
-  border-color: var(--color-hw-line-strong);
   color: var(--color-hw-ink);
+  background: rgb(3 20 18 / 0.35);
 }
 
 .hw-lastmsg-text,
@@ -1605,36 +1433,19 @@
   background: var(--color-hw-accent-soft);
 }
 
-/* ---------- Панель чата поверх видео ---------- */
+/* ---------- Постоянный чат рядом с видео ---------- */
 
 .hw-chatpanel {
-  position: absolute;
-  inset: 0;
-  z-index: 22;
+  position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: min(166px, 70%);
+  min-width: 0;
+  padding: 0 var(--hw-safe-right) 0 var(--hw-safe-left);
   pointer-events: auto;
-  background: linear-gradient(
-    180deg,
-    rgb(4 22 20 / var(--hw-chat-alpha, 0.92)),
-    rgb(4 20 18 / var(--hw-chat-alpha, 0.96))
-  );
+  background: rgb(0 0 0 / calc(var(--hw-chat-alpha, 0.92) * 0.22));
   border-top: 1px solid var(--color-hw-line);
-  border-bottom: 1px solid var(--color-hw-line);
-  backdrop-filter: blur(20px) saturate(1.1);
-  animation: hw-chat-in var(--duration-base) var(--ease-hw);
-}
-
-@supports (color: color-mix(in srgb, white, black)) {
-  .hw-chatpanel {
-    --hw-chat-coverage: calc(var(--hw-chat-alpha, 0.92) * 100%);
-    background: linear-gradient(
-      var(--hw-gradient-angle),
-      color-mix(in srgb, var(--hw-surface-start) var(--hw-chat-coverage), transparent),
-      color-mix(in srgb, var(--hw-surface-end) var(--hw-chat-coverage), transparent)
-    );
-  }
 }
 
 .hw-chathead {
@@ -2037,15 +1848,27 @@
   pointer-events: none;
 }
 
-/* ---------- Ландшафт: чат колонкой справа (§6.3, кадр 05) ---------- */
+/* ---------- Ландшафт: чат справа, видео не перекрывается ---------- */
 
 @media (orientation: landscape) and (max-height: 560px) {
+  .hw-mid--with-chat {
+    flex-direction: row;
+  }
+
+  .hw-app--site .hw-mid--with-chat .hw-room-media {
+    flex: 1 1 0;
+  }
+
+  .hw-mid--with-chat .hw-stage--window .hw-videowindow {
+    max-height: 100%;
+  }
+
   .hw-chatpanel {
-    inset: 0 0 0 auto;
-    width: min(46%, 420px);
+    flex: 0 0 min(44%, 420px);
+    min-height: 0;
+    padding-left: 0;
     border-left: 1px solid var(--color-hw-line);
     border-top: 0;
-    border-bottom: 0;
   }
 
   .hw-chatdock {
@@ -2080,17 +1903,6 @@
   100% {
     opacity: 0;
     transform: translate(-50%, -230%) scale(0.94);
-  }
-}
-
-@keyframes hw-chat-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
   }
 }
 
@@ -2231,12 +2043,6 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-}
-
-.hw-badge--live {
-  background: rgb(255 90 106 / 0.16);
-  border-color: rgb(255 90 106 / 0.42);
-  color: #ffd9dd;
 }
 
 .hw-streamplayer-wait {
@@ -3454,21 +3260,6 @@
 
 /* ---------- Ползунок перемотки ---------- */
 
-.hw-seekrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 4px 5px;
-}
-
-.hw-seek-time {
-  flex: none;
-  min-width: 34px;
-  font-size: 10.5px;
-  color: var(--color-hw-dim);
-  font-variant-numeric: tabular-nums;
-}
-
 .hw-seek {
   flex: 1;
   min-width: 0;
@@ -3514,6 +3305,7 @@
   position: relative;
   width: min(100%, 760px);
   max-height: 100%;
+  min-height: 0;
   aspect-ratio: 16 / 9;
   margin: 4px auto;
   border-radius: 18px;
@@ -3564,7 +3356,8 @@
   --hw-surface-gradient: var(--hw-player-fullscreen-gradient);
 }
 
-.hw-videowindow.is-fullscreen .hw-videowindow-controls {
+.hw-videowindow.is-fullscreen .hw-videowindow-controls,
+.hw-mid--fullscreen .hw-player .hw-videowindow-controls {
   padding: 22px calc(10px + var(--hw-safe-right)) calc(8px + var(--hw-safe-bottom))
     calc(10px + var(--hw-safe-left));
 }
@@ -3585,7 +3378,7 @@
 .hw-fullscreen-fab {
   position: absolute;
   right: calc(var(--hw-safe-right) + 12px);
-  top: calc(var(--hw-safe-top) + 10px);
+  top: 10px;
   z-index: 40;
   display: grid;
   place-items: center;
@@ -3597,6 +3390,10 @@
   color: var(--color-hw-ink);
   box-shadow: var(--shadow-hw-panel);
   pointer-events: auto;
+}
+
+.hw-mid--fullscreen .hw-fullscreen-fab {
+  top: calc(var(--hw-safe-top) + 10px);
 }
 
 .hw-mid--fullscreen {
@@ -3661,6 +3458,7 @@
 
 .hw-videowindow-top {
   position: absolute;
+  z-index: 1;
   left: 0;
   right: 0;
   top: 0;
@@ -3734,15 +3532,24 @@
 }
 
 .hw-videowindow-row--sub {
-  justify-content: flex-start;
+  gap: 4px;
 }
 
 .hw-videowindow-row--sub .hw-tbtn {
-  flex: none;
+  flex: 0 0 auto;
   height: 34px;
-  padding: 0 12px;
+  padding: 0 clamp(6px, 2vw, 12px);
   font-size: 11.5px;
+  white-space: nowrap;
   background: var(--hw-player-shade);
+}
+
+.hw-videowindow-row--sub .hw-player-rate {
+  display: inline-block;
+  padding: 0 4px;
+  cursor: pointer;
+  color: var(--color-hw-ink);
+  color-scheme: dark;
 }
 
 .hw-videowindow-playbtn {
@@ -3772,19 +3579,27 @@
   height: 22px;
 }
 
-.hw-videowindow-hint {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--color-hw-dim);
+@media (max-height: 560px) {
+  .hw-videowindow-controls {
+    gap: 2px;
+    padding-top: 6px;
+  }
+
+  .hw-videowindow-playbtn {
+    width: 38px;
+    height: 38px;
+  }
 }
 
 /* ---------- Комната: видео сверху, чат под ним (этап 8.1) ---------- */
 
 .hw-stage--window {
-  flex: none;
-  display: block;
-  padding: 6px 10px 4px;
-  overflow: visible;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px calc(var(--hw-safe-right) + 10px) 4px calc(var(--hw-safe-left) + 10px);
 }
 
 .hw-stage--window .hw-videowindow {
@@ -3800,23 +3615,6 @@
   flex: 1;
   display: block;
   padding: 0;
-}
-
-/*
- * В режиме «Сайт» чат не накрывает видео целиком: он встаёт под окном и
- * занимает оставшуюся высоту. Видео остаётся сверху, сообщения — ниже.
- */
-.hw-chatpanel--docked {
-  position: relative;
-  inset: auto;
-  z-index: auto;
-  flex: 1 1 auto;
-  min-height: 0;
-  border-bottom: 0;
-  border-radius: 0;
-  /* Под панелью уже непрозрачный фон комнаты — оставляем видимым его градиент. */
-  background: rgb(0 0 0 / calc(var(--hw-chat-alpha, 0.92) * 0.22));
-  animation: none;
 }
 
 /* ---------- Непрозрачный фон комнаты (этап 8.2) ---------- */

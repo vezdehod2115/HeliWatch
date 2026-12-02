@@ -18,14 +18,8 @@ interface ChatPanelProps {
   saveHistory: boolean;
   notice: string | null;
   canSend: boolean;
-  /**
-   * В режиме «Сайт» чат стоит под видео-окном, а не накрывает его целиком:
-   * видео остаётся сверху, сообщения прокручиваются в оставшейся области.
-   */
-  docked?: boolean;
   onDraft: (text: string) => void;
   onSend: () => void;
-  onClose: () => void;
   onPhoto?: (file: File) => void;
   onRetry: (messageId: string) => void;
   onCancelTransfer: (id: string) => void;
@@ -132,8 +126,8 @@ function MessageBubble({
 }
 
 /**
- * Панель чата поверх видео (§7 этапа 3): сообщения, фото с прогрессом,
- * эмодзи-панель, быстрые реакции и переключатель истории.
+ * Панель чата комнаты: сообщения, фото с прогрессом, эмодзи-панель,
+ * быстрые реакции и переключатель истории.
  *
  * Тап-роутинг: панель — один регион `chat`, эмодзи-панель — вложенный `emojipanel`.
  */
@@ -148,10 +142,8 @@ export function ChatPanel({
   saveHistory,
   notice,
   canSend,
-  docked = false,
   onDraft,
   onSend,
-  onClose,
   onPhoto,
   onRetry,
   onCancelTransfer,
@@ -188,21 +180,8 @@ export function ChatPanel({
   };
 
   return (
-    <section
-      className={`hw-chatpanel${docked ? ' hw-chatpanel--docked' : ''}`}
-      data-hw-region="chat"
-      aria-label="Чат комнаты"
-    >
+    <section className="hw-chatpanel" data-hw-region="chat" aria-label="Чат комнаты">
       <header className="hw-chathead">
-        <button
-          type="button"
-          className="hw-iconbtn hw-iconbtn--small"
-          onClick={onClose}
-          aria-label="Свернуть чат"
-          title="Свернуть"
-        >
-          <Icon name="chevron-down" size={18} />
-        </button>
         <strong>Чат комнаты</strong>
         <button
           type="button"

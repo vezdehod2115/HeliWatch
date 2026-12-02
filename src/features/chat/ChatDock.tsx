@@ -21,12 +21,9 @@ export interface VoiceView {
 
 interface ChatDockProps {
   lastMessage: ChatMessage | null;
-  unread: number;
-  open: boolean;
   reactionsOpen: boolean;
   canSend: boolean;
   voice: VoiceView;
-  onOpen: () => void;
   onToggleReactions: () => void;
   onReaction: (emoji: string) => void;
   onToggleMic: () => void;
@@ -44,16 +41,12 @@ function lastMessageText(message: ChatMessage | null): string {
 
 /**
  * Нижний док комнаты: микрофон, строка последнего сообщения и быстрые реакции.
- * Всегда виден поверх видео, но занимает одну строку — тап-регион небольшой.
  */
 export function ChatDock({
   lastMessage,
-  unread,
-  open,
   reactionsOpen,
   canSend,
   voice,
-  onOpen,
   onToggleReactions,
   onReaction,
   onToggleMic,
@@ -106,12 +99,7 @@ export function ChatDock({
         />
       </button>
 
-      <button
-        type="button"
-        className={`hw-lastmsg${open ? ' is-open' : ''}`}
-        onClick={onOpen}
-        aria-label="Открыть чат комнаты"
-      >
+      <div className="hw-lastmsg">
         {speaker.length > 0 ? (
           <span className="hw-speakline">
             <span className="hw-speaking-dot" aria-hidden="true" />
@@ -132,12 +120,7 @@ export function ChatDock({
             </span>
           </>
         )}
-        {unread > 0 && !open ? (
-          <span className="hw-unread" aria-label={`${unread} новых сообщений`}>
-            {unread > 99 ? '99+' : unread}
-          </span>
-        ) : null}
-      </button>
+      </div>
 
       <button
         type="button"
@@ -149,16 +132,6 @@ export function ChatDock({
         title="Реакции"
       >
         <Icon name="emoji" size={18} />
-      </button>
-
-      <button
-        type="button"
-        className={`hw-iconbtn hw-iconbtn--dock${open ? ' is-active' : ''}`}
-        onClick={onOpen}
-        aria-label="Чат"
-        title="Чат"
-      >
-        <Icon name="chat" size={18} />
       </button>
 
       {reactionsOpen

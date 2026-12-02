@@ -18,7 +18,6 @@ describe('история чата комнаты', () => {
     const state = useChatStore.getState();
     expect(state.messages).toEqual([text('older'), live]);
     expect(state.latestIncoming).toBe(live);
-    expect(state.unread).toBe(1);
   });
 
   it('не сигнализирует о новой доставке при загрузке истории и сохраняет лимит', () => {
@@ -31,6 +30,5 @@ describe('история чата комнаты', () => {
     expect(state.messages[0]?.id).toBe('history-1');
     expect(state.messages.at(-1)?.id).toBe('own');
     expect(state.latestIncoming).toBeNull();
-    expect(state.unread).toBe(0);
   });
 });

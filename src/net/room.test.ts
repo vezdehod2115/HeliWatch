@@ -421,6 +421,12 @@ describe('RoomClient: nonce-аутентификация и синхрониза
     expect(host.playback.t).toBe(42);
     expect(host.playback.by).toBe(guest.selfUserId);
     expect(host.playback.seq).toBe(2);
+
+    guest.publishAction({ kind: 'rate', rate: 1.25 }, { ...SAMPLE, time: 42, rate: 1.25 });
+    await settle(host, guest);
+
+    expect(host.playback.rate).toBe(1.25);
+    expect(host.playback.seq).toBe(3);
   });
 
   it('«Синхронизировать ко мне» перехватывает driver', async () => {

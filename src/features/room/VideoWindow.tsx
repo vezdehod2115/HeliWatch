@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { Icon } from '../../app/icons';
-import { formatTime } from '../../app/playback';
+import { PlaybackControls, type PlaybackControlActions } from '../../app/PlaybackControls';
 import { SiteQualityButton } from '../site/quality/SiteQuality';
 import { observeVideoWindow, type VideoWindowRect } from './videoWindowGeometry';
 
@@ -12,6 +12,7 @@ interface VideoWindowProps {
   playing: boolean;
   time: number;
   duration: number;
+  rate: number;
   title: string;
   isHost: boolean;
   /** Управление доступно (гость в режиме B смотрит без кнопок). */
@@ -26,8 +27,7 @@ interface VideoWindowProps {
   onTap: () => void;
   onToggleControls: () => void;
   onTogglePlay: () => void;
-  onSeekTo: (seconds: number) => void;
-  onSeekBy: (seconds: number) => void;
+  playbackActions: PlaybackControlActions;
   onSearch: () => void;
   onQueue: () => void;
   onAddToQueue: () => void;
@@ -48,6 +48,7 @@ export function VideoWindow({
   playing,
   time,
   duration,
+  rate,
   title,
   isHost,
   viewOnly,
@@ -59,8 +60,7 @@ export function VideoWindow({
   onTap,
   onToggleControls,
   onTogglePlay,
-  onSeekTo,
-  onSeekBy,
+  playbackActions,
   onSearch,
   onQueue,
   onAddToQueue,
@@ -68,25 +68,13 @@ export function VideoWindow({
   onOpenQuality,
 }: VideoWindowProps) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const [dragValue, setDragValue] = useState<number | null>(null);
-  const maxDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
-  const shownTime = dragValue ?? (Number.isFinite(time) ? time : 0);
   const controlsVisible = found && controlsOpen && !viewOnly;
-  const locked = viewOnly || !found;
 
   // Read the committed layout before painting the hole, including when only the fullscreen class changed.
   useLayoutEffect(() => {
     const element = boxRef.current;
     return element ? observeVideoWindow(element, onRect) : undefined;
   }, [onRect, fullscreen]);
-
-  const commitSeek = (): void => {
-    if (dragValue !== null && !locked) {
-      const target = Math.max(0, Math.min(maxDuration || dragValue, dragValue));
-      onSeekTo(target);
-    }
-    setDragValue(null);
-  };
 
   return (
     <div
@@ -171,7 +159,7 @@ export function VideoWindow({
             </div>
           )}
 
-          {!playing && !controlsVisible ? (
+          {!playing && !controlsVisible && !viewOnly ? (
             <button
               type="button"
               className="hw-videowindow-play"
@@ -186,10 +174,7 @@ export function VideoWindow({
           ) : null}
 
           {controlsVisible && (
-            <div
-              className="hw-videowindow-controls"
-              onClick={(event) => event.stopPropagation()}
-            >
+            <PlaybackControls time={time} duration={duration} rate={rate} actions={playbackActions}>
               <div className="hw-videowindow-row">
                 <button
                   type="button"
@@ -204,7 +189,6 @@ export function VideoWindow({
                   type="button"
                   className="hw-videowindow-playbtn"
                   onClick={onTogglePlay}
-                  disabled={locked}
                   aria-label={playing ? 'Пауза' : 'Играть'}
                 >
                   <Icon name={playing ? 'pause' : 'play'} size={22} />
@@ -239,55 +223,7 @@ export function VideoWindow({
                   <Icon name="chevron-down" size={18} />
                 </button>
               </div>
-
-              <div className="hw-videowindow-seek">
-                <span>{formatTime(shownTime)}</span>
-                <input
-                  type="range"
-                  className="hw-seek"
-                  min={0}
-                  max={maxDuration || 0}
-                  step={0.1}
-                  value={maxDuration ? Math.min(maxDuration, Math.max(0, shownTime)) : 0}
-                  disabled={locked || maxDuration <= 0}
-                  onChange={(event) => setDragValue(Number(event.target.value))}
-                  onPointerUp={commitSeek}
-                  onPointerCancel={commitSeek}
-                  onTouchEnd={commitSeek}
-                  onKeyUp={commitSeek}
-                  onBlur={commitSeek}
-                  aria-label="Перемотка видео"
-                  style={
-                    {
-                      '--hw-seek-progress': `${
-                        maxDuration > 0 ? Math.min(100, (shownTime / maxDuration) * 100) : 0
-                      }%`,
-                    } as CSSProperties
-                  }
-                />
-                <span>{maxDuration > 0 ? formatTime(maxDuration) : '—'}</span>
-              </div>
-
-              <div className="hw-videowindow-row hw-videowindow-row--sub">
-                <button
-                  type="button"
-                  className="hw-tbtn"
-                  onClick={() => onSeekBy(-10)}
-                  disabled={locked}
-                >
-                  −10 с
-                </button>
-                <button
-                  type="button"
-                  className="hw-tbtn"
-                  onClick={() => onSeekBy(10)}
-                  disabled={locked}
-                >
-                  +10 с
-                </button>
-                <span className="hw-videowindow-hint">тап по видео — панель</span>
-              </div>
-            </div>
+            </PlaybackControls>
           )}
         </>
       )}

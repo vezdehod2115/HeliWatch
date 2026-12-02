@@ -1,6 +1,6 @@
 /*
  * Состояние чата комнаты: сообщения, «печатает…», прогресс фото, реакции,
- * панель, черновик и недавние эмодзи. Сеть и SQLite живут снаружи (RoomScreen,
+ * черновик и недавние эмодзи. Сеть и SQLite живут снаружи (RoomScreen,
  * db/repo/chat.ts), поэтому store остаётся простым и предсказуемым.
  */
 
@@ -46,8 +46,6 @@ export interface ChatState {
   transfers: Record<string, ChatTransfer>;
   reactions: FloatingReaction[];
   typing: Record<string, TypingPeer>;
-  unread: number;
-  open: boolean;
   emojiOpen: boolean;
   draft: string;
   recents: string[];
@@ -56,7 +54,6 @@ export interface ChatState {
 
   init: (roomCode: string, options?: { recents?: string[]; saveHistory?: boolean }) => void;
   reset: () => void;
-  setOpen: (open: boolean) => void;
   setEmojiOpen: (open: boolean) => void;
   setDraft: (draft: string) => void;
   setSaveHistory: (save: boolean) => void;
@@ -84,8 +81,6 @@ const initial = {
   transfers: {} as Record<string, ChatTransfer>,
   reactions: [] as FloatingReaction[],
   typing: {} as Record<string, TypingPeer>,
-  unread: 0,
-  open: false,
   emojiOpen: false,
   draft: '',
   recents: [] as string[],
@@ -117,13 +112,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ ...initial });
   },
 
-  setOpen: (open) =>
-    set((state) => ({
-      open,
-      unread: open ? 0 : state.unread,
-      emojiOpen: open ? state.emojiOpen : false,
-    })),
-
   setEmojiOpen: (open) => set({ emojiOpen: open }),
 
   setDraft: (draft) => set({ draft: draft.slice(0, 4000) }),
@@ -139,9 +127,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return;
     }
     const messages = [...state.messages, message].slice(-MAX_MESSAGES);
-    const unread = message.self || state.open ? state.unread : state.unread + 1;
     const latestIncoming = isIncomingDelivered(message) ? message : state.latestIncoming;
-    set({ messages, unread, latestIncoming });
+    set({ messages, latestIncoming });
   },
 
   updateMessage: (id, patch) =>

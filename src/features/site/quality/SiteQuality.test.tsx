@@ -1,23 +1,19 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { VideoWindow } from '../../room/VideoWindow';
-import { BottomBar } from '../BottomBar';
+import { LocalPlayer } from '../../localplay/LocalPlayer';
 import { SiteQualityButton, SiteQualityDialog } from './SiteQuality';
 import { applyQualityEvent, createQualityDialog } from './qualityState';
 import type { SiteQualityController } from './useSiteQuality';
 
 const noop = () => undefined;
+const playbackView = { found: true, playing: true, time: 2, duration: 20, rate: 1.25 };
+const playbackActions = { onSeekTo: noop, onSeekBy: noop, onRate: noop, onInteract: noop };
 const windowProps = {
-  found: true, playing: true, time: 2, duration: 20, title: 'Тестовый ролик',
+  ...playbackView, title: 'Тестовый ролик', playbackActions,
   controlsOpen: false, queueCount: 0, browserAvailable: false,
-  onRect: noop, onTap: noop, onToggleControls: noop, onTogglePlay: noop, onSeekTo: noop,
-  onSeekBy: noop, onSearch: noop, onQueue: noop, onAddToQueue: noop, onOpenQuality: noop,
-  onToggleFullscreen: noop,
-};
-const bottomProps = {
-  view: { found: true, playing: true, time: 2, duration: 20, rate: 1 },
-  label: 'Видео', collapsed: false, canSync: false, onToggleCollapsed: noop, onTogglePlay: noop,
-  onSeek: noop, onSeekTo: noop, onRate: noop, onSyncToMe: noop,
+  onRect: noop, onTap: noop, onToggleControls: noop, onTogglePlay: noop,
+  onSearch: noop, onQueue: noop, onAddToQueue: noop, onOpenQuality: noop, onToggleFullscreen: noop,
 };
 const initial = createQualityDialog(1, 'https://m.youtube.com/watch?v=a');
 const ready = {
@@ -43,14 +39,36 @@ describe('элементы управления локальным качест�
     }
   });
 
-  it('не дублирует качество в нижней панели и не показывает управление у пустого или пассивного окна', () => {
-    for (const mode of ['site', 'local', 'stream'] as const) {
-      expect(renderToStaticMarkup(<BottomBar {...bottomProps} mode={mode} />)).not.toContain('aria-haspopup="dialog"');
+  it('не показывает качество или скорость в пустом окне и у зрителя эфира', () => {
+    const empty = renderToStaticMarkup(<VideoWindow {...windowProps} found={false} controlsOpen isHost viewOnly={false} />);
+    const viewer = renderToStaticMarkup(<VideoWindow {...windowProps} playing={false} controlsOpen isHost={false} viewOnly />);
+    for (const html of [empty, viewer]) {
+      expect(html).not.toContain('aria-label="Качество видео"');
+      expect(html).not.toContain('aria-label="Скорость воспроизведения"');
+      expect(html).not.toContain('aria-label="Играть"');
     }
-    expect(renderToStaticMarkup(<VideoWindow {...windowProps} found={false} controlsOpen isHost viewOnly={false} />))
-      .not.toContain('aria-label="Качество видео"');
-    expect(renderToStaticMarkup(<VideoWindow {...windowProps} controlsOpen isHost={false} viewOnly />))
-      .not.toContain('hw-videowindow-top');
+  });
+
+  it.each([false, true])('показывает текущую скорость в открытом плеере сайта (fullscreen=%s)', (fullscreen) => {
+    const html = renderToStaticMarkup(<VideoWindow {...windowProps} controlsOpen isHost viewOnly={false} fullscreen={fullscreen} />);
+    expect(html).toContain('aria-label="Скорость воспроизведения"');
+    expect(html).toContain('<option value="1.25" selected="">1.25×</option>');
+    expect(html).toContain('<option value="0.75">0.75×</option>');
+    expect(html).toContain('<option value="1">1×</option>');
+    expect(html).toContain('<option value="1.5">1.5×</option>');
+  });
+
+  it.each(['local', 'stream'] as const)('файловый плеер (%s) оставляет скорость и перемотку, но не качество', (variant) => {
+    const html = renderToStaticMarkup(
+      <LocalPlayer
+        src="blob:video" fileName="Видео.mp4" variant={variant} playbackView={playbackView} playbackActions={playbackActions}
+        controlsOpen onToggleControls={noop} onPick={noop} onMetadata={noop} onProgress={noop}
+        onUserAction={noop} onNotice={noop}
+      />,
+    );
+    expect(html).toContain('aria-label="Скорость воспроизведения"');
+    expect(html).toContain('aria-label="Перемотка видео"');
+    expect(html).not.toContain('aria-label="Качество видео"');
   });
 
   it('оставляет кнопку запуска у видео на паузе, не открывая остальные элементы', () => {
