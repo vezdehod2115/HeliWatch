@@ -1,0 +1,20 @@
+{
+  "$schema": "../gen/schemas/android-schema.json",
+  "identifier": "android-app-update",
+  "description": "Обновление HeliWatch: только локальный главный WebView Android",
+  "local": true,
+  "webviews": ["main"],
+  "platforms": ["android"],
+  "permissions": [
+    "heliwatch:allow-app-update-check",
+    "heliwatch:allow-app-update-install",
+    {
+      "identifier": "fs:scope",
+      "deny": [
+        "$APPDATA/files",
+        "$APPDATA/files/heliwatch-ota",
+        "$APPDATA/files/heliwatch-ota/**"
+      ]
+    }
+  ]
+}

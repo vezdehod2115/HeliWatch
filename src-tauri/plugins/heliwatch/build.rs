@@ -14,6 +14,8 @@ const COMMANDS: &[&str] = &[
     "keep_screen_on",
     "register_listener",
     "remove_listener",
+    "app_update_check",
+    "app_update_install",
 ];
 
 fn main() {

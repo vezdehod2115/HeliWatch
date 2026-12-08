@@ -32,6 +32,58 @@
 <tr>
 <td>
 
+`heliwatch:allow-app-update-check`
+
+</td>
+<td>
+
+Enables the app_update_check command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`heliwatch:deny-app-update-check`
+
+</td>
+<td>
+
+Denies the app_update_check command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`heliwatch:allow-app-update-install`
+
+</td>
+<td>
+
+Enables the app_update_install command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`heliwatch:deny-app-update-install`
+
+</td>
+<td>
+
+Denies the app_update_install command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `heliwatch:allow-keep-screen-on`
 
 </td>

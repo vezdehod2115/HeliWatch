@@ -13,6 +13,7 @@ import { Icon } from '../../app/icons';
 import { clearMediaCache, mediaCacheSize } from '../../db/repo/media';
 import { backupFileName, exportBackup, importBackup } from '../../db/backup';
 import { useSettingsStore } from '../../stores/settings';
+import { AppUpdateCard } from './AppUpdateCard';
 
 interface SettingsScreenProps {
   onBack: () => void;
@@ -130,6 +131,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
         }
       />
       <div className="hw-screen-scroll">
+        <AppUpdateCard />
         <section className="hw-card">
           <div className="hw-card-head">
             <Icon name="emoji" size={18} />

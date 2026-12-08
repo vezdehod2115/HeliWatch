@@ -295,6 +295,30 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the app_update_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-update-check",
+          "markdownDescription": "Enables the app_update_check command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the app_update_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-update-check",
+          "markdownDescription": "Denies the app_update_check command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the app_update_install command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-update-install",
+          "markdownDescription": "Enables the app_update_install command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the app_update_install command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-update-install",
+          "markdownDescription": "Denies the app_update_install command without any pre-configured scope."
+        },
+        {
           "description": "Enables the keep_screen_on command without any pre-configured scope.",
           "type": "string",
           "const": "allow-keep-screen-on",

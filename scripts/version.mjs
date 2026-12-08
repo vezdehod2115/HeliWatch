@@ -3,17 +3,16 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { androidVersionCode } from './android-version.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const version = process.argv[2];
+const versionCode = androidVersionCode(version);
 
-if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-  process.stderr.write('Использование: pnpm version:set X.Y.Z (например, 0.2.0)\n');
+if (versionCode === null) {
+  process.stderr.write('Использование: pnpm version:set X.Y.Z (Y и Z от 0 до 99, без ведущих нулей; например, 0.9.95)\n');
   process.exit(1);
 }
-
-const [major, minor, patch] = version.split('.').map(Number);
-const versionCode = major * 10000 + minor * 100 + patch;
 
 async function updateJson(relativePath, mutate) {
   const filePath = path.join(root, relativePath);

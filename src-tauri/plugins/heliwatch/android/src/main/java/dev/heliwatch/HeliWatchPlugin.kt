@@ -22,6 +22,7 @@ import app.tauri.plugin.Plugin
 class HeliWatchPlugin(
   private val hostActivity: Activity,
 ) : Plugin(hostActivity) {
+  private val appUpdates by lazy { AppUpdates(hostActivity) }
 
   override fun load(webView: WebView) {
     Log.i("HeliWatch", "plugin load: begin")
@@ -141,6 +142,13 @@ class HeliWatchPlugin(
     HeliWatchBridge.setKeepScreenOn(invoke.getArgs().getBoolean("on", false))
     invoke.resolve()
   }
+
+  // Granted only to the local Tauri main WebView, never to the site's JavascriptInterface.
+  @Command
+  fun appUpdateCheck(invoke: Invoke) = appUpdates.check(invoke)
+
+  @Command
+  fun appUpdateInstall(invoke: Invoke) = appUpdates.install(invoke)
 
   /** SessionState and PiP must be serialized with Activity, Service and media callbacks. */
   private fun onMain(invoke: Invoke, command: () -> Unit) {

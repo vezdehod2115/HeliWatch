@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DEV_TOOLS } from '../../app/flags';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
 import { TopBar } from '../site/TopBar';
 import { RoomBar } from './RoomBar';
+import { roomTitleOrCode } from './roomCopy';
 import { VideoWindow, type VideoWindowRect } from './VideoWindow';
 import { siteWindowRect } from './videoWindowGeometry';
 import { RoomBackdrop } from './RoomBackdrop';
@@ -204,7 +206,6 @@ export function RoomScreen({
   const settings = useSettingsStore();
   const [localView, setLocalView] = useState<PlaybackView>(EMPTY_VIEW);
   const [localFile, setLocalFile] = useState<LocalFile | null>(null);
-  const [reactionsOpen, setReactionsOpen] = useState(false);
   const [viewerImageId, setViewerImageId] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const hasRemoteVoice = Object.keys(remoteStreams).length > 0;
@@ -599,7 +600,6 @@ export function RoomScreen({
         self: true,
       });
       rememberEmoji(emoji);
-      setReactionsOpen(false);
     },
     [identity.userId, profile.displayName, rememberEmoji],
   );
@@ -1527,7 +1527,6 @@ export function RoomScreen({
             // В PiP панели не нужны: остаётся видео и строка сообщения.
             useChatStore.getState().setEmojiOpen(false);
             setWindowControls(false);
-            setReactionsOpen(false);
             setViewerImageId(null);
             setModerationOpen(false);
             setQueueOpen(false);
@@ -1580,11 +1579,7 @@ export function RoomScreen({
             return;
           }
           const chatState = useChatStore.getState();
-          if (chatState.emojiOpen) {
-            chatState.setEmojiOpen(false);
-            return;
-          }
-          if (reactionsOpen) setReactionsOpen(false);
+          if (chatState.emojiOpen) chatState.setEmojiOpen(false);
           return;
         }
         if (event.t !== 'page' || modeRef.current !== 'site') {
@@ -1623,11 +1618,11 @@ export function RoomScreen({
           nextQueueRef.current();
         }
       }),
-    [site.onEvent, reportAction, moderationOpen, reactionsOpen, setQueueOpen, dismissQuality],
+    [site.onEvent, reportAction, moderationOpen, setQueueOpen, dismissQuality],
   );
 
   // Постоянный чат не перехватывает «Назад»; его временные панели — да.
-  const captureBack = chat.emojiOpen || reactionsOpen || viewerImageId !== null ||
+  const captureBack = chat.emojiOpen || viewerImageId !== null ||
     moderationOpen || queueOpen || quality.open || browse || fullscreen;
   useEffect(() => {
     siteRef.current.setBackCapture(captureBack);
@@ -2153,7 +2148,6 @@ export function RoomScreen({
       useChatStore.getState().setEmojiOpen(false);
       setWindowControls(false);
       setViewerImageId(null);
-      setReactionsOpen(false);
     });
   }, []);
 
@@ -2283,7 +2277,6 @@ export function RoomScreen({
     setQueueOpen(false);
     setModerationOpen(false);
     setViewerImageId(null);
-    setReactionsOpen(false);
     useChatStore.getState().setEmojiOpen(false);
     void openBrowseSite(search.id, GOOGLE_URL, true).then((opened) => {
       if (browseRef.current !== search || roomMediaStopped.current) return;
@@ -2365,10 +2358,7 @@ export function RoomScreen({
   useEffect(() => {
     // Keep the fullscreen request across PiP; Android applies it only in the expanded window.
     void setVideoFullscreen(fullscreen && !browse);
-    if (fullscreen) {
-      useChatStore.getState().setEmojiOpen(false);
-      setReactionsOpen(false);
-    }
+    if (fullscreen) useChatStore.getState().setEmojiOpen(false);
   }, [fullscreen, browse]);
 
   useEffect(() => holdWindowControls, [holdWindowControls]);
@@ -2398,29 +2388,16 @@ export function RoomScreen({
         <RoomBar
           code={code}
           title={snapshot.title}
-          role={role}
-          mode={snapshot.mode}
           phase={snapshot.phase}
-          strategy={snapshot.strategy}
-          peerCount={snapshot.peerCount}
-          members={snapshot.members}
+          memberCount={snapshot.members.length}
           limit={snapshot.limit}
-          closed={snapshot.closed}
-          knock={snapshot.knock}
           pendingCount={snapshot.joinRequests.length}
-          selfUserId={identity.userId}
-          hostUserId={snapshot.hostUserId}
-          driverId={snapshot.driverId}
-          seq={snapshot.playback?.seq ?? 0}
-          drift={snapshot.drift}
-          hint={unavailable ? null : snapshot.hint}
+          hint={snapshot.hint}
           error={snapshot.error}
-          zonesOpen={zonesOpen}
           onLeave={leave}
           onCopy={() => void copyLink()}
           onResync={requestResync}
-          onToggleZones={onToggleZones}
-          onOpenMembers={() => setModerationOpen((value) => !value)}
+          onOpenMembers={() => setModerationOpen(true)}
           onPip={enterPipMode}
           pipAvailable={pipSupported && settings.pipEnabled && found}
         />
@@ -2452,32 +2429,33 @@ export function RoomScreen({
         </div>
       )}
 
-      {!pipActive && !browse && !fullscreen && snapshot.mode === 'site' && (
-        <TopBar
-          status={site.status}
-          zonesOpen={zonesOpen}
-          onOpen={openSite}
-          onTestPage={() => openSite(TEST_PAGE_URL)}
-          onYoutube={() => openSite(YOUTUBE_URL)}
-          onNav={(action) => {
-            queueLaunch.current = null;
-            site.nav(action);
-          }}
-          onToggleZones={onToggleZones}
-          onSearch={enterBrowse}
-          onQueue={() => setQueueOpen(true)}
-          queueCount={queue.length}
-          compact
-          addressLocked={!selfHost}
-        />
-      )}
-
       <div
         className={`hw-mid${pipActive ? ' hw-mid--pip' : ''}${
           fullscreen ? ' hw-mid--fullscreen' : ''
         }${showRoomPanels ? ' hw-mid--with-chat' : ''}`}
       >
         <div className="hw-room-media">
+          {/* В ландшафте навигация сайта занимает место над видео, а не над чатом. */}
+          {showRoomPanels && snapshot.mode === 'site' && (
+            <TopBar
+              status={site.status}
+              zonesOpen={zonesOpen}
+              onOpen={openSite}
+              onTestPage={() => openSite(TEST_PAGE_URL)}
+              onYoutube={() => openSite(YOUTUBE_URL)}
+              onNav={(action) => {
+                queueLaunch.current = null;
+                site.nav(action);
+              }}
+              onToggleZones={onToggleZones}
+              onSearch={enterBrowse}
+              onQueue={() => setQueueOpen(true)}
+              queueCount={queue.length}
+              compact
+              addressLocked={!selfHost}
+            />
+          )}
+
           {snapshot.mode === 'site' ? (
             <main
               className={`hw-stage${
@@ -2647,8 +2625,6 @@ export function RoomScreen({
       {showRoomPanels && (
         <ChatDock
           lastMessage={lastMessage}
-          reactionsOpen={reactionsOpen}
-          canSend={connected}
           voice={{
             supported: isVoiceSupported() && (!relayRoom || isRelayVoiceSupported()),
             unavailableReason: relayRoom && !isRelayVoiceSupported()
@@ -2661,8 +2637,6 @@ export function RoomScreen({
             busy: voiceBusy,
             canStart: connected,
           }}
-          onToggleReactions={() => setReactionsOpen((value) => !value)}
-          onReaction={sendReaction}
           onToggleMic={toggleMic}
         />
       )}
@@ -2712,13 +2686,27 @@ export function RoomScreen({
           members={snapshot.members}
           selfUserId={identity.userId}
           hostUserId={snapshot.hostUserId}
+          driverId={snapshot.driverId}
           canModerate={selfHost}
-          title={snapshot.title}
+          title={roomTitleOrCode(snapshot.title, code)}
           limit={snapshot.limit}
           closed={snapshot.closed}
           relayRoom={relayRoom}
           knock={snapshot.knock}
           mode={snapshot.mode}
+          phase={snapshot.phase}
+          strategy={snapshot.strategy}
+          peerCount={snapshot.peerCount}
+          hint={snapshot.hint}
+          error={snapshot.error}
+          diagnostics={DEV_TOOLS ? {
+            seq: snapshot.playback?.seq ?? 0,
+            drift: snapshot.drift,
+            onShowZones: () => {
+              setModerationOpen(false);
+              if (!zonesOpen) onToggleZones();
+            },
+          } : undefined}
           pendingCount={snapshot.joinRequests.length}
           onClose={() => setModerationOpen(false)}
           onKick={moderateKick}
@@ -2735,10 +2723,10 @@ export function RoomScreen({
 
       {(unavailable || snapshot.phase === 'closed' || snapshot.phase === 'error') && (
         <div className="hw-roommsg" data-hw-region="roommsg">
-          <div className="hw-roommsg-card" role="dialog" aria-labelledby="hw-roommsg-title">
+          <div className="hw-roommsg-card" role="dialog" aria-modal="true" aria-labelledby="hw-roommsg-title" aria-describedby="hw-roommsg-note">
             <Icon name={snapshot.phase === 'closed' ? 'users' : 'close'} size={28} />
             <h2 id="hw-roommsg-title">{snapshot.phase === 'closed' ? 'Комната закрыта' : 'Комната недоступна'}</h2>
-            <p>{(unavailable ? snapshot.hint : snapshot.error) ?? 'Соединение завершено.'}</p>
+            <p id="hw-roommsg-note">{(unavailable ? snapshot.hint ?? snapshot.error : snapshot.error ?? snapshot.hint) ?? 'Соединение завершено.'}</p>
             {unavailable && (
               <button type="button" className="hw-primary" onClick={() => void clientRef.current?.retryConnection()}>
                 Повторить подключение

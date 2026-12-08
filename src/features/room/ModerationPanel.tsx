@@ -7,12 +7,25 @@ import {
   type RoomMetaPayload,
   type RoomMode,
 } from '../../net/protocol';
+import type { RoomPhase } from '../../net/room';
+import { ROOM_PHASE_LABELS } from './roomCopy';
+
+const MODE_LABELS: Record<RoomMode, string> = {
+  site: 'сайт',
+  stream: 'файл хоста',
+  local: 'локальный файл',
+};
+
+function shortId(value: string | null): string {
+  return value?.replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || '—';
+}
 
 interface ModerationPanelProps {
   open: boolean;
   members: MemberInfo[];
   selfUserId: string;
   hostUserId: string | null;
+  driverId: string | null;
   canModerate: boolean;
   title: string;
   limit: number;
@@ -20,6 +33,12 @@ interface ModerationPanelProps {
   relayRoom: boolean;
   knock: boolean;
   mode: RoomMode;
+  phase: RoomPhase;
+  strategy: string;
+  peerCount: number;
+  hint: string | null;
+  error: string | null;
+  diagnostics?: { seq: number; drift: number | null; onShowZones: () => void };
   pendingCount: number;
   onClose: () => void;
   onKick: (userId: string) => void;
@@ -39,6 +58,7 @@ export function ModerationPanel({
   members,
   selfUserId,
   hostUserId,
+  driverId,
   canModerate,
   title,
   limit,
@@ -46,6 +66,12 @@ export function ModerationPanel({
   relayRoom,
   knock,
   mode,
+  phase,
+  strategy,
+  peerCount,
+  hint,
+  error,
+  diagnostics,
   pendingCount,
   onClose,
   onKick,
@@ -95,6 +121,21 @@ export function ModerationPanel({
           </button>
         </header>
 
+        <section className="hw-roomdetails" aria-label="Сведения о комнате">
+          <h3 className="hw-roomdetails-title" dir="auto">{title}</h3>
+          <div className="hw-roomdetails-meta">
+            <span className="hw-modechip">{MODE_LABELS[mode]}</span>
+            {closed && <span className="hw-metaflag"><Icon name="lock" size={11} /> закрытая</span>}
+            {knock && <span className="hw-metaflag"><Icon name="door" size={11} /> стук</span>}
+          </div>
+          <p className="hw-note">
+            {ROOM_PHASE_LABELS[phase]} · {relayRoom ? 'реле' : (strategy || '…')}
+            {phase === 'joined' && peerCount === 0 ? ' · ждём второго' : ''}
+          </p>
+          {hint && hint !== error && <p className="hw-roomhint">{hint}</p>}
+          {error && <p className="hw-roomhint is-error">{error}</p>}
+        </section>
+
         {pendingCount > 0 && (
           <p className="hw-note">
             Ждут подтверждения: {pendingCount}. Карточка «Стучатся» появится
@@ -102,7 +143,7 @@ export function ModerationPanel({
           </p>
         )}
 
-        <ul className="hw-moderation-list">
+        <ul className="hw-moderation-list" aria-label="Участники комнаты">
           {members.map((member) => {
             const isSelf = member.userId === selfUserId;
             const isHost = member.userId === hostUserId || member.host;
@@ -117,7 +158,8 @@ export function ModerationPanel({
                         <Icon name="crown" size={11} /> хост
                       </span>
                     ) : null}
-                    {isSelf ? <span className="hw-metaflag">вы</span> : null}
+                    {isSelf && <span className="hw-metaflag">вы</span>}
+                    {member.userId === driverId && <span className="hw-metaflag hw-metaflag--driver">ведёт</span>}
                   </span>
                 </div>
 
@@ -199,6 +241,23 @@ export function ModerationPanel({
             );
           })}
         </ul>
+
+        {diagnostics && (
+          <details className="hw-roomdiagnostics">
+            <summary>Диагностика</summary>
+            <div className="hw-roomdebug">
+              <span>вы {shortId(selfUserId)}</span>
+              <span>ведёт {driverId === selfUserId ? 'вы' : shortId(driverId)}</span>
+              <span>seq {diagnostics.seq}</span>
+              <span>drift {diagnostics.drift === null ? '—' : `${diagnostics.drift.toFixed(2)} с`}</span>
+              <span>участников {members.length}</span>
+              <span>{canModerate ? 'хост' : 'гость'}</span>
+            </div>
+            <button type="button" className="hw-ghost" onClick={diagnostics.onShowZones}>
+              <Icon name="bug" size={16} /> Зоны касания
+            </button>
+          </details>
+        )}
 
         {canModerate ? (
           <section className="hw-moderation-settings">

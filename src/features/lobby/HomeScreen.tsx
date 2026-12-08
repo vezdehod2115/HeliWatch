@@ -8,6 +8,8 @@ import type { LocalProfile } from '../../db/repo/identity';
 import type { Identity } from '../../net/identity';
 import { NAME_MAX, NAME_MIN } from '../../db/repo/profile';
 import { normalizePassword, parseRoomInput, type RoomMode } from '../../net/protocol';
+import { canUseAppUpdates } from '../../native/appUpdate';
+import { useAppUpdateStore } from '../../stores/appUpdate';
 import { LobbyList } from './LobbyList';
 import { DEFAULT_ROOM_CREATION_OPTIONS, resolveRoomCreationOptions } from './roomCreation';
 import type { RoomSetup } from './types';
@@ -87,6 +89,14 @@ export function HomeScreen({
   const [createError, setCreateError] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentRoom[]>([]);
   const joinRef = useRef<HTMLInputElement>(null);
+  const update = useAppUpdateStore((state) => state.result);
+  const checkUpdate = useAppUpdateStore((state) => state.check);
+
+  useEffect(() => {
+    if (!canUseAppUpdates()) return;
+    const timer = window.setTimeout(() => void checkUpdate(true), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [checkUpdate]);
 
   useEffect(() => {
     setName(profile.displayName);
@@ -168,6 +178,16 @@ export function HomeScreen({
           </div>
           <span className="hw-brand-version">{__APP_VERSION__}</span>
         </header>
+
+        {update?.status === 'available' && (
+          <button type="button" className="hw-toggle" onClick={onOpenSettings}>
+            <Icon name="sync" size={18} />
+            <span>
+              <strong>Доступно обновление {update.version}</strong>
+              <small>Открыть настройки обновлений</small>
+            </span>
+          </button>
+        )}
 
         <nav className="hw-navgrid" aria-label="Разделы">
           <button type="button" className="hw-navbtn" onClick={onOpenProfile}>

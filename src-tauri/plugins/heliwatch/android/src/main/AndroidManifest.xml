@@ -26,7 +26,33 @@
         android:name="android.software.picture_in_picture"
         android:required="false" />
 
-    <application>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Android 11+: найдём именно системные обработчики, не сторонний APK viewer. -->
+    <queries>
+        <intent>
+            <action android:name="android.settings.MANAGE_UNKNOWN_APP_SOURCES" />
+            <data android:scheme="package" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSTALL_PACKAGE" />
+            <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
+
+    <application
+        android:fullBackupContent="@xml/hw_backup_rules"
+        android:dataExtractionRules="@xml/hw_data_extraction_rules">
+        <provider
+            android:name="dev.heliwatch.UpdateFileProvider"
+            android:authorities="${applicationId}.heliwatch-updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/hw_update_paths" />
+        </provider>
+
         <!--
           Сервис работает только для активного источника или голосового канала.
           microphone добавляется для активного голоса с разрешением на захват.

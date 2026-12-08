@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { androidVersionCode } from './android-version.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const genAndroid = path.join(root, 'src-tauri', 'gen', 'android');
@@ -79,11 +80,11 @@ async function checkVersion() {
     `${packageJson.version} != ${pluginVersion}`,
   );
 
-  const [major, minor, patch] = String(packageJson.version).split('.').map(Number);
-  const expectedCode = major * 10000 + minor * 100 + patch;
+  const expectedCode = androidVersionCode(packageJson.version);
+  check('версия подходит для APK/OTA (X.Y.Z, Y и Z от 0 до 99)', expectedCode !== null);
   check(
     `bundle.android.versionCode = ${expectedCode}`,
-    Number(tauriConf.bundle?.android?.versionCode) === expectedCode,
+    expectedCode !== null && tauriConf.bundle?.android?.versionCode === expectedCode,
     `сейчас ${tauriConf.bundle?.android?.versionCode}`,
   );
 }
@@ -304,9 +305,27 @@ async function checkPlugin() {  const pluginRoot = path.join(root, 'src-tauri', 
     'android.permission.READ_MEDIA_VIDEO',
     'android.permission.READ_MEDIA_IMAGES',
     'android.permission.READ_EXTERNAL_STORAGE',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
   ]) {
     check(`разрешение ${permission}`, manifest?.includes(permission) ?? false);
   }
+
+  const updateCapability = JSON.parse(await readOptional(
+    path.join(root, 'src-tauri', 'capabilities', 'android-app-update.json'),
+  ) ?? 'null');
+  check('OTA: команды доступны только локальному главному WebView на Android',
+    updateCapability?.local === true && !updateCapability.remote && !updateCapability.windows &&
+      updateCapability.webviews?.length === 1 && updateCapability.webviews[0] === 'main' &&
+      updateCapability.platforms?.length === 1 && updateCapability.platforms[0] === 'android' &&
+      ['heliwatch:allow-app-update-check', 'heliwatch:allow-app-update-install']
+        .every((permission) => updateCapability.permissions?.includes(permission)));
+  const otaPaths = await readOptional(path.join(pluginRoot, 'android/src/main/res/xml/hw_update_paths.xml'));
+  const provider = manifest?.match(/<provider\s+android:name="dev\.heliwatch\.UpdateFileProvider"[^>]*>[\s\S]*?<\/provider>/)?.[0];
+  check('OTA: закрытый FileProvider выдаёт только проверенный APK',
+    (provider?.includes('android:exported="false"') ?? false) &&
+      (provider?.includes('@xml/hw_update_paths') ?? false) &&
+      (otaPaths?.match(/<\w[\w-]*-path\b[^>]*\/>/g)?.length === 1) &&
+      (otaPaths?.includes('path="heliwatch-ota/ready/"') ?? false));
 
   const permissions = await readOptional(path.join(pluginRoot, 'permissions/default.toml'));
   check(
