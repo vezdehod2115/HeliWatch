@@ -127,7 +127,7 @@ export function VideoWindow({
         <>
           {controlsVisible && (
             <div className="hw-videowindow-top">
-              <span className="hw-videowindow-title">{title || 'Видео'}</span>
+              <span className="hw-videowindow-title" dir="auto" title={title || undefined}>{title || 'Видео'}</span>
               {onOpenQuality && <SiteQualityButton onOpen={onOpenQuality} />}
               {onToggleFullscreen ? (
                 <button

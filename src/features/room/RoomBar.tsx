@@ -39,8 +39,11 @@ export function RoomBar({
 }: RoomBarProps) {
   const live = phase === 'joined';
   const roomTitle = roomTitleOrCode(title, code);
-  const note = error ?? hint;
+  const customTitle = roomTitle !== `Комната ${code}` ? roomTitle : null;
   const failed = Boolean(error) || phase === 'error';
+  const showSummary = customTitle !== null || !live || failed;
+  // Routine hints remain available in the participants sheet, not in a second row.
+  const note = error ?? (!live ? hint : null);
   const membersLabel = `Участники и сведения о комнате: ${memberCount} из ${limit}${pendingCount > 0 ? `, стучатся: ${pendingCount}` : ''}`;
 
   return (
@@ -62,8 +65,8 @@ export function RoomBar({
           aria-label={`Скопировать ссылку на комнату, код ${code}`}
           title="Скопировать ссылку на комнату"
         >
-          <span className="hw-roomcode-label">КОД <Icon name="copy" size={12} /></span>
           <strong>{code}</strong>
+          <Icon name="copy" size={13} />
         </button>
       </div>
 
@@ -102,17 +105,21 @@ export function RoomBar({
         </button>
       </div>
 
-      <div className="hw-roombar-summary">
-        <h1 className="hw-roomtitle" dir="auto" title={roomTitle}>{roomTitle}</h1>
-        <div className={`hw-roomphase${failed ? ' is-error' : ''}`} role="status">
-          <span
-            className={`hw-dot${live && !failed ? ' is-live' : phase === 'unavailable' ? ' is-busy' : ''}`}
-            aria-hidden="true"
-          />
-          <span className="hw-roomphase-label">{ROOM_PHASE_LABELS[phase]}</span>
-          {note && <span className="hw-roomphase-note" title={note}>· {note}</span>}
+      {showSummary ? (
+        <div className="hw-roombar-summary">
+          {customTitle && <h1 className="hw-roomtitle" dir="auto" title={customTitle}>{customTitle}</h1>}
+          <div className={`hw-roomphase${failed ? ' is-error' : ''}`} role="status">
+            <span
+              className={`hw-dot${live && !failed ? ' is-live' : phase === 'unavailable' ? ' is-busy' : ''}`}
+              aria-hidden="true"
+            />
+            <span className="hw-roomphase-label">{ROOM_PHASE_LABELS[phase]}</span>
+            {note && <span className="hw-roomphase-note" title={note}>· {note}</span>}
+          </div>
         </div>
-      </div>
+      ) : (
+        <span className="hw-roombar-joined" role="status">{ROOM_PHASE_LABELS.joined}</span>
+      )}
     </header>
   );
 }

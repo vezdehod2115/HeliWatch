@@ -53,9 +53,18 @@ describe('шапка комнаты', () => {
     expect(button(html, pipLabel)).not.toContain('disabled');
   });
 
+  it.each(['', `Комната ${roomBarProps.code}`])('не занимает вторую строку стандартным названием %s', (title) => {
+    const html = renderToStaticMarkup(<RoomBar {...roomBarProps} title={title} hint="В комнате пока нет других участников." />);
+    expect(html).toContain(`<strong>${roomBarProps.code}</strong>`);
+    expect(html).toContain('role="status">В комнате');
+    expect(html).not.toContain('hw-roombar-summary');
+    expect(html).not.toContain(`Комната ${roomBarProps.code}`);
+    expect(html).not.toContain('КОД');
+  });
+
   it('показывает переподключение и не убирает недоступные действия', () => {
     const html = renderToStaticMarkup(<RoomBar {...roomBarProps} title="" phase="reconnecting" hint="Повторим подключение через 2 с…" />);
-    expect(html).toContain(`Комната ${roomBarProps.code}`);
+    expect(html).not.toContain(`Комната ${roomBarProps.code}`);
     expect(html).toContain('Переподключение');
     expect(html).toContain('Повторим подключение через 2 с…');
     expect(html).toContain('aria-hidden="true">6/6</span>');

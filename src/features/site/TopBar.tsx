@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { displayUrl, normalizeUrl } from '../../native/siteBridge';
-import type { NavAction, SiteStatus } from '../../features/site/types';
+import type { NavAction, SiteStatus } from './types';
+import { isSiteStandby, sitePageLabel } from './sitePresentation';
 import { BrandMark, Icon } from '../../app/icons';
 import { DEV_TOOLS } from '../../app/flags';
 
@@ -24,6 +25,46 @@ interface TopBarProps {
   /** Видео-очередь комнаты открывается из той же панели. */
   onQueue?: () => void;
   queueCount?: number;
+}
+
+const navLabels = {
+  back: 'Назад по истории сайта',
+  forward: 'Вперёд по истории сайта',
+  reload: 'Перезагрузить сайт',
+};
+
+function SiteNavButton({ action, onNav, disabled }: {
+  action: keyof typeof navLabels;
+  onNav: TopBarProps['onNav'];
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className="hw-iconbtn"
+      onClick={() => onNav(action)}
+      disabled={disabled}
+      aria-label={navLabels[action]}
+      title={navLabels[action]}
+    >
+      <Icon name={action} />
+    </button>
+  );
+}
+
+function SiteQueueButton({ onQueue, count }: { onQueue: () => void; count: number }) {
+  return (
+    <button
+      type="button"
+      className="hw-iconbtn hw-iconbtn--queue"
+      onClick={onQueue}
+      aria-label="Очередь видео"
+      title="Очередь видео"
+    >
+      <Icon name="list" size={18} />
+      {count > 0 && <span className="hw-iconbadge">{count}</span>}
+    </button>
+  );
 }
 
 /** Верхняя панель: адрес, навигация и быстрые режимы. */
@@ -71,62 +112,45 @@ export function TopBar({
 
   const isTestPage = status.url.includes('test-page.html');
   const isYoutube = status.url.includes('youtube.com');
-  const pageLabel = status.title || displayUrl(status.url) || 'Найти видео';
 
-  // Этап 8: в комнате адресной строки нет. Вместо неё — навигация сайта и
-  // поиск: тап открывает Google, выбранный на сайте ролик возвращает в комнату.
-  if (compact) {
+  if (compact && isSiteStandby(status)) {
     return (
-      <header className="hw-panel hw-topbar is-compact" data-hw-region="topbar">
-        <div className="hw-navrow">
-          <button
-            type="button"
-            className="hw-iconbtn"
-            onClick={() => onNav('back')}
-            disabled={!status.canGoBack}
-            aria-label="Назад по истории сайта"
-          >
-            <Icon name="back" />
-          </button>
-          <button
-            type="button"
-            className="hw-iconbtn"
-            onClick={() => onNav('forward')}
-            disabled={!status.canGoForward}
-            aria-label="Вперёд по истории сайта"
-          >
-            <Icon name="forward" />
-          </button>
-          <button
-            type="button"
-            className="hw-iconbtn"
-            onClick={() => onNav('reload')}
-            aria-label="Перезагрузить сайт"
-          >
-            <Icon name="reload" />
-          </button>
-
-          <span className="hw-pagetitle" title={pageLabel}>
-            <span
-              className={`hw-dot${
-                status.loading ? ' is-busy' : status.hookReady ? ' is-live' : ''
-              }`}
-            />
-            <span className="hw-pagetitle-text">{pageLabel}</span>
-          </span>
-
-          {onQueue && (
-            <button
-              type="button"
-              className="hw-iconbtn hw-iconbtn--queue"
-              onClick={onQueue}
-              aria-label="Очередь видео"
-              title="Очередь видео"
-            >
-              <Icon name="list" size={18} />
-              {queueCount > 0 ? <span className="hw-iconbadge">{queueCount}</span> : null}
+      <header className="hw-panel hw-topbar is-compact is-standby" data-hw-region="topbar" aria-label="Видео комнаты">
+        <div className="hw-site-standby">
+          {!addressLocked && onSearch ? (
+            <button type="button" className="hw-site-standby-item hw-site-standby-search" onClick={onSearch}>
+              <span className="hw-site-standby-icon"><Icon name="search" size={17} /></span>
+              <span>Найти видео</span>
+              <span className="hw-site-standby-arrow"><Icon name="forward" size={17} /></span>
             </button>
+          ) : (
+            <span className="hw-site-standby-item" role="status">
+              <span className="hw-site-standby-icon"><Icon name="video" size={17} /></span>
+              <span>{addressLocked ? 'Ждём видео от хоста' : 'Видео не выбрано'}</span>
+            </span>
           )}
+          {status.canGoBack && <SiteNavButton action="back" onNav={onNav} />}
+          {status.canGoForward && <SiteNavButton action="forward" onNav={onNav} />}
+          {onQueue && queueCount > 0 && <SiteQueueButton onQueue={onQueue} count={queueCount} />}
+        </div>
+      </header>
+    );
+  }
+
+  // В комнате адресной строки нет: поиск открывается отдельно от страницы плеера.
+  if (compact) {
+    const pageLabel = sitePageLabel(status) || 'Видео';
+    return (
+      <header className="hw-panel hw-topbar is-compact" data-hw-region="topbar" aria-label="Навигация сайта">
+        <div className="hw-navrow">
+          <SiteNavButton action="back" onNav={onNav} disabled={!status.canGoBack} />
+          <SiteNavButton action="forward" onNav={onNav} disabled={!status.canGoForward} />
+          <SiteNavButton action="reload" onNav={onNav} />
+
+          {status.loading && <span className="hw-dot is-busy" aria-hidden="true" />}
+          <span className="hw-pagetitle" dir="auto" title={pageLabel} aria-busy={status.loading}>{pageLabel}</span>
+
+          {onQueue && <SiteQueueButton onQueue={onQueue} count={queueCount} />}
 
           <button
             type="button"

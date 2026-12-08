@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEV_TOOLS } from '../../app/flags';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
 import { TopBar } from '../site/TopBar';
+import { isSiteStandby, sitePageLabel } from '../site/sitePresentation';
 import { RoomBar } from './RoomBar';
 import { roomTitleOrCode } from './roomCopy';
 import { VideoWindow, type VideoWindowRect } from './VideoWindow';
@@ -2365,6 +2366,8 @@ export function RoomScreen({
 
   const showRoomPanels = !pipActive && !browse && !fullscreen;
   const connected = snapshot.phase === 'joined';
+  const siteStandby = snapshot.mode === 'site' && isSiteStandby(site.status);
+  const showSiteStage = !siteStandby || !showRoomPanels || !connected;
   const unavailable = snapshot.phase === 'unavailable';
   const waiting = snapshot.phase === 'connecting' || snapshot.phase === 'waiting' || snapshot.phase === 'reconnecting';
   const lastMessage = chat.messages.length > 0 ? (chat.messages[chat.messages.length - 1] ?? null) : null;
@@ -2435,8 +2438,8 @@ export function RoomScreen({
         }${showRoomPanels ? ' hw-mid--with-chat' : ''}`}
       >
         <div className="hw-room-media">
-          {/* В ландшафте навигация сайта занимает место над видео, а не над чатом. */}
-          {showRoomPanels && snapshot.mode === 'site' && (
+          {/* На пустом документе эта строка заменяет и навигацию, и пустую сцену. */}
+          {showRoomPanels && snapshot.mode === 'site' && (!siteStandby || connected) && (
             <TopBar
               status={site.status}
               zonesOpen={zonesOpen}
@@ -2456,7 +2459,7 @@ export function RoomScreen({
             />
           )}
 
-          {snapshot.mode === 'site' ? (
+          {snapshot.mode === 'site' ? showSiteStage && (
             <main
               className={`hw-stage${
                 browse ? ' hw-stage--browse' : ' hw-stage--window'
@@ -2480,7 +2483,7 @@ export function RoomScreen({
                   time={view.time}
                   duration={view.duration}
                   rate={view.rate}
-                  title={site.status.title || siteVideo.src}
+                  title={sitePageLabel(site.status)}
                   isHost={selfHost}
                   viewOnly={false}
                   controlsOpen={windowControls}
@@ -2599,6 +2602,7 @@ export function RoomScreen({
       {!pipActive &&
         !browse &&
         !fullscreen &&
+        !siteStandby &&
         settings.ageGate &&
         site.status.ageGate?.detected &&
         !ageGateHidden && (
