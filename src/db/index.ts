@@ -5,6 +5,7 @@
  */
 
 import Database from '@tauri-apps/plugin-sql';
+import { invoke } from '@tauri-apps/api/core';
 import { isNativeRuntime } from '../native/nativeBridge';
 import { DB_URL } from './migrations';
 
@@ -55,4 +56,24 @@ export async function executeSql(
     console.error('[heliwatch] SQL не выполнен', query, error);
     return false;
   }
+}
+
+export interface SqlStatement {
+  query: string;
+  values: unknown[];
+}
+
+export interface IdentityGuard {
+  publicJwk: string;
+  privateJwk: string;
+  userId: string;
+}
+
+/** Native transaction owns a single SQLite connection; failures reject. */
+export async function executeAtomic(
+  statements: SqlStatement[],
+  identityGuard: IdentityGuard | null = null,
+): Promise<number[]> {
+  if (!(await getDb())) throw new Error('SQLite недоступна');
+  return invoke<number[]>('db_execute_atomic', { statements, identityGuard });
 }

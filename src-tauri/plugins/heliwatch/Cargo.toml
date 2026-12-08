@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-heliwatch"
-version = "1.0.0"
+version = "1.0.1"
 description = "HeliWatch: нативный Android-контейнер с двумя WebView"
 authors = ["HeliWatch"]
 license = "MIT"

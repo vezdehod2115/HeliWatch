@@ -362,7 +362,7 @@ export async function flushOutboxToPeer(
   if (entries.length === 0) {
     return 0;
   }
-  const messages: Envelope[] = [];
+  const selected: { entry: (typeof entries)[number]; envelope: Envelope }[] = [];
   for (const entry of entries) {
     try {
       const parsed: unknown = JSON.parse(entry.payloadJson);
@@ -375,29 +375,24 @@ export async function flushOutboxToPeer(
       if (!parsed.sig) {
         continue;
       }
-      messages.push(parsed);
+      selected.push({ entry, envelope: parsed });
     } catch {
       continue;
     }
   }
-  if (messages.length === 0) {
+  if (selected.length === 0) {
     return 0;
   }
-  const chunk = messages.slice(0, DM_OUTBOX_MAX);
-  const sent = transport.sendJson('dm-outbox-offer', { messages: chunk }, peerUserId);
+  const chunk = selected.slice(0, DM_OUTBOX_MAX);
+  const sent = transport.sendJson('dm-outbox-offer', { messages: chunk.map(({ envelope }) => envelope) }, peerUserId);
   if (!sent) {
     return 0;
   }
   const now = Date.now();
-  for (const entry of entries.slice(0, chunk.length)) {
+  for (const { entry, envelope } of chunk) {
     await markOutboxSent(entry.id, now + RETRY_OFFER_MS);
-    try {
-      const parsed: unknown = JSON.parse(entry.payloadJson);
-      if (isEnvelope(parsed) && parsed.t === 'dm-message' && isDmMessagePayload(parsed.d)) {
-        await setDmStatus(parsed.d.msgId, 'sent');
-      }
-    } catch {
-      /* битый payload не должен ломать flush */
+    if (envelope.t === 'dm-message' && isDmMessagePayload(envelope.d)) {
+      await setDmStatus(envelope.d.msgId, 'sent');
     }
   }
   return chunk.length;

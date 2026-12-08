@@ -1,100 +1,300 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createIdentity, signEnvelope } from '../net/identity';
-import { createEnvelope } from '../net/protocol';
-import { BACKUP_FORMAT, BACKUP_SCHEMA, backupChecksum, type BackupPayload } from './backupFormat';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { createIdentity, identityFromStored, signEnvelope, verifyEnvelopeWithUserId, type Identity } from '../net/identity';
+import { createEnvelope, type Envelope } from '../net/protocol';
+import { BACKUP_FORMAT, BACKUP_SCHEMA, backupChecksum, type BackupFile, type BackupPayload } from './backupFormat';
+import type { IdentityGuard, SqlStatement } from './index';
 
-const db = vi.hoisted(() => ({
-  readProfile: vi.fn(), saveProfile: vi.fn(), clearProfile: vi.fn(),
-  readKeys: vi.fn(), saveKeys: vi.fn(), clearKeys: vi.fn(),
-  listFriends: vi.fn(), importFriend: vi.fn(), clearFriends: vi.fn(),
-  listAllBlocks: vi.fn(), importBlockEntry: vi.fn(), clearBlocks: vi.fn(),
-  listAllDmMessages: vi.fn(), importDmMessage: vi.fn(), clearDmMessages: vi.fn(),
-  listAllSessions: vi.fn(), importSession: vi.fn(), listPeerStats: vi.fn(), importPeerStats: vi.fn(),
-  clearSessions: vi.fn(), clearPeerStats: vi.fn(),
-  listSettings: vi.fn(), writeSettingsBulk: vi.fn(), clearSettings: vi.fn(),
-  listAllOutbox: vi.fn(), importOutboxEntry: vi.fn(), clearOutbox: vi.fn(),
+const bridge = vi.hoisted(() => ({
+  current: null as DatabaseSync | null,
+  invoke: vi.fn(),
+  beforeBatch: null as (() => void) | null,
 }));
 
+// Mock only Tauri IPC. Repositories, restore SQL, crypto, and networking code are real.
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: vi.fn(), writeTextFile: vi.fn() }));
-vi.mock('./repo/profile', () => ({ readProfile: db.readProfile, saveProfile: db.saveProfile, clearProfile: db.clearProfile }));
-vi.mock('./repo/keys', () => ({ readKeys: db.readKeys, saveKeys: db.saveKeys, clearKeys: db.clearKeys }));
-vi.mock('./repo/friends', () => ({ listFriends: db.listFriends, importFriend: db.importFriend, clearFriends: db.clearFriends }));
-vi.mock('./repo/blocklist', () => ({ listAllBlocks: db.listAllBlocks, importBlockEntry: db.importBlockEntry, clearBlocks: db.clearBlocks }));
-vi.mock('./repo/dm', () => ({ listAllDmMessages: db.listAllDmMessages, importDmMessage: db.importDmMessage, clearDmMessages: db.clearDmMessages }));
-vi.mock('./repo/stats', () => ({
-  listAllSessions: db.listAllSessions, importSession: db.importSession, listPeerStats: db.listPeerStats,
-  importPeerStats: db.importPeerStats, clearSessions: db.clearSessions, clearPeerStats: db.clearPeerStats,
-}));
-vi.mock('./repo/settings', () => ({ listSettings: db.listSettings, writeSettingsBulk: db.writeSettingsBulk, clearSettings: db.clearSettings }));
-vi.mock('./repo/outbox', () => ({ listAllOutbox: db.listAllOutbox, importOutboxEntry: db.importOutboxEntry, clearOutbox: db.clearOutbox }));
-vi.mock('../native/nativeBridge', () => ({ isNativeRuntime: () => false }));
+vi.mock('../native/nativeBridge', () => ({ isNativeRuntime: () => true }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke }));
+vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: async () => ({
+  select: async (query: string, values: SQLInputValue[]) => {
+    const statement = bridge.current!.prepare(query);
+    return /\$\d/.test(query)
+      ? statement.all(Object.fromEntries(values.map((v, i) => [`$${i + 1}`, v]))) : statement.all(...values);
+  },
+  execute: async (query: string, values: SQLInputValue[]) => {
+    const statement = bridge.current!.prepare(query);
+    return /\$\d/.test(query)
+      ? statement.run(Object.fromEntries(values.map((v, i) => [`$${i + 1}`, v]))) : statement.run(...values);
+  },
+}) } }));
 
-import { restoreBackup } from './backup';
+import { buildBackupFile, importBackup, restoreBackup } from './backup';
+import { open } from '@tauri-apps/plugin-dialog';
+import { readTextFile } from '@tauri-apps/plugin-fs';
+import { readProfile, saveProfile } from './repo/profile';
+import { readKeys, saveKeys } from './repo/keys';
+import { importFriend } from './repo/friends';
+import { listAllDmMessages } from './repo/dm';
+import { listAllOutbox, listDueOutbox } from './repo/outbox';
+import { flushOutboxToPeer, handleDmEvent, sendDmText, type DmContext, type DmTransportLike } from '../net/dm';
+
+const opened: DatabaseSync[] = [];
+function database(): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  // Use the production migration SQL, including CHECK constraints.
+  const rust = readFileSync(new URL('../../src-tauri/src/db.rs', import.meta.url), 'utf8');
+  for (const match of rust.matchAll(/sql: r#"([\s\S]*?)"#,/g)) db.exec(match[1]!);
+  opened.push(db);
+  return db;
+}
+
+function snapshot(db = bridge.current!) {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[];
+  return Object.fromEntries(tables.map(({ name }) => [name, db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]));
+}
 
 function basePayload(): BackupPayload {
   return {
-    format: BACKUP_FORMAT,
-    schema: BACKUP_SCHEMA,
-    app: '1.0.0',
-    exportedAt: 1,
+    format: BACKUP_FORMAT, schema: BACKUP_SCHEMA, app: '1.0.0', exportedAt: 1,
     profile: { userId: 'A'.repeat(80), displayName: 'Аня', nameColor: '#6ff0c4', avatarHash: null, createdAt: 1 },
     identity: null,
     friends: [], blocklist: [], dmMessages: [], sessions: [], peerStats: [], settings: [],
   };
 }
-
-async function backup(payload: BackupPayload) {
+async function backup(payload: BackupPayload): Promise<BackupFile> {
   return { ...payload, checksum: await backupChecksum(payload) };
+}
+async function persistIdentity(identity: Identity) {
+  expect(await saveKeys(JSON.stringify(identity.publicJwk), JSON.stringify(identity.privateJwk), identity.createdAt)).toBe(true);
+  expect(await saveProfile({ userId: identity.userId, displayName: 'Аня', nameColor: '#6ff0c4', avatarHash: null, createdAt: identity.createdAt })).toBe(true);
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  db.readProfile.mockResolvedValue({ id: 1, user_id: 'A'.repeat(80), display_name: 'Локально', name_color: '#6ff0c4', avatar_hash: null, created_at: 1 });
-  db.readKeys.mockResolvedValue(null);
-  db.listFriends.mockResolvedValue([]);
-  db.listAllBlocks.mockResolvedValue([]);
-  db.listAllDmMessages.mockResolvedValue([]);
-  db.listAllSessions.mockResolvedValue([]);
-  db.listPeerStats.mockResolvedValue([]);
-  db.listSettings.mockResolvedValue([]);
-  db.listAllOutbox.mockResolvedValue([]);
-  for (const key of ['importFriend', 'importBlockEntry', 'importDmMessage', 'importSession', 'importPeerStats', 'writeSettingsBulk', 'saveKeys', 'saveProfile', 'importOutboxEntry', 'clearFriends', 'clearBlocks', 'clearDmMessages', 'clearSessions', 'clearPeerStats', 'clearSettings', 'clearOutbox', 'clearKeys', 'clearProfile']) {
-    db[key as keyof typeof db].mockResolvedValue(true);
-  }
+  bridge.current = database();
+  bridge.beforeBatch = null;
+  bridge.invoke.mockReset();
+  bridge.invoke.mockImplementation(async (command: string, args: { statements: SqlStatement[]; identityGuard: IdentityGuard | null }) => {
+    expect(command).toBe('db_execute_atomic');
+    bridge.beforeBatch?.();
+    const db = bridge.current!;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const guard = args.identityGuard;
+      if (guard) {
+        const matches = db.prepare(`SELECT k.id FROM keys k JOIN profile p ON p.id = k.id
+          WHERE k.id = 1 AND k.public_jwk = ? AND k.private_jwk = ? AND p.user_id = ?`)
+          .get(guard.publicJwk, guard.privateJwk, guard.userId);
+        if (!matches) throw new Error('Локальная идентичность изменилась во время импорта');
+      }
+      const changed = args.statements.map(({ query, values }) => Number(db.prepare(query).run(...values as SQLInputValue[]).changes));
+      db.exec('COMMIT');
+      return changed;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  });
 });
 
-describe('восстановление бэкапа', () => {
-  it('при replace бэкапа без identity сохраняет локальные ключи и профиль', async () => {
+afterEach(() => { for (const db of opened.splice(0)) db.close(); });
+
+describe('backup restore with real SQLite', () => {
+  it('importBackup reports a failed SQLite write without success stats or changed data', async () => {
+    await persistIdentity(await createIdentity(1));
+    bridge.current!.exec(`INSERT INTO settings VALUES ('keep', '1');
+      CREATE TRIGGER fail_import BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'import failed'); END;`);
+    const before = snapshot();
+    vi.mocked(open).mockResolvedValue('backup.json');
+    vi.mocked(readTextFile).mockResolvedValue(JSON.stringify(await backup({ ...basePayload(), settings: [{ key: 'fail', value: 2 }] })));
+    const result = await importBackup('replace');
+    expect(result).toEqual({ ok: false, error: expect.stringContaining('import failed') });
+    expect(result.stats).toBeUndefined();
+    expect(snapshot()).toEqual(before);
+  });
+  it('preserves local keys, profile and all outbox states when replacing without identity', async () => {
+    await persistIdentity(await createIdentity(1));
+    bridge.current!.exec("INSERT INTO outbox VALUES ('local', 'peer', '{}', NULL, 1, 7, 900, 'delivered')");
+    const keys = await readKeys();
+    const profile = await readProfile();
+    const outbox = await listAllOutbox();
     await restoreBackup(await backup(basePayload()), 'replace');
-    expect(db.clearKeys).not.toHaveBeenCalled();
-    expect(db.clearProfile).not.toHaveBeenCalled();
-    expect(db.saveKeys).not.toHaveBeenCalled();
-    expect(db.saveProfile).not.toHaveBeenCalled();
+    expect(await readKeys()).toEqual(keys);
+    expect(await readProfile()).toEqual(profile);
+    expect(await listAllOutbox()).toEqual(outbox);
   });
 
-  it('объединяет подписанный outbox только при совпадающей локальной identity', async () => {
-    const identity = await createIdentity(1);
-    const recipient = await createIdentity(2);
-    db.readProfile.mockResolvedValue({ id: 1, user_id: identity.userId, display_name: 'Аня', name_color: '#6ff0c4', avatar_hash: null, created_at: 1 });
-    db.readKeys.mockResolvedValue({
-      public_jwk: JSON.stringify(identity.publicJwk),
-      private_jwk: JSON.stringify(identity.privateJwk),
-      created_at: identity.createdAt,
-    });
-    const envelope = createEnvelope('friend-request', { card: { name: 'Аня', color: '#6ff0c4', avatarHash: null } }, identity.userId, 'backup-test-room', { to: recipient.userId });
-    envelope.sig = await signEnvelope(envelope, identity.privateJwk);
-    const payload: BackupPayload = {
-      ...basePayload(),
-      profile: { ...basePayload().profile!, userId: identity.userId },
-      identity: { publicJwk: identity.publicJwk, privateJwk: identity.privateJwk, createdAt: identity.createdAt },
-      outbox: [{
-        id: 'ULID123456789', toUserId: recipient.userId, payloadJson: JSON.stringify(envelope), sig: envelope.sig,
-        createdAt: 1, attempts: 2, nextAttemptAt: 10, status: 'sent',
-      }],
+  it.each(['replace', 'merge'] as const)('rolls back every table on a late SQLite write failure in %s', async (mode) => {
+    await persistIdentity(await createIdentity(1));
+    bridge.current!.exec(`INSERT INTO settings VALUES ('local', 'true');
+      INSERT INTO friends VALUES ('old', 'Old', '#fff', NULL, 1, NULL, 0);
+      INSERT INTO outbox VALUES ('pending', 'peer', '{}', NULL, 1, 7, 900, 'pending');
+      INSERT INTO outbox VALUES ('sent', 'peer', '{}', NULL, 2, 4, 950, 'sent');
+      INSERT INTO outbox VALUES ('delivered', 'peer', '{}', NULL, 3, 9, 990, 'delivered');
+      CREATE TRIGGER fail_setting BEFORE INSERT ON settings WHEN NEW.key = 'explode'
+      BEGIN SELECT RAISE(ABORT, 'injected SQLite write failure'); END;`);
+    const before = snapshot();
+    const payload = basePayload();
+    payload.friends.push({ userId: 'new', displayName: 'New', nameColor: '#fff', avatarHash: null, addedAt: 2, lastMeetAt: null, blocked: false });
+    payload.settings = [{ key: 'first', value: 1 }, { key: 'explode', value: 2 }];
+    await expect(restoreBackup(await backup(payload), mode)).rejects.toThrow('injected SQLite write failure');
+    expect(snapshot()).toEqual(before);
+    expect(bridge.invoke).toHaveBeenCalledTimes(1); // No compensating restore.
+  });
+
+  it('rolls back a failure after keys have been written and outbox has been cleared', async () => {
+    await persistIdentity(await createIdentity(1));
+    bridge.current!.exec(`INSERT INTO outbox VALUES ('delivered', 'peer', '{}', NULL, 3, 9, 990, 'delivered');
+      CREATE TRIGGER fail_profile BEFORE INSERT ON profile BEGIN SELECT RAISE(ABORT, 'profile failed'); END;`);
+    const before = snapshot();
+    const identity = await createIdentity(2);
+    const payload = { ...basePayload(), profile: { ...basePayload().profile!, userId: identity.userId }, identity };
+    await expect(restoreBackup(await backup(payload), 'replace')).rejects.toThrow('profile failed');
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each(['checksum', 'missing-setting', 'session-reason', 'nonfinite', 'private-key', 'profile-id', 'missing-profile', 'outbox-signature', 'outbox-id'])(
+    'rejects %s before opening a write transaction', async (fault) => {
+      await persistIdentity(await createIdentity(1));
+      const identity = await createIdentity(2);
+      const payload: BackupPayload = { ...basePayload(), profile: { ...basePayload().profile!, userId: identity.userId }, identity };
+      if (fault === 'missing-setting') payload.settings = [{ key: 'bad' } as never];
+      if (fault === 'session-reason') payload.sessions = [{ id: 's', roomCode: 'room', mode: 'site', startedAt: 1, endedAt: 2, lastHeartbeat: 2, endReason: 'bad' as never, peers: [], hostUserId: null }];
+      if (fault === 'private-key') payload.identity = { ...identity, privateJwk: (await createIdentity(3)).privateJwk };
+      if (fault === 'profile-id') payload.profile!.userId = 'wrong';
+      if (fault === 'missing-profile') payload.profile = null;
+      if (fault.startsWith('outbox-')) {
+        const envelope = createEnvelope('friend-remove', {}, identity.userId, 'room', { to: identity.userId });
+        envelope.sig = await signEnvelope(envelope, identity.privateJwk);
+        payload.outbox = [{ id: fault === 'outbox-id' ? 'wrong-id' : envelope.id, toUserId: identity.userId, payloadJson: JSON.stringify(envelope), sig: fault === 'outbox-signature' ? 'bad' : envelope.sig, createdAt: 1, attempts: 0, nextAttemptAt: 0, status: 'pending' }];
+      }
+      // Invalid shapes can still have a correct checksum; validation is mandatory at restoreBackup itself.
+      const file = await backup(payload);
+      if (fault === 'checksum') file.checksum = '0'.repeat(64);
+      if (fault === 'nonfinite') file.exportedAt = Infinity;
+      const before = snapshot();
+      await expect(restoreBackup(file, 'replace')).rejects.toThrow();
+      expect(bridge.invoke).not.toHaveBeenCalled();
+      expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it('merge preserves existing settings and peer stats, and reports only newly inserted settings', async () => {
+    bridge.current!.exec(`INSERT INTO settings VALUES ('local', '1');
+      INSERT INTO peer_stats VALUES ('peer', 'day', 9, 90, 20, 10, '{}', 8);`);
+    const file = await backup({ ...basePayload(), settings: [{ key: 'local', value: 2 }, { key: 'new', value: 3 }],
+      peerStats: [{ peerUserId: 'peer', day: 'day', sessions: 1, secondsTotal: 1, secondsVoice: 1, secondsWatch: 1, modes: {}, lastMeetAt: 1 }] });
+    expect((await restoreBackup(file, 'merge')).settings).toBe(1);
+    expect(bridge.current!.prepare("SELECT value_json FROM settings WHERE key = 'local'").get()).toEqual({ value_json: '1' });
+    expect(bridge.current!.prepare('SELECT sessions FROM peer_stats').get()).toEqual({ sessions: 9 });
+  });
+
+  it('transfers signed outbox from one SQLite device to another, delivers and acknowledges without duplicates', async () => {
+    const sender = await createIdentity(1);
+    const receiver = await createIdentity(2);
+    await persistIdentity(sender);
+    await importFriend({ userId: receiver.userId, displayName: 'Receiver', nameColor: '#fff', avatarHash: null, addedAt: 1, lastMeetAt: null, blocked: false });
+    const senderTransport: DmTransportLike = {
+      createSigned: async (type, data, to) => {
+        const envelope = createEnvelope(type, data, sender.userId, 'transfer-room', { to });
+        envelope.sig = await signEnvelope(envelope, sender.privateJwk);
+        return envelope;
+      },
+      sendEnvelope: () => false, sendJson: () => false, hasPeer: () => false,
     };
-    await restoreBackup(await backup(payload), 'merge');
-    expect(db.importOutboxEntry).toHaveBeenCalledWith(expect.objectContaining({ id: 'ULID123456789', status: 'pending', nextAttemptAt: 0 }));
-    expect(db.clearKeys).not.toHaveBeenCalled();
+    const context = (identity: Identity, transport: DmTransportLike): DmContext => ({
+      identity, selfUserId: identity.userId, transport, profile: { name: 'Name', color: '#fff' }, notify: vi.fn(),
+    });
+    const messageId = await sendDmText(context(sender, senderTransport), receiver.userId, 'Сообщение после переноса');
+    expect(messageId).not.toBeNull();
+    const exported = await buildBackupFile({ includeIdentity: true });
+    expect(exported.outbox).toHaveLength(1);
+    const sourceDb = bridge.current!;
+    const restoredDb = database();
+    bridge.current = restoredDb;
+    await persistIdentity(await createIdentity(3));
+    await restoreBackup(exported, 'replace');
+    const restoredKeys = (await readKeys())!;
+    const restoredIdentity = await identityFromStored(JSON.parse(restoredKeys.public_jwk), JSON.parse(restoredKeys.private_jwk), restoredKeys.created_at);
+    expect(restoredIdentity.userId).toBe(sender.userId);
+    const restored = await listDueOutbox(0);
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ status: 'pending', nextAttemptAt: 0, payloadJson: exported.outbox![0]!.payloadJson });
+    let offered: Envelope[] = [];
+    senderTransport.sendJson = (type, data, to) => {
+      expect(type).toBe('dm-outbox-offer');
+      expect(to).toBe(receiver.userId);
+      offered = (data as { messages: Envelope[] }).messages;
+      return true;
+    };
+    expect(await flushOutboxToPeer(senderTransport, sender.userId, receiver.userId)).toBe(1);
+    expect((await listAllOutbox())[0]!.status).toBe('sent');
+    const receiverDb = database();
+    bridge.current = receiverDb;
+    await persistIdentity(receiver);
+    await importFriend({ userId: sender.userId, displayName: 'Sender', nameColor: '#fff', avatarHash: null, addedAt: 1, lastMeetAt: null, blocked: false });
+    const acknowledgements: string[] = [];
+    const receiverTransport: DmTransportLike = { ...senderTransport, sendJson: (type, data, to) => {
+      expect(type).toBe('dm-ack');
+      expect(to).toBe(sender.userId);
+      acknowledgements.push((data as { msgId: string }).msgId);
+      return true;
+    } };
+    // The real transport verifies signatures before dispatching dm-outbox.
+    for (const envelope of offered) {
+      expect(envelope.from).toBe(sender.userId);
+      expect(envelope.to).toBe(receiver.userId);
+      expect(await verifyEnvelopeWithUserId(envelope, sender.userId)).toBe(true);
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await handleDmEvent({ type: 'dm-outbox', from: sender.userId, messages: offered }, context(receiver, receiverTransport));
+    }
+    expect(await listAllDmMessages()).toEqual([expect.objectContaining({ id: messageId, dir: 'in', status: 'delivered', body: 'Сообщение после переноса' })]);
+    expect(acknowledgements).toEqual([messageId, messageId]);
+    bridge.current = restoredDb;
+    for (const msgId of acknowledgements) await handleDmEvent({ type: 'dm-ack', from: receiver.userId, msgId }, context(restoredIdentity, senderTransport));
+    expect(await listDueOutbox()).toEqual([]);
+    expect((await listAllOutbox())[0]!.status).toBe('delivered');
+    expect((await listAllDmMessages())[0]!.status).toBe('delivered');
+    expect(await flushOutboxToPeer(senderTransport, sender.userId, receiver.userId)).toBe(0);
+    bridge.current = sourceDb;
+    expect((await listAllOutbox())[0]!.status).toBe('pending'); // Source device was not mutated.
+  });
+
+  it('merges only matching identity and never revives delivered outbox rows', async () => {
+    const identity = await createIdentity(1);
+    await persistIdentity(identity);
+    const envelope = createEnvelope('friend-remove', {}, identity.userId, 'room', { to: identity.userId });
+    envelope.sig = await signEnvelope(envelope, identity.privateJwk);
+    const entry = { id: envelope.id, toUserId: identity.userId, payloadJson: JSON.stringify(envelope), sig: envelope.sig, createdAt: 1, attempts: 4, nextAttemptAt: 900, status: 'sent' as const };
+    const file = await backup({ ...basePayload(), identity, profile: { ...basePayload().profile!, userId: identity.userId }, outbox: [entry] });
+    expect((await restoreBackup(file, 'merge')).identity).toBe(false);
+    expect(await listAllOutbox()).toEqual([{ ...entry, status: 'pending', nextAttemptAt: 0 }]);
+    bridge.current!.prepare("UPDATE outbox SET status = 'delivered', next_attempt_at = 888").run();
+    await restoreBackup(file, 'merge');
+    expect((await listAllOutbox())[0]).toMatchObject({ status: 'delivered', nextAttemptAt: 888 });
+    const { checksum: _oldChecksum, ...payload } = file;
+    await restoreBackup(await backup({ ...payload, outbox: [{ ...entry, status: 'delivered' }] }), 'replace');
+    expect(await listAllOutbox()).toEqual([]);
+  });
+
+  it('refuses foreign merge identity and a local identity changed immediately before the transaction', async () => {
+    const identity = await createIdentity(1);
+    await persistIdentity(identity);
+    const envelope = createEnvelope('friend-remove', {}, identity.userId, 'room', { to: identity.userId });
+    envelope.sig = await signEnvelope(envelope, identity.privateJwk);
+    const file = await backup({ ...basePayload(), identity, profile: { ...basePayload().profile!, userId: identity.userId }, outbox: [
+      { id: envelope.id, toUserId: identity.userId, payloadJson: JSON.stringify(envelope), sig: envelope.sig, createdAt: 1, attempts: 3, nextAttemptAt: 900, status: 'sent' },
+    ] });
+    await persistIdentity(await createIdentity(2));
+    const before = snapshot();
+    await expect(restoreBackup(file, 'merge')).rejects.toThrow('другой идентичности');
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+    await persistIdentity(identity);
+    bridge.beforeBatch = () => bridge.current!.exec("UPDATE profile SET user_id = 'concurrently-changed'");
+    await expect(restoreBackup(file, 'merge')).rejects.toThrow('изменилась');
+    expect(await listAllOutbox()).toEqual([]);
   });
 });

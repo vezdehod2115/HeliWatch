@@ -194,3 +194,264 @@ CREATE INDEX IF NOT EXISTS idx_media_used ON media_cache (last_used_at);
         },
     ]
 }
+
+#[derive(serde::Deserialize)]
+pub struct SqlStatement {
+    query: String,
+    values: Vec<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityGuard {
+    public_jwk: String,
+    private_jwk: String,
+    user_id: String,
+}
+
+/// A single transaction owns one connection. Drop rolls back on every error,
+/// including cancellation; COMMIT is the only point that publishes any writes.
+async fn execute_atomic(
+    pool: &sqlx::SqlitePool,
+    statements: Vec<SqlStatement>,
+    identity_guard: Option<IdentityGuard>,
+) -> Result<Vec<u64>, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(guard) = identity_guard {
+        let matches: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM keys k JOIN profile p ON p.id = k.id
+             WHERE k.id = 1 AND k.public_jwk = ? AND k.private_jwk = ? AND p.user_id = ?",
+        )
+        .bind(guard.public_jwk)
+        .bind(guard.private_jwk)
+        .bind(guard.user_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if matches != 1 {
+            return Err("Локальная идентичность изменилась во время импорта".into());
+        }
+    }
+    let mut changed = Vec::with_capacity(statements.len());
+    for statement in statements {
+        let mut query = sqlx::query(&statement.query);
+        for value in statement.values {
+            query = match value {
+                serde_json::Value::Null => query.bind(Option::<String>::None),
+                serde_json::Value::String(v) => query.bind(v),
+                serde_json::Value::Bool(v) => query.bind(v),
+                serde_json::Value::Number(v) => {
+                    if let Some(n) = v.as_i64() {
+                        query.bind(n)
+                    } else if let Some(n) = v.as_f64() {
+                        query.bind(n)
+                    } else {
+                        return Err("Неподдерживаемое число SQLite".into());
+                    }
+                }
+                _ => return Err("Значение SQLite должно быть скалярным".into()),
+            };
+        }
+        changed.push(
+            query
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?
+                .rows_affected(),
+        );
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(changed)
+}
+
+#[tauri::command]
+pub async fn db_execute_atomic(
+    databases: tauri::State<'_, tauri_plugin_sql::DbInstances>,
+    statements: Vec<SqlStatement>,
+    identity_guard: Option<IdentityGuard>,
+) -> Result<Vec<u64>, String> {
+    let instances = databases.0.read().await;
+    let Some(tauri_plugin_sql::DbPool::Sqlite(pool)) = instances.get(DB_URL) else {
+        return Err("SQLite недоступна".into());
+    };
+    execute_atomic(pool, statements, identity_guard).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn statement(query: &str, values: Vec<serde_json::Value>) -> SqlStatement {
+        SqlStatement {
+            query: query.into(),
+            values,
+        }
+    }
+
+    async fn database() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for migration in migrations() {
+            sqlx::raw_sql(migration.sql).execute(&pool).await.unwrap();
+        }
+        pool
+    }
+
+    #[test]
+    fn sqlite_rollback_preserves_every_table_and_delivered_outbox() {
+        tauri::async_runtime::block_on(async {
+            let pool = database().await;
+            sqlx::raw_sql(
+                "INSERT INTO settings VALUES ('original', 'true');
+                INSERT INTO friends VALUES ('friend', 'name', '#fff', NULL, 1, NULL, 0);
+                INSERT INTO keys VALUES (1, 'public', 'private', 1);
+                INSERT INTO profile VALUES (1, 'user', 'name', '#fff', NULL, 1);
+                INSERT INTO outbox VALUES ('sent', 'peer', '{}', NULL, 1, 7, 900, 'sent');
+                INSERT INTO outbox VALUES ('done', 'peer', '{}', NULL, 2, 3, 800, 'delivered');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let tables = ["settings", "friends", "keys", "profile", "outbox"];
+            let mut before = Vec::new();
+            for table in tables {
+                let rows: Vec<String> = sqlx::query_scalar(&format!("SELECT json_object('row', json_array({})) FROM {} ORDER BY 1", match table {
+                    "settings" => "key, value_json", "friends" => "user_id, display_name, name_color, avatar_hash, added_at, last_meet_at, blocked",
+                    "keys" => "id, public_jwk, private_jwk, created_at", "profile" => "id, user_id, display_name, name_color, avatar_hash, created_at",
+                    _ => "id, to_user_id, payload_json, sig, created_at, attempts, next_attempt_at, status",
+                }, table)).fetch_all(&pool).await.unwrap();
+                before.push(rows);
+            }
+            let mut batch: Vec<SqlStatement> = tables
+                .iter()
+                .map(|t| statement(&format!("DELETE FROM {t}"), vec![]))
+                .collect();
+            batch.push(statement(
+                "INSERT INTO settings VALUES (?, ?)",
+                vec![json!("new"), json!("123")],
+            ));
+            // A real SQLite trigger fails late, after deletes and a successful insert.
+            sqlx::raw_sql("CREATE TRIGGER fail_restore BEFORE INSERT ON profile BEGIN SELECT RAISE(ABORT, 'injected disk write failure'); END;")
+                .execute(&pool).await.unwrap();
+            batch.push(statement(
+                "INSERT INTO profile VALUES (1, 'new', 'new', '#fff', NULL, 2)",
+                vec![],
+            ));
+            assert!(execute_atomic(&pool, batch, None)
+                .await
+                .unwrap_err()
+                .contains("injected"));
+            for (i, table) in tables.iter().enumerate() {
+                let columns = match *table {
+                    "settings" => "key, value_json", "friends" => "user_id, display_name, name_color, avatar_hash, added_at, last_meet_at, blocked",
+                    "keys" => "id, public_jwk, private_jwk, created_at", "profile" => "id, user_id, display_name, name_color, avatar_hash, created_at",
+                    _ => "id, to_user_id, payload_json, sig, created_at, attempts, next_attempt_at, status",
+                };
+                let rows: Vec<String> = sqlx::query_scalar(&format!(
+                    "SELECT json_object('row', json_array({columns})) FROM {table} ORDER BY 1"
+                ))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(rows, before[i], "{table} changed on failed restore");
+            }
+        });
+    }
+
+    #[test]
+    fn sqlite_identity_guard_rejects_before_writes() {
+        tauri::async_runtime::block_on(async {
+            let pool = database().await;
+            sqlx::query("INSERT INTO settings VALUES ('keep', '1')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let result = execute_atomic(
+                &pool,
+                vec![statement("DELETE FROM settings", vec![])],
+                Some(IdentityGuard {
+                    public_jwk: "stale".into(),
+                    private_jwk: "stale".into(),
+                    user_id: "stale".into(),
+                }),
+            )
+            .await;
+            assert!(result.is_err());
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 1);
+        });
+    }
+
+    #[test]
+    fn sqlite_commit_failure_rolls_back_writes() {
+        tauri::async_runtime::block_on(async {
+            let pool = database().await;
+            sqlx::raw_sql("CREATE TABLE parent (id INTEGER PRIMARY KEY);
+                CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);")
+                .execute(&pool).await.unwrap();
+            let result = execute_atomic(
+                &pool,
+                vec![
+                    statement(
+                        "INSERT INTO settings VALUES ('must-rollback', 'true')",
+                        vec![],
+                    ),
+                    statement("INSERT INTO child VALUES (99)", vec![]),
+                ],
+                None,
+            )
+            .await;
+            assert!(result.unwrap_err().contains("FOREIGN KEY"));
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0);
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM child")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0);
+        });
+    }
+
+    #[test]
+    fn sqlite_success_commits_and_reports_changes() {
+        tauri::async_runtime::block_on(async {
+            let pool = database().await;
+            let changed = execute_atomic(
+                &pool,
+                vec![
+                    statement(
+                        "INSERT INTO settings VALUES (?, ?)",
+                        vec![json!("new"), json!("42")],
+                    ),
+                    statement(
+                        "INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                        vec![json!("new"), json!("43")],
+                    ),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(changed, vec![1, 0]);
+            let value: String =
+                sqlx::query_scalar("SELECT value_json FROM settings WHERE key = 'new'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(value, "42");
+        });
+    }
+}

@@ -104,6 +104,34 @@ describe('личные сообщения: взаимное подтвержде
     expect(ctx.transport.createSigned).not.toHaveBeenCalled();
   });
 
+  it('помечает отправленной только корректную запись после отфильтрованных', async () => {
+    const envelope = {
+      ...friendRequest, t: 'dm-message', to: 'peer-user', sig: 'signature',
+      d: { msgId: 'message-123456', kind: 'text', text: 'После переноса', ts: 1 },
+    };
+    db.listOutboxForPeer.mockResolvedValue([
+      { id: 'broken', payloadJson: '{', sig: 'signature' },
+      { id: 'foreign', payloadJson: JSON.stringify({ ...envelope, from: 'other-user' }), sig: 'signature' },
+      { id: envelope.id, payloadJson: JSON.stringify(envelope), sig: envelope.sig },
+    ]);
+    const ctx = context();
+    ctx.transport.sendJson.mockReturnValue(true);
+    expect(await flushOutboxToPeer(ctx.transport, ctx.selfUserId, 'peer-user')).toBe(1);
+    expect(ctx.transport.sendJson).toHaveBeenCalledWith('dm-outbox-offer', { messages: [envelope] }, 'peer-user');
+    expect(db.markOutboxSent.mock.calls).toEqual([[envelope.id, expect.any(Number)]]);
+    expect(db.setDmStatus.mock.calls).toEqual([['message-123456', 'sent']]);
+  });
+
+  it('сохраняет очередь и статус pending при отказе транспорта', async () => {
+    const envelope = { ...friendRequest, to: 'peer-user', sig: 'signature' };
+    db.listOutboxForPeer.mockResolvedValue([{ id: envelope.id, payloadJson: JSON.stringify(envelope), sig: envelope.sig }]);
+    const ctx = context();
+    ctx.transport.sendJson.mockReturnValue(false);
+    expect(await flushOutboxToPeer(ctx.transport, ctx.selfUserId, 'peer-user')).toBe(0);
+    expect(db.markOutboxSent).not.toHaveBeenCalled();
+    expect(db.setDmStatus).not.toHaveBeenCalled();
+  });
+
   it('применяет friend-remove из проверенной пачки outbox и безопасно повторяет удаление', async () => {
     const message = { v: 1, t: 'friend-remove', id: 'ULID123456789', ts: 1, from: 'peer-user', rid: 'room-id', d: {} };
     const ctx = context();

@@ -480,20 +480,12 @@ object HeliWatchBridge {
   }
 
   fun openExternal(uri: Uri): Boolean {
-    val activity = activityRef?.get() ?: return false
-    return try {
-      val intent = if (uri.scheme == "intent") {
-        Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-      } else {
-        Intent(Intent.ACTION_VIEW, uri)
-      }
-      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      activity.startActivity(intent)
-      true
-    } catch (error: Exception) {
-      emitError("Не удалось открыть ссылку: ${error.message}")
-      false
+    val activity = activityRef?.get()
+    if (activity == null) {
+      emitError(ExternalNavigation.OPEN_ERROR)
+      return false
     }
+    return ExternalNavigation.open(uri, { activity.startActivity(it) }, ::emitError)
   }
 
   // ---------- WebChromeClient: файлы, fullscreen, разрешения ----------

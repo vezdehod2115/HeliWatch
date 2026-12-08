@@ -24,36 +24,18 @@ import {
   type BackupPayload,
   type BackupProfile,
 } from './backupFormat';
-import { readProfile, saveProfile, clearProfile } from './repo/profile';
-import { readKeys, saveKeys, clearKeys } from './repo/keys';
-import { listFriends, importFriend, clearFriends } from './repo/friends';
-import { listAllBlocks, importBlockEntry, clearBlocks } from './repo/blocklist';
-import {
-  listAllDmMessages,
-  importDmMessage,
-  clearDmMessages,
-} from './repo/dm';
-import {
-  listAllSessions,
-  importSession,
-  listPeerStats,
-  importPeerStats,
-  clearSessions,
-  clearPeerStats,
-} from './repo/stats';
-import {
-  listSettings,
-  writeSettingsBulk,
-  clearSettings,
-} from './repo/settings';
+import { readProfile } from './repo/profile';
+import { readKeys } from './repo/keys';
+import { listFriends } from './repo/friends';
+import { listAllBlocks } from './repo/blocklist';
+import { listAllDmMessages } from './repo/dm';
+import { listAllSessions, listPeerStats } from './repo/stats';
+import { listSettings } from './repo/settings';
+import { applyValidatedBackup, verifyIdentityPair } from './restore';
 import { isNativeRuntime } from '../native/nativeBridge';
 import { identityFromStored, verifyEnvelopeWithUserId } from '../net/identity';
 import { isEnvelope, type Envelope } from '../net/protocol';
-import {
-  listAllOutbox,
-  importOutboxEntry,
-  clearOutbox,
-} from './repo/outbox';
+import { listAllOutbox } from './repo/outbox';
 
 export const BACKUP_APP_VERSION =
   typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
@@ -257,7 +239,8 @@ export async function parseBackupText(
 async function validateRestorableIdentity(
   file: BackupFile,
 ): Promise<{ userId: string; identity: BackupIdentity } | null> {
-  if (!file.identity || !file.profile) return null;
+  if (!file.identity) return null;
+  if (!file.profile) throw new Error('Для восстановления идентичности нужен профиль');
   try {
     const derived = await identityFromStored(
       file.identity.publicJwk,
@@ -267,6 +250,7 @@ async function validateRestorableIdentity(
     if (derived.userId !== file.profile.userId) {
       throw new Error('Идентичность не совпадает с профилем в бэкапе');
     }
+    await verifyIdentityPair(file.identity.publicJwk, file.identity.privateJwk);
     return { userId: derived.userId, identity: file.identity };
   } catch (error) {
     if (error instanceof Error && error.message.includes('не совпадает')) throw error;
@@ -290,7 +274,7 @@ async function validateRestorableOutbox(
     } catch {
       throw new Error('В бэкапе есть повреждённая запись очереди доставки');
     }
-    if (!isEnvelope(payload) || payload.from !== identity!.userId || payload.to !== entry.toUserId ||
+    if (!isEnvelope(payload) || payload.id !== entry.id || payload.from !== identity!.userId || payload.to !== entry.toUserId ||
         entry.sig !== payload.sig || !(await verifyEnvelopeWithUserId(payload as Envelope, identity!.userId))) {
       throw new Error('Подпись записи очереди доставки не прошла проверку');
     }
@@ -299,121 +283,16 @@ async function validateRestorableOutbox(
   return result;
 }
 
-async function requireWrites(results: boolean[], message: string): Promise<void> {
-  if (results.some((result) => !result)) throw new Error(message);
-}
-
+/** Validate the complete file before any database access or mutation. */
 export async function restoreBackup(
   file: BackupFile,
   mode: BackupMode,
 ): Promise<BackupRestoreStats> {
-  const snapshot = await buildBackupFile({ includeIdentity: true });
-  try {
-    return await applyBackup(file, mode);
-  } catch (error) {
-    try {
-      await applyBackup(snapshot, 'replace');
-    } catch (rollbackError) {
-      throw new Error(
-        `Импорт не выполнен, а восстановить исходные данные не удалось: ${
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-        }`,
-      );
-    }
-    throw error;
-  }
-}
-
-async function applyBackup(
-  file: BackupFile,
-  mode: BackupMode,
-): Promise<BackupRestoreStats> {
-  const restorableIdentity = await validateRestorableIdentity(file);
-  const restorableOutbox = await validateRestorableOutbox(file, restorableIdentity);
-  if (mode === 'merge' && restorableOutbox.length > 0) {
-    const localKeys = await readKeys();
-    if (!localKeys) throw new Error('Для объединения очереди доставки нужна совпадающая локальная идентичность');
-    let localIdentity: Awaited<ReturnType<typeof identityFromStored>>;
-    try {
-      localIdentity = await identityFromStored(
-        JSON.parse(localKeys.public_jwk),
-        JSON.parse(localKeys.private_jwk),
-        localKeys.created_at,
-      );
-    } catch {
-      throw new Error('Не удалось проверить локальную идентичность для очереди доставки');
-    }
-    if (localIdentity.userId !== restorableIdentity?.userId) {
-      throw new Error('Очередь доставки принадлежит другой идентичности');
-    }
-  }
-  const stats: BackupRestoreStats = {
-    friends: 0,
-    messages: 0,
-    sessions: 0,
-    settings: 0,
-    identity: false,
-  };
-
-  if (mode === 'replace') {
-    const clearResults = [clearFriends(), clearBlocks(), clearDmMessages(), clearSessions(), clearPeerStats()];
-    if (restorableIdentity) clearResults.push(clearOutbox(), clearKeys(), clearProfile());
-    await requireWrites(
-      await Promise.all(clearResults),
-      'Не удалось очистить данные для замены',
-    );
-  }
-
-  for (const friend of file.friends) {
-    if (!(await importFriend(friend))) throw new Error('Не удалось импортировать друга');
-    stats.friends += 1;
-  }
-  for (const entry of file.blocklist) {
-    if (!(await importBlockEntry(entry))) throw new Error('Не удалось импортировать блокировку');
-  }
-  for (const message of file.dmMessages) {
-    if (!(await importDmMessage(message))) throw new Error('Не удалось импортировать сообщение');
-    stats.messages += 1;
-  }
-  for (const session of file.sessions) {
-    if (!(await importSession(session))) throw new Error('Не удалось импортировать сессию');
-    stats.sessions += 1;
-  }
-  if (!(await importPeerStats(file.peerStats))) throw new Error('Не удалось импортировать статистику');
-
-  if (mode === 'replace') {
-    if (!(await clearSettings())) throw new Error('Не удалось очистить настройки');
-    if (!(await writeSettingsBulk(file.settings))) throw new Error('Не удалось импортировать настройки');
-    stats.settings = file.settings.length;
-  } else {
-    const local = new Set((await listSettings()).map((entry) => entry.key));
-    const missing = file.settings.filter((entry) => !local.has(entry.key));
-    if (!(await writeSettingsBulk(missing))) throw new Error('Не удалось импортировать настройки');
-    stats.settings = missing.length;
-  }
-
-  if (mode === 'replace' && restorableIdentity) {
-    const savedKeys = await saveKeys(
-      JSON.stringify(restorableIdentity.identity.publicJwk),
-      JSON.stringify(restorableIdentity.identity.privateJwk),
-      restorableIdentity.identity.createdAt,
-    );
-    if (!savedKeys) throw new Error('Не удалось сохранить ключи идентичности');
-    const savedProfile = await saveProfile({
-      userId: restorableIdentity.userId,
-      displayName: file.profile!.displayName,
-      nameColor: file.profile!.nameColor,
-      avatarHash: file.profile!.avatarHash,
-      createdAt: file.profile!.createdAt,
-    });
-    if (!savedProfile) throw new Error('Не удалось сохранить профиль');
-    stats.identity = true;
-  }
-  for (const entry of restorableOutbox) {
-    if (!(await importOutboxEntry({ ...entry, status: 'pending', nextAttemptAt: 0 }))) {
-      throw new Error('Не удалось восстановить очередь доставки');
-    }
-  }
-
-  return stats;
+  if (mode !== 'merge' && mode !== 'replace') throw new Error('Неизвестный режим восстановления');
+  if (!isBackupFile(file)) throw new Error('Некорректный формат бэкапа');
+  const { checksum, ...payload } = file;
+  if (await backupChecksum(payload) !== checksum) throw new Error('Контрольная сумма не совпала: файл повреждён');
+  const identity = await validateRestorableIdentity(file);
+  const outbox = await validateRestorableOutbox(file, identity);
+  return applyValidatedBackup(file, mode, identity, outbox);
 }

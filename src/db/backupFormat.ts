@@ -74,7 +74,19 @@ export async function backupChecksum(payload: BackupPayload): Promise<string> {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Values must survive the JSON/IPC boundary without coercion or truncation. */
+function isJson(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  const valid = (Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype) &&
+    Object.values(value).every((item) => isJson(item, seen));
+  seen.delete(value);
+  return valid;
 }
 
 function isJwk(value: unknown): value is JsonWebKey {
@@ -164,7 +176,7 @@ function isSession(value: unknown): value is SessionRecord {
     typeof value.startedAt === 'number' &&
     (value.endedAt === null || typeof value.endedAt === 'number') &&
     typeof value.lastHeartbeat === 'number' &&
-    (value.endReason === null || typeof value.endReason === 'string') &&
+    (value.endReason === null || ['left', 'host-left', 'timeout', 'kick', 'banned', 'closed', 'error'].includes(value.endReason as string)) &&
     Array.isArray(value.peers) &&
     value.peers.every(
       (peer) =>
@@ -185,13 +197,14 @@ function isPeerStats(value: unknown): value is PeerStats {
     typeof value.secondsTotal === 'number' &&
     typeof value.secondsVoice === 'number' &&
     typeof value.secondsWatch === 'number' &&
-    isRecord(value.modes) &&
+    isRecord(value.modes) && Object.values(value.modes).every((count) => typeof count === 'number' && Number.isFinite(count)) &&
     typeof value.lastMeetAt === 'number'
   );
 }
 
 function isSetting(value: unknown): value is BackupSetting {
-  return isRecord(value) && typeof value.key === 'string' && value.key.length <= 128;
+  return isRecord(value) && typeof value.key === 'string' && value.key.length <= 128 &&
+    Object.hasOwn(value, 'value') && isJson(value.value);
 }
 
 function isOutboxEntry(value: unknown): value is OutboxEntry {
@@ -206,7 +219,7 @@ function isOutboxEntry(value: unknown): value is OutboxEntry {
 
 /** Структурная проверка файла до сверки checksum и записи в БД. */
 export function isBackupFile(value: unknown): value is BackupFile {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !isJson(value)) {
     return false;
   }
   if (value.format !== BACKUP_FORMAT || value.schema !== BACKUP_SCHEMA) {

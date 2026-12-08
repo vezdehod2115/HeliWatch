@@ -24,6 +24,7 @@ pub fn run() {
     eprintln!("[heliwatch] Rust run() start");
 
     let result = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![db::db_execute_atomic])
         .plugin(
             tauri_plugin_log::Builder::default()
                 .level(log::LevelFilter::Info)
