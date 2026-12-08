@@ -144,6 +144,8 @@ export interface HelloData {
   ver: number;
   /** Новый пир может попросить повторить hello, если callback не успел подключиться. */
   requestReply?: boolean;
+  /** Версия передачи фото и голоса через WSS, отсутствует у старых клиентов. */
+  relayMedia?: number;
 }
 
 export interface JoinData {

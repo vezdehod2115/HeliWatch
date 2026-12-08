@@ -93,6 +93,8 @@ import {
 import { sanitizeRecent } from '../chat/emoji';
 import { DuckingController } from '../../media/ducking';
 import { VoiceEngine, describeVoiceError, isVoiceSupported } from '../../media/voice';
+import { isRelayVoiceSupported } from '../../media/relayVoice';
+import { RELAY_IMAGE_MAX_BYTES } from '../../net/relayImages';
 import {
   pushNoFrame,
   pushSiteFrame,
@@ -280,8 +282,6 @@ export function RoomScreen({
   );
   const playingRef = useRef(false);
   const micOnRef = useRef(false);
-  /** Кому уже отправили свой аватар в этой комнате (по userId). */
-  const avatarSentRef = useRef(new Set<string>());
   const pipHandlers = useRef<{
     toggle: () => void;
     play: () => void;
@@ -649,6 +649,7 @@ export function RoomScreen({
       total: prepared.bytes.byteLength,
     });
     void handle.done.then((result) => {
+      if (clientRef.current !== client) return;
       const state = useChatStore.getState();
       state.clearTransfer(imageId);
       if (result.ok) {
@@ -669,15 +670,20 @@ export function RoomScreen({
 
   const onPhoto = useCallback(
     (file: File) => {
-      void prepareImage(file)
-        .then((prepared) => sendPreparedImage(prepared))
+      const client = clientRef.current;
+      void prepareImage(file, relayRoom ? RELAY_IMAGE_MAX_BYTES : undefined)
+        .then((prepared) => {
+          if (!client || clientRef.current !== client) URL.revokeObjectURL(prepared.previewUrl);
+          else sendPreparedImage(prepared);
+        })
         .catch((error: unknown) => {
+          if (clientRef.current !== client) return;
           notifyRef.current(
             error instanceof Error ? error.message : 'Не удалось подготовить фото',
           );
         });
     },
-    [sendPreparedImage],
+    [relayRoom, sendPreparedImage],
   );
 
   const onRetryImage = useCallback(
@@ -716,7 +722,6 @@ export function RoomScreen({
   // ---------- Голос ----------
 
   const toggleMic = useCallback(() => {
-    if (relayRoom) return;
     const client = clientRef.current;
     const engine = voiceEngineRef.current;
     if (!client || !engine || roomMediaStopped.current || pendingMic.current) return;
@@ -747,7 +752,7 @@ export function RoomScreen({
     engine.setMuted(muted);
     client.setMicMuted(muted);
     setVoiceMuted(muted);
-  }, [relayRoom]);
+  }, []);
 
   // ---------- Этап 7: настройки, статистика и личка ----------
 
@@ -1154,19 +1159,15 @@ export function RoomScreen({
           const client = clientRef.current;
           if (client) {
             void flushOutboxToPeer(client, identity.userId, event.userId);
-            // Аватар (этап 7): 128×128 чанками, один раз на пира. Хеш в
-            // profile/профиле друга позволяет не пересылать его повторно.
-            if (!relayRoom && profile.avatarHash && !avatarSentRef.current.has(event.userId)) {
-              avatarSentRef.current.add(event.userId);
+            // Переотправляем фото после входа и реконнекта, только допущенному пиру.
+            if (profile.avatarHash) {
               void readAvatarBytes(profile.avatarHash).then((bytes) => {
-                if (!bytes) {
-                  return;
-                }
+                if (!bytes || clientRef.current !== client || client.peerIdFor(event.userId) !== event.peerId) return;
                 client.sendImage(
                   { bytes, mime: 'image/jpeg', w: 128, h: 128 },
                   { scope: 'avatar', to: event.peerId },
                 );
-              });
+              }).catch(() => undefined);
             }
           }
           break;
@@ -1238,6 +1239,7 @@ export function RoomScreen({
           break;
         }
         case 'image': {
+          if (clientRef.current !== client) break;
           if (event.scope === 'avatar') {
             // Аватар друга: кладём в кэш и обновляем только существующую
             // запись друга — из чужого аватара дружба не появляется.
@@ -1267,8 +1269,6 @@ export function RoomScreen({
             );
             break;
           }
-          // Проверка хеша фото может завершиться уже после ухода из комнаты.
-          if (clientRef.current !== client) break;
           const chatState = useChatStore.getState();
           const url = imageUrlFromBytes(event.bytes, event.mime);
           chatState.setImage(event.id, url);
@@ -1377,6 +1377,7 @@ export function RoomScreen({
             leave();
           }, 1800);
           break;
+        case 'voice-ended':
         case 'peer-left':
           setRemoteStreams((prev) => {
             if (!(event.peerId in prev)) {
@@ -1387,6 +1388,7 @@ export function RoomScreen({
             return next;
           });
           voiceEngineRef.current?.detachRemote(event.peerId);
+          if (event.type === 'voice-ended') break;
           if (event.userId) useChatStore.getState().setTyping(event.userId, '', false);
           if (
             useRoomStore.getState().mode === 'stream' &&
@@ -2597,7 +2599,7 @@ export function RoomScreen({
             canSend={connected}
             onDraft={onDraft}
             onSend={sendChat}
-            onPhoto={relayRoom ? undefined : onPhoto}
+            onPhoto={onPhoto}
             onRetry={onRetryImage}
             onCancelTransfer={onCancelTransfer}
             onOpenImage={(id) => setViewerImageId(id)}
@@ -2648,8 +2650,10 @@ export function RoomScreen({
           reactionsOpen={reactionsOpen}
           canSend={connected}
           voice={{
-            supported: !relayRoom && isVoiceSupported(),
-            unavailableReason: relayRoom ? 'Голос доступен в прямой комнате' : undefined,
+            supported: isVoiceSupported() && (!relayRoom || isRelayVoiceSupported()),
+            unavailableReason: relayRoom && !isRelayVoiceSupported()
+              ? 'Голос через реле недоступен в этой версии Android WebView'
+              : undefined,
             active: voiceActive,
             muted: voiceMuted,
             level: voiceLevel,

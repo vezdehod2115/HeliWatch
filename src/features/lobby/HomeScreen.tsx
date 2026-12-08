@@ -7,16 +7,11 @@ import {
 import type { LocalProfile } from '../../db/repo/identity';
 import type { Identity } from '../../net/identity';
 import { NAME_MAX, NAME_MIN } from '../../db/repo/profile';
-import {
-  ROOM_LIMIT_MAX,
-  ROOM_LIMIT_MIN,
-  normalizePassword,
-  parseRoomInput,
-  type RoomMode,
-} from '../../net/protocol';
+import { normalizePassword, parseRoomInput, type RoomMode } from '../../net/protocol';
 import { LobbyList } from './LobbyList';
+import { DEFAULT_ROOM_CREATION_OPTIONS, resolveRoomCreationOptions } from './roomCreation';
+import type { RoomSetup } from './types';
 import { useLobby } from './useLobby';
-import { DEFAULT_ROOM_LIMIT, type RoomSetup } from './types';
 
 interface HomeScreenProps {
   identity: Identity;
@@ -82,12 +77,11 @@ export function HomeScreen({
   const [joinValue, setJoinValue] = useState('');
   const [joinPassword, setJoinPassword] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
-  const [mode, setMode] = useState<RoomMode>('site');
+  const [creation, setCreation] = useState(DEFAULT_ROOM_CREATION_OPTIONS);
+  const roomOptions = resolveRoomCreationOptions(creation);
+  const { mode, relay, closed, limit } = roomOptions;
+  const stream = mode === 'stream';
   const [title, setTitle] = useState('');
-  const [limit, setLimit] = useState(DEFAULT_ROOM_LIMIT);
-  const [closed, setClosed] = useState(false);
-  const [relay, setRelay] = useState(false);
-  const useRelay = mode !== 'stream' && relay;
   const [knock, setKnock] = useState(false);
   const [password, setPassword] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -150,6 +144,8 @@ export function HomeScreen({
     onJoin(code, normalized);
   };
 
+  const setMode = (mode: RoomMode) => setCreation((current) => ({ ...current, mode }));
+
   const submitCreate = () => {
     const rawPassword = password.trim();
     const normalized = rawPassword ? normalizePassword(rawPassword) : null;
@@ -158,15 +154,7 @@ export function HomeScreen({
       return;
     }
     setCreateError(null);
-    onCreate({
-      mode,
-      relay: useRelay,
-      title: title.trim(),
-      limit: mode === 'stream' ? 3 : Math.max(ROOM_LIMIT_MIN, Math.min(ROOM_LIMIT_MAX, limit)),
-      closed: closed || useRelay,
-      knock,
-      password: normalized,
-    });
+    onCreate({ ...roomOptions, title: title.trim(), knock, password: normalized });
   };
 
   return (
@@ -274,17 +262,7 @@ export function HomeScreen({
               onClick={() => setMode('site')}
             >
               <strong>Сайт или стриминг</strong>
-              <span>YouTube, Rutube и другие сайты в нижнем WebView. Синхронизируются play/pause/seek и скорость.</span>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === 'stream'}
-              className={`hw-mode${mode === 'stream' ? ' is-active' : ''}`}
-              onClick={() => setMode('stream')}
-            >
-              <strong>Файл с моего телефона</strong>
-              <span>Хост выбирает видео и раздаёт его 1–2 зрителям по WebRTC. У зрителей нет файла — только просмотр.</span>
+              <span>YouTube, Rutube и другие сайты. Воспроизведение, перемотка и скорость синхронизируются.</span>
             </button>
             <button
               type="button"
@@ -294,11 +272,45 @@ export function HomeScreen({
               onClick={() => setMode('local')}
             >
               <strong>Свой файл у каждого</strong>
-              <span>У каждого телефона свой файл. Синхронизируется только таймкод — размеры и кодеки могут отличаться.</span>
+              <span>У каждого своя копия видео. Синхронизируется воспроизведение — сам файл не передаётся.</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={stream}
+              className={`hw-mode${stream ? ' is-active' : ''}`}
+              onClick={() => setMode('stream')}
+            >
+              <strong>Раздать видео с моего телефона</strong>
+              <span>Только напрямую по WebRTC, до двух зрителей. Зрителям не нужно скачивать файл.</span>
             </button>
           </div>
 
           <div className="hw-create-grid">
+            <label className="hw-create-row">
+              <span>Подключение</span>
+              <select
+                className="hw-field"
+                aria-label="Подключение"
+                aria-describedby="hw-create-connection-hint"
+                value={relay ? 'relay' : 'direct'}
+                disabled={stream}
+                onChange={(event) => {
+                  const preferRelay = event.target.value === 'relay';
+                  setCreation((current) => ({ ...current, preferRelay }));
+                }}
+              >
+                {!stream && <option value="relay">Через реле (рекомендуется)</option>}
+                <option value="direct">Напрямую (WebRTC)</option>
+              </select>
+              <small id="hw-create-connection-hint" className="hw-note">
+                {stream
+                  ? 'Публичные реле не рассчитаны на раздачу видео.'
+                  : relay
+                    ? 'Подходит для разных сетей и VPN, если доступны публичные реле. Через них идут синхронизация, чат с фото, аватары и голос.'
+                    : 'Связь по WebRTC. В разных сетях или с VPN подключение может не установиться.'}
+              </small>
+            </label>
             <label className="hw-create-row">
               <span>Название</span>
               <input
@@ -306,16 +318,19 @@ export function HomeScreen({
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 maxLength={48}
-                placeholder={`Комната ${mode === 'site' ? 'по коду' : mode === 'stream' ? 'с раздачей' : 'с файлом'}`}
+                placeholder={`Комната ${mode === 'site' ? 'по коду' : stream ? 'с раздачей' : 'с файлом'}`}
               />
             </label>
             <label className="hw-create-row">
               <span>Участников</span>
               <select
                 className="hw-field"
-                value={mode === 'stream' ? 3 : limit}
-                onChange={(event) => setLimit(Number(event.target.value))}
-                disabled={mode === 'stream'}
+                value={limit}
+                onChange={(event) => {
+                  const requestedLimit = Number(event.target.value);
+                  setCreation((current) => ({ ...current, limit: requestedLimit }));
+                }}
+                disabled={stream}
                 aria-label="Максимум участников"
               >
                 {[2, 3, 4, 5, 6].map((value) => (
@@ -343,31 +358,21 @@ export function HomeScreen({
           </div>
 
           <div className="hw-toggles">
-            {mode !== 'stream' && (
-              <button
-                type="button"
-                className={`hw-toggle${useRelay ? ' is-on' : ''}`}
-                aria-pressed={useRelay}
-                onClick={() => setRelay((value) => !value)}
-              >
-                <Icon name="link" size={15} />
-                <span>
-                  <strong>Через реле</strong>
-                  <small>для разных сетей и VPN · синхронизация и чат, без голоса и фото</small>
-                </span>
-              </button>
-            )}
             <button
               type="button"
-              className={`hw-toggle${closed || useRelay ? ' is-on' : ''}`}
-              aria-pressed={closed || useRelay}
-              disabled={useRelay}
-              onClick={() => setClosed((value) => !value)}
+              className={`hw-toggle${closed ? ' is-on' : ''}`}
+              aria-pressed={closed}
+              disabled={relay}
+              onClick={() => setCreation((current) => ({ ...current, directClosed: !current.directClosed }))}
             >
               <Icon name="lock" size={15} />
               <span>
                 <strong>Закрытая</strong>
-                <small>не публикуется в лобби, вход только по коду</small>
+                <small>
+                  {relay
+                    ? 'комнаты через реле не публикуются в лобби · вход по коду или ссылке'
+                    : 'скрывает комнату из лобби · вход по коду или ссылке'}
+                </small>
               </span>
             </button>
             <button
@@ -385,26 +390,23 @@ export function HomeScreen({
           </div>
 
           {createError && <p className="hw-formerror">{createError}</p>}
-          {!closed && !useRelay && (
+          {!closed && (
             <p className="hw-note">
-              Открытая комната попадает в список лобби. Карточка исчезает при
-              заполнении, закрытии или через 70 секунд после ухода хоста.
+              Комната открытая и появится в лобби. Карточка исчезнет при заполнении,
+              закрытии или через 70 секунд после ухода хоста.
             </p>
           )}
           {password.trim() && (
             <p className="hw-note">
-              Пароль — ключ сигналинга: комната живёт в отдельном канале,
-              производном от кода и пароля, поэтому без пароля вас не найдут даже
-              зная код. Хост дополнительно проверяет хеш пароля при входе.
+              Гостям понадобятся код и пароль. Передайте пароль отдельно: его нет в ссылке.
             </p>
           )}
-          {mode === 'stream' ? (
+          {stream && (
             <p className="hw-note">
-              Раздача идёт напрямую с вашего телефона: канал мобильного хоста
-              ограничивает комнату двумя зрителями, а нагрев и расход батареи
-              выше. MKV может не воспроизводиться — приоритет у MP4 и WebM.
+              Раздача сильнее расходует заряд телефона. Лучше выбирать MP4 или WebM:
+              MKV может не воспроизводиться.
             </p>
-          ) : null}
+          )}
           <button type="button" className="hw-primary" onClick={submitCreate}>
             Создать комнату и получить код
           </button>
@@ -424,7 +426,7 @@ export function HomeScreen({
                 setJoinValue(event.target.value);
                 setJoinError(null);
               }}
-              placeholder="ABC234 или heliwatch://r/ABC234"
+              placeholder="Короткий код, R-код или ссылка"
               autoCapitalize="characters"
               autoCorrect="off"
               spellCheck={false}
@@ -447,16 +449,15 @@ export function HomeScreen({
               type="password"
               autoComplete="off"
               maxLength={64}
-              placeholder="Пароль, если комната закрыта"
+              placeholder="Пароль, если его задал хост"
               aria-label="Пароль комнаты (если есть)"
             />
           </form>
           {joinError && <p className="hw-formerror">{joinError}</p>}
           <p className="hw-note">
-            Ссылка <code>heliwatch://r/&lt;код&gt;</code> открывает приложение сразу
-            на этой комнате. Код чувствителен к регистру только на вид — мы
-            приводим его к верхнему. У комнаты с паролем код без пароля не
-            соединит: сигналинг у неё в другом канале.
+            Короткий код — для прямой комнаты, длинный на R — для комнаты через реле.
+            Ссылка <code>heliwatch://r/&lt;код&gt;</code> подставит код. Если хост задал
+            пароль, введите его отдельно.
           </p>
         </section>
 
@@ -493,8 +494,8 @@ export function HomeScreen({
         <footer className="hw-home-footer">
           <span className="hw-dot is-live" />
           <span>
-            В прямой комнате данные и медиа идут по WebRTC. В режиме «Через реле»
-            синхронизация и текст идут через публичные реле, видео загружается у каждого отдельно.
+            Реле передают данные комнаты и голос, но не само видео. Видео с сайта или из своего
+            файла каждый воспроизводит отдельно; раздача видео хоста возможна только напрямую.
           </span>
         </footer>
       </div>

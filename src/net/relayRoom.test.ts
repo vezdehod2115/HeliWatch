@@ -5,6 +5,25 @@ import { v2 as nip44 } from 'nostr-tools/nip44';
 import type { Channel } from './transport';
 import { connectRelayRoom } from './relayRoom';
 
+const voice = vi.hoisted(() => ({
+  captures: [] as Array<{ send: (data: Uint8Array) => void; reset: () => void; close: () => void }>,
+  players: [] as Array<{ stream: MediaStream; push: (block: Uint8Array) => void; close: () => void }>,
+}));
+vi.mock('../media/relayVoice', () => ({
+  RELAY_VOICE_BYTES: 1284,
+  isRelayVoiceBlock: (block: Uint8Array) => block.length === 1284,
+  startRelayVoiceCapture: (_stream: MediaStream, send: (data: Uint8Array) => void) => {
+    const capture = { send, reset: vi.fn(), close: vi.fn() };
+    voice.captures.push(capture);
+    return capture;
+  },
+  createRelayVoicePlayback: () => {
+    const player = { stream: {} as MediaStream, push: vi.fn(), close: vi.fn() };
+    voice.players.push(player);
+    return player;
+  },
+}));
+
 const ROOM = 'de246a52f03ba34f-passsuffix';
 const RELAYS = ['wss://relay-a.test', 'wss://relay-b.test'];
 const FIXED_TIME = new Date('2026-01-01T00:00:00Z');
@@ -139,6 +158,7 @@ async function connect(relayUrls = RELAYS, roomId = ROOM): Promise<Channel> {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(FIXED_TIME);
+  voice.captures.length = voice.players.length = 0;
   network = new LocalNetwork();
 });
 
@@ -289,6 +309,104 @@ describe('релейная комната: живые Nostr-подписки и 
     }
     await settle();
     expect(received.mock.calls).toEqual([[queue, a.selfId], [welcome, a.selfId]]);
+  });
+
+  it('шифрует фото только для допущенного пира и не задерживает небольшой чат', async () => {
+    const a = await connect();
+    const b = await connect([RELAYS[1]!]);
+    const waiting = await connect([RELAYS[1]!]);
+    const received = vi.fn();
+    const notAdmitted = vi.fn();
+    b.onMessage = received;
+    waiting.onMessage = notAdmitted;
+    const image = { t: 'relay-image', d: 'a'.repeat(60_000) };
+    expect(a.sendBulk?.(image, waiting.selfId, () => true)).toBe(false);
+    a.setRelayMediaPeer?.(b.selfId, true);
+    b.setRelayMediaPeer?.(a.selfId, true);
+    expect(a.sendBulk?.(image, b.selfId, () => true)).toBe(true);
+    const chat = { t: 'room-chat', d: 'пока идёт фото' };
+    a.send(chat, b.selfId);
+    await settle();
+    expect(received).toHaveBeenCalledExactlyOnceWith(chat, a.selfId);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(received.mock.calls).toEqual([[chat, a.selfId], [image, a.selfId]]);
+    expect(notAdmitted).not.toHaveBeenCalled();
+    expect(network.data().filter(({ event }) => event.tags[1]?.[1] === b.selfId)
+      .every(({ wire }) => wire.length <= 4_096)).toBe(true);
+
+    const old = network.data().length;
+    expect(a.sendBulk?.(image, b.selfId, () => true)).toBe(true);
+    a.setRelayMediaPeer?.(b.selfId, false);
+    const sent = network.data().length;
+    expect(sent - old).toBeLessThan(10);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(network.data()).toHaveLength(sent);
+    expect(received).toHaveBeenCalledTimes(2);
+  });
+
+  it('передаёт один голосовой пакет на реле и сменой ключа исключает удалённого слушателя', async () => {
+    const a = await connect([RELAYS[0]!]);
+    const b = await connect([RELAYS[0]!]);
+    const c = await connect([RELAYS[0]!]);
+    const waiting = await connect([RELAYS[0]!]);
+    // Presence replies are coalesced when several clients connect in the same tick.
+    await vi.advanceTimersByTimeAsync(15_500);
+    const denied = vi.fn();
+    waiting.onPeerStream = denied;
+    for (const peer of [b, c]) {
+      a.setRelayMediaPeer?.(peer.selfId, true);
+      peer.setRelayMediaPeer?.(a.selfId, true);
+    }
+    const track = { enabled: true, muted: false, readyState: 'live' } as MediaStreamTrack;
+    const mic = { getAudioTracks: () => [track] } as unknown as MediaStream;
+    a.addVoiceStream?.(mic, waiting.selfId);
+    expect(voice.captures).toHaveLength(0);
+    a.addVoiceStream?.(mic, b.selfId);
+    a.addVoiceStream?.(mic, c.selfId);
+    expect(voice.captures).toHaveLength(1);
+    const capture = voice.captures[0]!;
+    const first = new Uint8Array(1284).fill(1);
+    const later = new Uint8Array(1284).fill(2);
+    const bStream = vi.fn();
+    const cStream = vi.fn();
+    const end = vi.fn();
+    b.onPeerStream = bStream;
+    b.onPeerVoiceEnd = end;
+    c.onPeerStream = cStream;
+    await vi.advanceTimersByTimeAsync(500);
+    capture.send(first);
+    await settle();
+    expect(voice.players).toHaveLength(2);
+    const bPlayer = voice.players.find((p) => p.stream === bStream.mock.calls[0]?.[0])!;
+    const cPlayer = voice.players.find((p) => p.stream === cStream.mock.calls[0]?.[0])!;
+    expect(bPlayer.push).toHaveBeenCalledExactlyOnceWith(first);
+    expect(cPlayer.push).toHaveBeenCalledExactlyOnceWith(first);
+    expect(denied).not.toHaveBeenCalled();
+    const audio = () => network.data().filter(({ event }) => event.tags[1]?.[0] === 'v');
+    expect(audio()).toHaveLength(1);
+    const previouslySent = audio()[0]!.event;
+    expect(() => nip44.decrypt(previouslySent.content.slice(9), generateSecretKey())).toThrow();
+
+    // c still receives public packets and has the previous key but will not get the new one.
+    a.setRelayMediaPeer?.(c.selfId, false);
+    await vi.advanceTimersByTimeAsync(500);
+    capture.send(later);
+    network.sockets[1]!.inject(previouslySent);
+    await settle();
+    expect(bPlayer.push).toHaveBeenLastCalledWith(later);
+    expect(bPlayer.push).toHaveBeenCalledTimes(2);
+    expect(cPlayer.push).toHaveBeenCalledTimes(1);
+    expect(audio()[1]!.event.content.slice(0, 9)).not.toBe(previouslySent.content.slice(0, 9));
+
+    track.enabled = false;
+    a.setMicMuted?.(track, true);
+    capture.send(later);
+    expect(audio()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(bPlayer.close).toHaveBeenCalledOnce();
+    expect(end).toHaveBeenCalledExactlyOnceWith(a.selfId);
+    a.removeVoiceStream?.(b.selfId);
+    expect(capture.close).toHaveBeenCalledOnce();
   });
 
   it('выбрасывает просроченную сборку, не принимает запоздалый повтор после ухода', async () => {

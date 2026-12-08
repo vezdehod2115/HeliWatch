@@ -20,6 +20,11 @@ export interface Channel {
     | null;
   send: (data: unknown, to?: string) => void;
   sendBlob: (data: ArrayBuffer, to?: string) => void;
+  /** Реле: адресная очередь фото с отдельным лимитом; false, если не поставлено в очередь. */
+  sendBulk?: (data: unknown, peerId: string, isPending: () => boolean) => boolean;
+  /** Реле: разрешение на фото и зашифрованный голос только для допущенного пира. */
+  setRelayMediaPeer?: (peerId: string, allowed: boolean) => void;
+  onPeerVoiceEnd?: ((peerId: string) => void) | null;
   knownPeers: () => string[];
   /** Число открытых сокетов (не гарантия подписки или обнаружения пиров). */
   relayCount: () => number;

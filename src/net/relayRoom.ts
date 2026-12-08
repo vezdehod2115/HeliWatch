@@ -1,7 +1,8 @@
-/* Small HeliWatch messages over ephemeral Nostr events; no WebRTC or media. */
+/* HeliWatch over ephemeral Nostr events: addressable messages and admitted media, no WebRTC. */
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import type { Event as NostrEvent } from 'nostr-tools/pure';
 import { v2 as nip44 } from 'nostr-tools/nip44';
+import { RelayVoiceLink } from './relayVoiceLink';
 import type { Channel } from './transport';
 
 const RELAYS = [
@@ -42,12 +43,19 @@ const MAX_ASSEMBLIES = 12;
 const MAX_ASSEMBLIES_PER_PEER = 3;
 const MAX_RETIRED_TRANSFERS = 256;
 const MAX_OUTBOX = 96;
+const MAX_BULK_OUTBOX = 144;
+const BULK_OUTBOX_TTL = 19_000;
 const MAX_DELIVERIES = 16;
 const MAX_DELIVERY_BYTES = 128 * 1024;
 const IN_BURST = 64;
 const IN_PER_MS = 32 / 1000; // Per socket, before signature verification.
 const OUT_BURST = 8;
 const OUT_PER_MS = 12 / 1000; // Per room, counting copies sent to backup relays.
+const BULK_BURST = 4;
+const BULK_PER_MS = 8 / 1000; // Leave room for commands and chat while transferring photos.
+const AUDIO_BURST = 3;
+const AUDIO_PER_MS = 7 / 1000; // No queue: don't replay a conversation after a network stall.
+const AUDIO_FRESH_MS = 5_000;
 const HEX_64 = /^[0-9a-f]{64}$/;
 const HEX_128 = /^[0-9a-f]{128}$/;
 const encoder = new TextEncoder();
@@ -99,8 +107,9 @@ interface Assembly {
 interface Outbound {
   peer: Peer;
   text: string;
-  small: boolean;
+  backup: boolean;
   expiresAt: number;
+  isPending?: () => boolean;
 }
 
 interface Delivery {
@@ -108,6 +117,7 @@ interface Delivery {
   value: unknown;
   bytes: number;
   expiresAt: number;
+  bulk: boolean;
 }
 
 function hex(bytes: Uint8Array): string {
@@ -147,20 +157,23 @@ function readEvent(value: unknown, roomTag: string, selfId: string, now: number)
   if (event.kind !== KIND || typeof created_at !== 'number' || !Number.isSafeInteger(created_at) ||
       !fresh(created_at, now) || typeof pubkey !== 'string' || pubkey === selfId || !HEX_64.test(pubkey) ||
       typeof id !== 'string' || !HEX_64.test(id) || typeof sig !== 'string' || !HEX_128.test(sig) ||
-      typeof content !== 'string' || content.length < 132 || content.length > MAX_CIPHERTEXT ||
+      typeof content !== 'string' || content.length < 132 ||
       !Array.isArray(tags) || !tagIs(tags[0], 't', roomTag)) return null;
   // Exact tag shapes prevent duplicate/ambiguous room or recipient tags.
-  if (tags.length !== 1 && (tags.length !== 2 || !tagIs(tags[1], 'p', selfId))) return null;
+  if (tags.length === 2 && tagIs(tags[1], 'v', '1')) {
+    if (content.length > MAX_CIPHERTEXT + 9 || !content.startsWith('V')) return null;
+  } else if (content.length > MAX_CIPHERTEXT ||
+      (tags.length !== 1 && (tags.length !== 2 || !tagIs(tags[1], 'p', selfId)))) return null;
   return event as NostrEvent;
 }
 
-function encodeData(value: unknown): string[] | null {
+function encodeData(value: unknown, bulk: boolean): string[] | null {
   let json: string | undefined;
   try { json = JSON.stringify(value); } catch { return null; }
   if (json === undefined || json.length > MAX_MESSAGE_BYTES) return null;
   const bytes = encoder.encode(json);
   if (bytes.length > MAX_MESSAGE_BYTES) return null;
-  if (bytes.length <= CHUNK_BYTES) return [`D${json}`];
+  if (bytes.length <= CHUNK_BYTES) return [`${bulk ? 'I' : 'D'}${json}`];
   const parts: string[] = [];
   for (let from = 0; from < bytes.length;) {
     let to = Math.min(from + CHUNK_BYTES, bytes.length);
@@ -170,7 +183,7 @@ function encodeData(value: unknown): string[] | null {
     from = to;
   }
   const id = hex(crypto.getRandomValues(new Uint8Array(16)));
-  return parts.map((part, index) => `F${id}${hexByte(index)}${hexByte(parts.length)}${part}`);
+  return parts.map((part, index) => `${bulk ? 'B' : 'F'}${id}${hexByte(index)}${hexByte(parts.length)}${part}`);
 }
 
 class RelayRoom implements Channel {
@@ -180,6 +193,7 @@ class RelayRoom implements Channel {
   onPeerLeave: Channel['onPeerLeave'] = null;
   onBlobMessage: Channel['onBlobMessage'] = null;
   onPeerStream: Channel['onPeerStream'] = null;
+  onPeerVoiceEnd: Channel['onPeerVoiceEnd'] = null;
 
   private readonly secret = generateSecretKey();
   private readonly links: RelayLink[];
@@ -192,7 +206,20 @@ class RelayRoom implements Channel {
   private readonly assemblies = new Map<string, Assembly>();
   private readonly retiredTransfers = new Map<string, number>();
   private readonly output: Budget = { tokens: OUT_BURST, at: Date.now() };
+  private readonly bulkBudget: Budget = { tokens: BULK_BURST, at: Date.now() };
+  private readonly audioBudget: Budget = { tokens: AUDIO_BURST, at: Date.now() };
+  private readonly mediaPeers = new Set<string>();
+  private readonly audioSeen = new Map<string, number>();
+  private readonly voice = new RelayVoiceLink({
+    key: (id, text) => this.sendVoiceKey(id, text),
+    audio: (ids, text) => this.publishAudio(ids, text),
+    stream: (id, stream) => {
+      if (stream) this.onPeerStream?.(stream, id, { kind: 'voice' });
+      else this.onPeerVoiceEnd?.(id);
+    },
+  });
   private outbox: Outbound[] = [];
+  private bulkOutbox: Outbound[] = [];
   private deliveries: Delivery[] = [];
   private deliveryScheduled = false;
   private joinListener: Channel['onPeerJoin'] = null;
@@ -247,15 +274,56 @@ class RelayRoom implements Channel {
     const now = Date.now();
     const peer = this.peers.get(to);
     if (!peer || peer.expiresAt <= now) return;
-    const frames = encodeData(value);
+    const frames = encodeData(value, false);
     if (!frames || this.outbox.length + frames.length > MAX_OUTBOX) return;
     for (const text of frames) {
-      this.outbox.push({ peer, text, small: frames.length === 1, expiresAt: now + OUTBOX_TTL });
+      this.outbox.push({ peer, text, backup: frames.length === 1, expiresAt: now + OUTBOX_TTL });
     }
     this.flushOutbox(now);
   }
 
-  sendBlob(): void { /* Media and binary transfers are not supported. */ }
+  sendBlob(): void { /* Direct-room DataChannel frames are not used in this transport. */ }
+
+  sendBulk(value: unknown, to: string, isPending: () => boolean): boolean {
+    if (this.closed || !this.mediaPeers.has(to) || !isPending()) return false;
+    const now = Date.now();
+    const peer = this.peers.get(to);
+    if (!peer || peer.expiresAt <= now) return false;
+    const frames = encodeData(value, true);
+    if (!frames || this.bulkOutbox.length + frames.length > MAX_BULK_OUTBOX) return false;
+    const current = () => this.mediaPeers.has(to) && isPending();
+    for (const text of frames) {
+      this.bulkOutbox.push({ peer, text, backup: false, expiresAt: now + BULK_OUTBOX_TTL, isPending: current });
+    }
+    this.flushOutbox(now);
+    return true;
+  }
+
+  setRelayMediaPeer(peerId: string, allowed: boolean): void {
+    if (allowed) {
+      if (this.closed || !this.peers.has(peerId)) return;
+      this.mediaPeers.add(peerId);
+    } else {
+      this.mediaPeers.delete(peerId);
+      for (const key of this.assemblies.keys()) if (key.startsWith(`${peerId}:B`)) this.retireTransfer(key, Date.now());
+      this.bulkOutbox = this.bulkOutbox.filter((frame) => frame.peer.id !== peerId);
+      this.outbox = this.outbox.filter((frame) => !frame.isPending || frame.peer.id !== peerId);
+      this.deliveries = this.deliveries.filter((item) => !item.bulk || item.peer.id !== peerId);
+    }
+    this.voice.allow(peerId, allowed);
+  }
+
+  addVoiceStream(stream: MediaStream, peerId: string): void { this.voice.addTarget(stream, peerId); }
+  removeVoiceStream(peerId: string): void { this.voice.removeTarget(peerId); }
+  setMicMuted(): void { this.voice.resetCapture(); }
+
+  private sendVoiceKey(peerId: string, text: string): void {
+    const peer = this.peers.get(peerId);
+    const now = Date.now();
+    if (this.closed || !peer || peer.expiresAt <= now || !this.mediaPeers.has(peerId) || this.outbox.length >= MAX_OUTBOX) return;
+    this.outbox.push({ peer, text, backup: true, expiresAt: now + TICK * 4, isPending: () => this.mediaPeers.has(peerId) });
+    this.flushOutbox(now);
+  }
 
   leave(): void {
     if (this.closed) return;
@@ -265,7 +333,10 @@ class RelayRoom implements Channel {
     this.resolveSubscription = undefined;
     this.advertise('-', this.links, Date.now());
     for (const link of this.links) this.closeSocket(link, true);
-    this.joinListener = this.onPeerLeave = this.messageListener = this.onBlobMessage = this.onPeerStream = null;
+    this.joinListener = this.onPeerLeave = this.messageListener = this.onBlobMessage = this.onPeerStream = this.onPeerVoiceEnd = null;
+    this.voice.close();
+    this.mediaPeers.clear();
+    this.audioSeen.clear();
     for (const peer of this.peers.values()) peer.key.fill(0);
     this.peers.clear();
     this.departed.clear();
@@ -274,6 +345,7 @@ class RelayRoom implements Channel {
     this.assemblies.clear();
     this.retiredTransfers.clear();
     this.outbox = [];
+    this.bulkOutbox = [];
     this.deliveries = [];
     this.secret.fill(0);
     this.presenceKey.fill(0);
@@ -386,21 +458,31 @@ class RelayRoom implements Channel {
     if (type === 'EOSE') { this.ready(link, now); return; }
     if (type === 'CLOSED') { this.retry(link, now); return; }
     if (type !== 'EVENT') return;
-    refill(link.input, now, IN_BURST, IN_PER_MS);
-    if (link.input.tokens < 1) return;
-    link.input.tokens--;
     const event = readEvent(value, this.roomTag, this.selfId, now);
     if (!event) return;
     const data = event.tags.length === 2;
-    if (data && (this.seen.has(event.id) || this.early.has(event.id))) return;
+    const audio = data && event.tags[1]?.[0] === 'v';
+    const peer = this.peers.get(event.pubkey);
+    if (audio) {
+      if (!peer || peer.expiresAt <= now || event.created_at * 1000 < now - AUDIO_FRESH_MS ||
+          this.audioSeen.has(event.id) || !this.voice.canReceive(peer.id)) return;
+    } else if (data && (this.seen.has(event.id) || this.early.has(event.id))) return;
+    // Other recipients' packets and duplicates don't consume the signature budget.
+    refill(link.input, now, IN_BURST, IN_PER_MS);
+    if (link.input.tokens < 1) return;
+    link.input.tokens--;
     // JSON.parse produced a fresh object; verifyEvent's internal symbol cache
     // cannot be populated by the relay. Never trust a sender field in plaintext.
     try { if (!verifyEvent(event)) return; } catch { return; }
+    if (audio && peer) {
+      remember(this.audioSeen, event.id, now + AUDIO_FRESH_MS + FUTURE_SKEW, 384);
+      this.voice.receiveAudio(peer.id, event.content, now);
+      return;
+    }
     if (!data) {
       this.receivePresence(event, link, now);
       return;
     }
-    const peer = this.peers.get(event.pubkey);
     if (peer && peer.expiresAt > now) this.receiveData(peer, event, link, socket, now);
     else if (!this.departed.get(event.pubkey)?.terminal && this.early.size < MAX_EARLY &&
              [...this.early.values()].filter((frame) => frame.event.pubkey === event.pubkey).length < 4) {
@@ -474,13 +556,18 @@ class RelayRoom implements Channel {
         this.seen.has(event.id) || this.seen.size >= MAX_SEEN) return;
     let text: string;
     try { text = nip44.decrypt(event.content, peer.key); } catch { return; }
+    const kind = text[0];
+    const bulk = kind === 'I' || kind === 'B';
+    if ((bulk || kind === 'K') && !this.mediaPeers.has(peer.id)) return;
     this.seen.set(event.id, event.created_at * 1_000 + FRESH_FOR);
-    if (text[0] === 'D') {
+    if (kind === 'D' || kind === 'I') {
       const value = text.slice(1);
       const bytes = encoder.encode(value).length;
-      if (bytes > CHUNK_BYTES || !this.acceptJson(peer, value, bytes, now)) return;
-    } else if (text[0] === 'F') {
-      if (!this.acceptFragment(peer, text, now)) return;
+      if (bytes > CHUNK_BYTES || !this.acceptJson(peer, value, bytes, now, bulk)) return;
+    } else if (kind === 'F' || kind === 'B') {
+      if (!this.acceptFragment(peer, text, now, bulk)) return;
+    } else if (kind === 'K') {
+      this.voice.receiveKey(peer.id, text);
     } else return;
     if (link.socket === socket) {
       peer.routes.set(link, now + PEER_TTL);
@@ -488,7 +575,7 @@ class RelayRoom implements Channel {
     }
   }
 
-  private acceptFragment(peer: Peer, text: string, now: number): boolean {
+  private acceptFragment(peer: Peer, text: string, now: number, bulk: boolean): boolean {
     const header = text.slice(1, FRAGMENT_HEADER);
     if (!/^[0-9a-f]{36}$/.test(header)) return false;
     const index = Number.parseInt(header.slice(32, 34), 16);
@@ -497,7 +584,7 @@ class RelayRoom implements Channel {
     const bytes = encoder.encode(part).length;
     if (count < 2 || count > MAX_CHUNKS || index >= count || bytes === 0 || bytes > CHUNK_BYTES) return false;
     const prefix = `${peer.id}:`;
-    const key = `${prefix}${header.slice(0, 32)}`;
+    const key = `${prefix}${text[0]}${header.slice(0, 32)}`;
     if (this.retiredTransfers.has(key)) return false;
     let assembly = this.assemblies.get(key);
     if (!assembly) {
@@ -518,7 +605,7 @@ class RelayRoom implements Channel {
     if (assembly.pieces.size === count) {
       this.retireTransfer(key, now);
       const json = Array.from({ length: count }, (_, i) => assembly.pieces.get(i)).join('');
-      return this.acceptJson(peer, json, assembly.bytes, now);
+      return this.acceptJson(peer, json, assembly.bytes, now, bulk);
     }
     return true;
   }
@@ -528,12 +615,12 @@ class RelayRoom implements Channel {
     remember(this.retiredTransfers, key, now + DEDUPE_TTL, MAX_RETIRED_TRANSFERS);
   }
 
-  private acceptJson(peer: Peer, json: string, bytes: number, now: number): boolean {
+  private acceptJson(peer: Peer, json: string, bytes: number, now: number, bulk: boolean): boolean {
     let value: unknown;
     try { value = JSON.parse(json); } catch { return false; }
     if (this.deliveries.length < MAX_DELIVERIES &&
         this.deliveries.reduce((sum, item) => sum + item.bytes, 0) + bytes <= MAX_DELIVERY_BYTES) {
-      this.deliveries.push({ peer, value, bytes, expiresAt: now + EARLY_TTL });
+      this.deliveries.push({ peer, value, bytes, expiresAt: now + EARLY_TTL, bulk });
       this.scheduleDelivery();
     }
     return true;
@@ -569,6 +656,7 @@ class RelayRoom implements Channel {
 
   private removePeer(peer: Peer, now: number, terminal: boolean): void {
     this.peers.delete(peer.id);
+    this.setRelayMediaPeer(peer.id, false);
     this.recordDeparture(peer.id, now, terminal);
     peer.key.fill(0);
     for (const key of this.assemblies.keys()) if (key.startsWith(`${peer.id}:`)) this.retireTransfer(key, now);
@@ -577,15 +665,52 @@ class RelayRoom implements Channel {
     this.onPeerLeave?.(peer.id);
   }
 
+  private hasRoute(peer: Peer, link: RelayLink, now: number): boolean {
+    return (peer.routes.get(link) ?? 0) > now && link.readyAt !== null && link.writeRetryAt <= now &&
+      link.socket?.readyState === OPEN && link.socket.bufferedAmount + MAX_WIRE <= MAX_BUFFERED;
+  }
+
+  private publishAudio(peerIds: Iterable<string>, content: string): void {
+    if (this.closed) return;
+    const now = Date.now();
+    refill(this.audioBudget, now, AUDIO_BURST, AUDIO_PER_MS);
+    if (this.audioBudget.tokens < 1) return;
+    const targets = [...peerIds].map((id) => this.peers.get(id)).filter((peer): peer is Peer =>
+      !!peer && peer.expiresAt > now && this.mediaPeers.has(peer.id));
+    const routes = this.links.map((link) => ({ link, peers: targets.filter((peer) => this.hasRoute(peer, link, now)) }))
+      .filter((route) => route.peers.length);
+    if (!routes.length) return;
+    const event = this.sign(content, [['t', this.roomTag], ['v', '1']], Math.floor(now / 1000));
+    const wire = JSON.stringify(['EVENT', event]);
+    const reached = new Set<Peer>();
+    while (routes.length && reached.size < targets.length && this.audioBudget.tokens >= 1) {
+      // Usually all listeners share one relay; only add a route for uncovered listeners.
+      routes.sort((a, b) => b.peers.length - a.peers.length || Number(b.link.writesOk) - Number(a.link.writesOk));
+      const { link, peers } = routes.shift()!;
+      this.audioBudget.tokens--;
+      if (!this.publish(link, event, wire, now)) continue;
+      for (const peer of peers) reached.add(peer);
+      for (const route of routes) route.peers = route.peers.filter((peer) => !reached.has(peer));
+      if (routes.every((route) => !route.peers.length)) break;
+    }
+  }
+
   private flushOutbox(now: number): void {
-    if (!this.outbox.length) return;
+    if (!this.outbox.length && !this.bulkOutbox.length) return;
     refill(this.output, now, OUT_BURST, OUT_PER_MS);
-    this.outbox = this.outbox.filter((frame) => frame.expiresAt > now && frame.peer.expiresAt > now);
-    for (let i = 0; i < this.outbox.length && this.output.tokens >= 1;) {
-      const frame = this.outbox[i]!;
+    refill(this.bulkBudget, now, BULK_BURST, BULK_PER_MS);
+    const alive = (frame: Outbound) => frame.expiresAt > now && frame.peer.expiresAt > now && (frame.isPending?.() ?? true);
+    this.outbox = this.outbox.filter(alive);
+    this.bulkOutbox = this.bulkOutbox.filter(alive);
+    this.flushFrames(this.outbox, now);
+    this.flushFrames(this.bulkOutbox, now, this.bulkBudget);
+  }
+
+  private flushFrames(frames: Outbound[], now: number, extra?: Budget): void {
+    for (let i = 0; i < frames.length && this.output.tokens >= 1 && (!extra || extra.tokens >= 1);) {
+      const frame = frames[i]!;
       const { peer } = frame;
-      const routes = this.links.filter((link) => (peer.routes.get(link) ?? 0) > now && link.readyAt !== null &&
-        link.writeRetryAt <= now && link.socket?.readyState === OPEN && link.socket.bufferedAmount + MAX_WIRE <= MAX_BUFFERED);
+      const routes = this.links.filter((link) => this.hasRoute(peer, link, now));
       routes.sort((a, b) => Number(b.writesOk) - Number(a.writesOk));
       if (!routes.length) { i++; continue; }
       const content = nip44.encrypt(frame.text, peer.key);
@@ -593,14 +718,14 @@ class RelayRoom implements Channel {
       const wire = JSON.stringify(['EVENT', event]);
       let sent = false;
       let attempts = 0;
-      // Small messages can use a backup route; a large transfer does not fan out.
       for (const link of routes) {
-        if (this.output.tokens < 1 || attempts >= 2 || (sent && !frame.small)) break;
+        if (this.output.tokens < 1 || (extra && extra.tokens < 1) || attempts >= 2 || (sent && !frame.backup)) break;
         attempts++;
         this.output.tokens--;
+        if (extra) extra.tokens--;
         sent = this.publish(link, event, wire, now) || sent;
       }
-      if (sent) this.outbox.splice(i, 1);
+      if (sent) frames.splice(i, 1);
       else i++;
     }
   }
@@ -625,10 +750,12 @@ class RelayRoom implements Channel {
     }
     for (const [peer, record] of this.departed) if (record.at + PEER_TTL <= now) this.departed.delete(peer);
     for (const [id, expires] of this.seen) if (expires < now) this.seen.delete(id);
+    for (const [id, expires] of this.audioSeen) if (expires <= now) this.audioSeen.delete(id);
     for (const [id, frame] of this.early) if (frame.expiresAt <= now) this.early.delete(id);
     for (const [id, assembly] of this.assemblies) if (assembly.expiresAt <= now) this.retireTransfer(id, now);
     for (const [id, expires] of this.retiredTransfers) if (expires <= now) this.retiredTransfers.delete(id);
     this.deliveries = this.deliveries.filter((item) => item.expiresAt > now);
+    this.voice.tick(now);
     this.flushOutbox(now);
   }
 }

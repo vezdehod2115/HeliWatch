@@ -10,6 +10,7 @@ import {
   type PlaybackSample,
   type RoomMode,
 } from './protocol';
+import { sha256Hex } from './blobs';
 import { createIdentity, signEnvelope } from './identity';
 import { RoomClient, type RoomEvent } from './room';
 import type { Channel } from './transport';
@@ -111,6 +112,21 @@ class FakeChannel implements Channel {
     other.peers.delete(this.selfId);
     this.onPeerLeave?.(other.selfId);
     other.onPeerLeave?.(this.selfId);
+  }
+}
+
+class FakeRelayChannel extends FakeChannel {
+  readonly allowed = new Set<string>();
+
+  setRelayMediaPeer(peerId: string, allowed: boolean): void {
+    if (allowed) this.allowed.add(peerId);
+    else this.allowed.delete(peerId);
+  }
+
+  sendBulk(data: unknown, to: string, isPending: () => boolean): boolean {
+    if (!this.allowed.has(to) || !isPending()) return false;
+    this.send(data, to);
+    return true;
   }
 }
 
@@ -833,6 +849,8 @@ describe('RoomClient: фото и голос', () => {
 
 interface Stage6HostConfig {
   relay?: boolean;
+  legacyRelayGuest?: boolean;
+  hostAvatarHash?: string;
   hostMode?: RoomMode;
   hostTitle?: string;
   hostLimit?: number;
@@ -857,8 +875,9 @@ async function stage6Pair(config: Stage6HostConfig = {}): Promise<{
   const code = config.relay ? generateRelayRoomCode() : generateRoomCode(new Uint8Array([7, 1, 2, 3, 4, 5]));
   const hostIdentity = await createIdentity();
   const guestIdentity = await createIdentity();
-  const hostChannel = new FakeChannel('peer-host');
-  const guestChannel = new FakeChannel('peer-guest');
+  const hostChannel = config.relay ? new FakeRelayChannel('peer-host') : new FakeChannel('peer-host');
+  const guestChannel = config.relay && !config.legacyRelayGuest
+    ? new FakeRelayChannel('peer-guest') : new FakeChannel('peer-guest');
   const hostEvents: RoomEvent[] = [];
   const guestEvents: RoomEvent[] = [];
 
@@ -867,7 +886,7 @@ async function stage6Pair(config: Stage6HostConfig = {}): Promise<{
     role: 'host',
     mode: config.hostMode ?? 'site',
     identity: hostIdentity,
-    profile: profile('Хост'),
+    profile: { ...profile('Хост'), avatarHash: config.hostAvatarHash },
     connect: async () => hostChannel,
     onEvent: (event) => hostEvents.push(event),
     autoTimers: false,
@@ -940,6 +959,69 @@ async function addStage6Guest(
 }
 
 describe('RoomClient: режим через реле', () => {
+  it('после допуска получает подтверждение фото, проверяет аватар и подключает микрофон', async () => {
+    const bytes = new Uint8Array(12 * 1024).fill(17);
+    const avatarHash = await sha256Hex(bytes);
+    const { host, guest, hostChannel, guestChannel, guestEvents } = await stage6Pair({
+      relay: true, hostKnock: true, hostAvatarHash: avatarHash,
+    });
+    const track = { enabled: true } as MediaStreamTrack;
+    const mic = { getAudioTracks: () => [track], getVideoTracks: () => [] } as unknown as MediaStream;
+    host.attachVoice(mic);
+    const wire = vi.spyOn(hostChannel as FakeRelayChannel, 'sendBulk');
+    expect((await host.sendImage({ bytes, mime: 'image/jpeg', w: 128, h: 128 },
+      { scope: 'avatar', to: guestChannel.selfId }).done).ok).toBe(false);
+    guestChannel.onPeerStream?.(mic, hostChannel.selfId, { kind: 'voice' });
+    expect(wire).not.toHaveBeenCalled();
+    expect(hostChannel.streamCalls).toHaveLength(0);
+    expect(guestEvents.some((event) => event.type === 'voice-stream')).toBe(false);
+
+    expect(host.acceptJoin(guest.selfUserId)).toBe(true);
+    await settle(host, guest);
+    expect(hostChannel.streamCalls).toEqual([guestChannel.selfId]);
+    expect(guest.memberList.find((member) => member.userId === host.selfUserId)?.avatarHash).toBe(avatarHash);
+    const avatar = host.sendImage({ bytes, mime: 'image/jpeg', w: 128, h: 128 },
+      { scope: 'avatar', to: guestChannel.selfId });
+    expect((await avatar.done).ok).toBe(true);
+    const photo = host.sendImage({ bytes, mime: 'image/jpeg', w: 640, h: 360 });
+    expect((await photo.done).ok).toBe(true);
+    expect(guestEvents).toContainEqual(expect.objectContaining({
+      type: 'image', scope: 'avatar', id: avatar.id, from: host.selfUserId, bytes,
+    }));
+    expect(guestEvents).toContainEqual(expect.objectContaining({
+      type: 'image', scope: 'chat', id: photo.id, from: host.selfUserId, bytes,
+    }));
+    expect(hostChannel.receivedBlobs).toHaveLength(0);
+    expect(guestChannel.receivedBlobs).toHaveLength(0);
+
+    const transfer = wire.mock.calls[0]![0] as Envelope<{ id: string; sha256: string }>;
+    // Новый транспортный конверт с тем же фото при потере квитанции не дублируется.
+    hostChannel.send({ ...transfer, id: `${transfer.id}-retry` }, guestChannel.selfId);
+    // Аватар не может подменить хеш из согласованного профиля.
+    hostChannel.send({ ...transfer, id: `${transfer.id}-spoof`, d: { ...transfer.d,
+      id: `${transfer.d.id}-spoof`, sha256: '0'.repeat(64) } }, guestChannel.selfId);
+    await settle(host, guest);
+    expect(guestEvents.filter((event) => event.type === 'image')).toHaveLength(2);
+    expect(host.kick(guest.selfUserId)).toBe(true);
+    expect((hostChannel as FakeRelayChannel).allowed.has(guestChannel.selfId)).toBe(false);
+    expect(hostChannel.removedVoicePeers).toContain(guestChannel.selfId);
+    await settle(host, guest);
+    expect(guestEvents).toContainEqual(expect.objectContaining({ type: 'kicked', reason: 'kicked' }));
+  });
+
+  it('позволяет старому клиенту подключиться, но не отправляет ему несовместимое медиа', async () => {
+    const { host, guest, guestChannel, guestEvents } = await stage6Pair({ relay: true, legacyRelayGuest: true });
+    expect(guest.phase).toBe('joined');
+    const result = await host.sendImage({ bytes: new Uint8Array(120), mime: 'image/jpeg', w: 128, h: 128 }).done;
+    expect(result.error).toContain('обновить HeliWatch');
+    expect(host.sendChat('совместимый текст')).not.toBeNull();
+    await settle(host, guest);
+    expect(guestChannel.receivedBlobs).toHaveLength(0);
+    expect(guestEvents).toContainEqual(expect.objectContaining({
+      type: 'chat', message: expect.objectContaining({ text: 'совместимый текст' }),
+    }));
+  });
+
   it('по R-коду использует только реле и направляет данные только допущенным', async () => {
     let now = Date.now();
     const { code, host, guest, hostChannel, guestChannel, guestEvents } = await stage6Pair({

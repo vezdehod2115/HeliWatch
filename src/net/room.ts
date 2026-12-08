@@ -106,6 +106,7 @@ import {
   type ImageTransferInfo,
   type SendImageResult,
 } from './blobs';
+import { isRelayImage, readRelayImage, RELAY_MEDIA_VERSION, RelayImageSender } from './relayImages';
 import { STRATEGIES, type StrategyId } from './trystero';
 
 type RoomStrategyId = StrategyId | 'relay';
@@ -189,6 +190,7 @@ export type RoomEvent =
     }
   | { type: 'image-error'; id: string; reason: string; scope?: ImageScope }
   | { type: 'voice-stream'; peerId: string; userId: string | null; stream: MediaStream }
+  | { type: 'voice-ended'; peerId: string }
   | {
       type: 'screen-stream';
       peerId: string;
@@ -242,6 +244,7 @@ interface PeerAuth {
   pending?: boolean;
   /** `peer-ready` уже отправлен: не дублируем при повторных welcome. */
   readyNotified?: boolean;
+  relayMedia?: boolean;
   profile?: ProfilePayload;
   joinedAt?: number;
   limiter: CommandRateLimiter;
@@ -394,6 +397,7 @@ export class RoomClient {
   /** Отменённые пользователем исходящие фото. */
   private readonly cancelledImages = new Set<string>();
   private readonly images: ImageReceiver;
+  private readonly relayImages = new RelayImageSender();
   /** Исходящий стрим файла хоста: переживает реконнект, как и микрофон. */
   private screenStream: MediaStream | null = null;
   /** Последний stream-start: его получает и поздно подключившийся зритель. */
@@ -576,6 +580,7 @@ export class RoomClient {
     if (this.stopped) {
       return;
     }
+    if (this.voiceStream) this.detachVoice(this.voiceStream);
     this.stopped = true;
     this.clearTimers();
     if (this.channelValue && this.phaseValue !== 'closed' && this.phaseValue !== 'error') {
@@ -820,7 +825,8 @@ export class RoomClient {
     }
     const member = this.members.get(userId);
     if (!member) return false;
-    void this.sendSigned(type, payload);
+    // Revoke media immediately, but still send the signed notice to the excluded user.
+    void this.sendSigned(type, payload, undefined, this.relayRoom ? member.peerId : undefined);
     this.members.delete(userId);
     this.peers.delete(member.peerId);
     this.clearPeerMedia(member.peerId, true);
@@ -1040,14 +1046,8 @@ export class RoomClient {
     } = {},
   ): { id: string; cancel: () => void; done: Promise<SendImageResult> } {
     const id = createUlid(this.now());
-    if (this.relayRoom || !this.canPublish()) {
-      return {
-        id,
-        cancel: () => undefined,
-        done: Promise.resolve({ ok: false, cancelled: false, chunks: 0,
-          error: this.relayRoom ? 'Фото доступны в прямой комнате' : 'Комната не готова' }),
-      };
-    }
+    if (!this.canPublish()) return this.rejectImage(id, 'Комната не готова');
+    if (this.relayRoom) return this.sendRelayImage(id, input, handlers);
     const done = sendImage({
       transport: this.blobTransport(),
       id,
@@ -1075,9 +1075,41 @@ export class RoomClient {
     };
   }
 
+  private rejectImage(id: string, error: string) {
+    return {
+      id,
+      cancel: () => undefined,
+      done: Promise.resolve({ ok: false, cancelled: false, chunks: 0, error }),
+    };
+  }
+
+  private sendRelayImage(
+    id: string,
+    photo: { bytes: Uint8Array; mime: string; w: number; h: number },
+    handlers: { onProgress?: (sent: number, total: number) => void; scope?: ImageScope; to?: string },
+  ) {
+    const channel = this.channelValue;
+    if (!channel?.sendBulk) return this.rejectImage(id, 'Передача фото через реле недоступна');
+    const peers = [...this.peers.values()].filter((peer) => peer.readyNotified && (!handlers.to || peer.peerId === handlers.to));
+    if (handlers.to && !peers.length) return this.rejectImage(id, 'Получатель не в комнате');
+    if (peers.some((peer) => !peer.relayMedia)) {
+      return this.rejectImage(id, 'Для фото через реле участникам нужно обновить HeliWatch');
+    }
+    const done = this.relayImages.send({
+      id, photo, scope: handlers.scope ?? 'chat', recipients: peers.map((peer) => peer.peerId),
+      isCurrent: (peerId) => this.channelValue === channel && this.canPublish() &&
+        this.peers.get(peerId)?.readyNotified === true,
+      send: (peerId, payload, isPending) => channel.sendBulk!(createEnvelope('relay-image', payload,
+        this.selfUserId, this.code, { to: peerId, now: this.now() }), peerId, isPending),
+      onProgress: handlers.onProgress,
+    });
+    return { id, done, cancel: () => this.relayImages.cancel(id) };
+  }
+
   /** Отменить своё исходящее фото (кнопка «Отмена» в интерфейсе). */
   cancelImage(id: string): void {
-    this.cancelledImages.add(id);
+    if (this.relayRoom) this.relayImages.cancel(id);
+    else this.cancelledImages.add(id);
   }
 
   // ---------- Друзья и личные сообщения (этап 7) ----------
@@ -1156,14 +1188,16 @@ export class RoomClient {
    * mute/unmute идут через replaceTrack и не требуют renegotiation.
    */
   attachVoice(stream: MediaStream): void {
-    if (this.stopped || this.relayRoom || this.voiceStream === stream) return;
+    if (this.stopped || this.voiceStream === stream) return;
     const tracks = stream.getAudioTracks();
     if (tracks.length === 0) return;
     if (this.voiceStream) this.detachVoice(this.voiceStream);
     this.voiceStream = stream;
     for (const track of tracks) track.enabled = !this.micMutedValue;
     for (const peer of this.peers.values()) {
-      if (peer.readyNotified) this.channelValue?.addVoiceStream?.(stream, peer.peerId);
+      if (peer.readyNotified && (!this.relayRoom || peer.relayMedia)) {
+        this.channelValue?.addVoiceStream?.(stream, peer.peerId);
+      }
     }
   }
 
@@ -1264,9 +1298,13 @@ export class RoomClient {
           console.warn('[heliwatch] ошибка приёма чанка фото', error);
         });
     };
+    channel.onPeerVoiceEnd = (peerId) => {
+      if (current() && this.peers.get(peerId)?.readyNotified) this.emit({ type: 'voice-ended', peerId });
+    };
     channel.onPeerStream = (stream, peerId, metadata) => {
       if (!current()) return;
       const peer = this.peers.get(peerId);
+      if (this.relayRoom && (!peer?.readyNotified || !peer.relayMedia)) return;
       if (!peer && !channel.knownPeers().includes(peerId)) return;
       const meta = isRecord(metadata) ? metadata : null;
       const hasVideo = stream.getVideoTracks().length > 0;
@@ -1305,6 +1343,7 @@ export class RoomClient {
       channel.onMessage = null;
       channel.onBlobMessage = null;
       channel.onPeerStream = null;
+      channel.onPeerVoiceEnd = null;
       channel.leave();
     }
   }
@@ -1408,6 +1447,7 @@ export class RoomClient {
     const peers = [...this.peers.values()];
     const changed = this.channelValue !== null || peers.length > 0 || this.members.size > 0;
     this.disposeChannel();
+    this.relayImages.reset();
     this.queue = Promise.resolve();
     this.signedSends = Promise.resolve();
     this.peers.clear();
@@ -1555,6 +1595,14 @@ export class RoomClient {
           this.emit({ type: 'dm-outbox-sync', from: raw.from, ids: raw.d.ids });
         }
         return;
+      case 'relay-image':
+        if (this.relayRoom && peer.readyNotified && peer.relayMedia) await this.handleRelayImage(raw.d, peer);
+        return;
+      case 'relay-image-ack':
+        if (this.relayRoom && peer.readyNotified && peer.relayMedia && isImageEndPayload(raw.d)) {
+          this.relayImages.acknowledge(raw.d.id, peer.peerId);
+        }
+        return;
       case 'image-start':
         if (!this.relayRoom && this.peerSocialAllowed(peer)) {
           this.images.start(peer.peerId, raw.d);
@@ -1588,6 +1636,27 @@ export class RoomClient {
         // Остальные типы протокола появятся на следующих этапах.
         return;
     }
+  }
+
+  private async handleRelayImage(raw: unknown, peer: PeerAuth): Promise<void> {
+    if (!peer.userId || !isRelayImage(raw)) return;
+    const member = this.members.get(peer.userId);
+    if (raw.scope === 'avatar' && (raw.sha256 !== (member?.avatarHash ?? peer.profile?.avatarHash) ||
+        raw.w !== 128 || raw.h !== 128 || raw.mime !== 'image/jpeg')) return;
+    const receipt = () => this.send('relay-image-ack', { id: raw.id }, peer.peerId);
+    const key = `relay-image:${peer.peerId}:${raw.id}`;
+    // A lost receipt should not duplicate the photo or replace its first verified payload.
+    if (this.seenIds.has(key)) return receipt();
+    if (!this.peerSocialAllowed(peer)) return;
+    const bytes = await readRelayImage(raw);
+    if (!bytes || !this.isCurrentPeer(peer) || !peer.readyNotified) return;
+    this.rememberId(key);
+    receipt();
+    this.emit({
+      type: 'image', id: raw.id, from: peer.userId, name: member?.name ?? peer.profile?.name ?? 'Друг',
+      color: member?.color ?? peer.profile?.color ?? '#6ff0c4', mime: raw.mime, w: raw.w, h: raw.h,
+      ts: this.now(), bytes, scope: raw.scope,
+    });
   }
 
   private handleChat(
@@ -1654,9 +1723,12 @@ export class RoomClient {
     const peer = this.peers.get(peerId);
     if (!peer?.userId || !peer.pub || !peer.joined || peer.readyNotified || !this.canPublish()) return;
     peer.readyNotified = true;
+    if (peer.relayMedia) this.channelValue?.setRelayMediaPeer?.(peerId, true);
     this.emit({ type: 'peer-ready', peerId, userId: peer.userId });
-    if (!this.isCurrentPeer(peer)) return;
-    if (this.voiceStream) this.channelValue?.addVoiceStream?.(this.voiceStream, peerId);
+    if (!this.isCurrentPeer(peer) || !peer.readyNotified) return;
+    if (this.voiceStream && (!this.relayRoom || peer.relayMedia)) {
+      this.channelValue?.addVoiceStream?.(this.voiceStream, peerId);
+    }
     if (this.selfIsHost && this.meta.mode === 'stream' && this.screenStream) {
       this.channelValue?.addScreenStream?.(this.screenStream, peerId);
     }
@@ -1795,7 +1867,7 @@ export class RoomClient {
     const peer = this.peers.get(peerId);
     this.peers.delete(peerId);
     this.cancelJoinRequest(peerId);
-    this.clearPeerMedia(peerId);
+    this.clearPeerMedia(peerId, true);
     if (!peer) return;
     const userId = peer.userId;
     const wasHost = !this.selfIsHost && this.isHostPeer(peer);
@@ -1834,6 +1906,8 @@ export class RoomClient {
     this.pendingVoice.delete(peerId);
     this.pendingScreens.delete(peerId);
     if (revoke) {
+      this.channelValue?.setRelayMediaPeer?.(peerId, false);
+      this.relayImages.removePeer(peerId);
       this.channelValue?.removeVoiceStream?.(peerId);
       if (this.screenStream) this.channelValue?.removeScreenStream?.(this.screenStream, peerId);
     }
@@ -1853,6 +1927,7 @@ export class RoomClient {
     peer.pub = data.pub;
     peer.remoteNonce = data.nonce;
     peer.profile = profile;
+    peer.relayMedia = this.relayRoom && data.relayMedia === RELAY_MEDIA_VERSION;
     // Повторяем свой nonce только по запросу: старые клиенты не получают
     // лишний hello и не отправляют второе подписанное join.
     if (data.requestReply === true) this.sendHello(peer, false);
@@ -1890,6 +1965,7 @@ export class RoomClient {
       profile: this.profile,
       ver: PROTOCOL_VERSION,
       ...(requestReply ? { requestReply } : {}),
+      ...(this.relayRoom && this.channelValue?.sendBulk ? { relayMedia: RELAY_MEDIA_VERSION } : {}),
     };
     this.send('hello', data, peer.peerId);
   }
@@ -2563,7 +2639,7 @@ export class RoomClient {
     };
   }
 
-  private sendSigned(type: string, data: unknown, to?: string): Promise<boolean> {
+  private sendSigned(type: string, data: unknown, to?: string, excludedPeerId?: string): Promise<boolean> {
     const channel = this.channelValue;
     const peer = to ? this.peers.get(to) : undefined;
     if (!channel || this.stopped || (to && !peer)) return Promise.resolve(false);
@@ -2577,6 +2653,7 @@ export class RoomClient {
         envelope.sig = await signEnvelope(envelope, this.identity.privateJwk);
         if (!current()) return false;
         this.sendOnChannel(envelope, to);
+        if (excludedPeerId) channel.send(envelope, excludedPeerId);
         return true;
       } catch (error) {
         if (current()) this.emit({

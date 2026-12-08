@@ -223,14 +223,13 @@ export function ModerationPanel({
                 Сохранить
               </button>
             </div>
-            <div className="hw-create-row">
+            <label className="hw-create-row">
               <span>Участников</span>
               <select
                 className="hw-field"
                 value={limit}
                 disabled={mode === 'stream'}
                 onChange={(event) => onMeta({ limit: Number(event.target.value) })}
-                aria-label="Лимит участников"
               >
                 {[ROOM_LIMIT_MIN, 3, 4, 5, ROOM_LIMIT_MAX].map((value) => (
                   <option key={value} value={value}>
@@ -238,7 +237,7 @@ export function ModerationPanel({
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
             <div className="hw-toggles">
               <button
                 type="button"

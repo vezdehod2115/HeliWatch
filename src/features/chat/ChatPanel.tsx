@@ -268,7 +268,7 @@ export function ChatPanel({
           onClick={() => fileRef.current?.click()}
           disabled={!canSend || !onPhoto}
           aria-label="Отправить фото"
-          title={onPhoto ? 'Фото до 2 МБ' : 'Фото доступны в прямой комнате'}
+          title="Прикрепить фото"
         >
           <Icon name="photo" size={20} />
         </button>

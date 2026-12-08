@@ -78,10 +78,10 @@ function canvasToBytes(canvas: HTMLCanvasElement, mime: ImageMime, quality: numb
 }
 
 /**
- * Сжать выбранное фото. Пробуем JPEG 0.8 → 0.7 → 0.6 → уменьшение до 960 px.
- * Если файл не изображение или итог больше 2 МБ — понятная ошибка.
+ * Сжать выбранное фото. В комнате через реле используем более строгий размер,
+ * чтобы вложение успевало пройти через небольшие WSS-события и не задерживало чат.
  */
-export async function prepareImage(file: File): Promise<PreparedImage> {
+export async function prepareImage(file: File, maxBytes = IMAGE_MAX_BYTES): Promise<PreparedImage> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Это не изображение');
   }
@@ -89,12 +89,21 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
     throw new Error('Файл больше 24 МБ — выберите фото поменьше');
   }
   const bitmap = await loadBitmap(file);
-  const attempts: Array<{ side: number; quality: number }> = [
-    { side: IMAGE_MAX_SIDE, quality: IMAGE_QUALITY },
-    { side: IMAGE_MAX_SIDE, quality: 0.7 },
-    { side: 960, quality: 0.65 },
-    { side: 720, quality: 0.6 },
-  ];
+  const attempts = maxBytes < IMAGE_MAX_BYTES
+    ? [
+        { side: 896, quality: 0.75 },
+        { side: 720, quality: 0.7 },
+        { side: 640, quality: 0.64 },
+        { side: 480, quality: 0.58 },
+        { side: 320, quality: 0.5 },
+        { side: 192, quality: 0.42 },
+      ]
+    : [
+        { side: IMAGE_MAX_SIDE, quality: IMAGE_QUALITY },
+        { side: IMAGE_MAX_SIDE, quality: 0.7 },
+        { side: 960, quality: 0.65 },
+        { side: 720, quality: 0.6 },
+      ];
 
   try {
     for (const attempt of attempts) {
@@ -109,7 +118,7 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
       context.imageSmoothingQuality = 'high';
       context.drawImage(bitmap as unknown as CanvasImageSource, 0, 0, size.w, size.h);
       const blob = await canvasToBytes(canvas, 'image/jpeg', attempt.quality);
-      if (blob.size <= IMAGE_MAX_BYTES) {
+      if (blob.size <= maxBytes) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         return {
           bytes,
@@ -124,7 +133,9 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
     bitmap.close?.();
   }
 
-  throw new Error('Не удалось ужать фото до 2 МБ — выберите кадр поменьше');
+  throw new Error(maxBytes < IMAGE_MAX_BYTES
+    ? 'Фото слишком большое для реле — выберите кадр поменьше'
+    : 'Не удалось ужать фото до 2 МБ — выберите кадр поменьше');
 }
 
 /** Миниатюра 256 px для превью и (в будущем) истории (§4.7). */
