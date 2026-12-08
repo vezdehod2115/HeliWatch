@@ -139,6 +139,13 @@ describe('sessionPayload', () => {
     expect(otherMessage).not.toBe(first);
   });
 
+  it('смена источника с тем же названием обновляет медиасессию, удаление очищает ключ', () => {
+    const first = sessionPayload({ ...base, mediaKey: 'blob:first', position: 10 });
+    const second = sessionPayload({ ...base, mediaKey: 'blob:second', position: 10 });
+    expect(sessionSignature(second)).not.toBe(sessionSignature(first));
+    expect(sessionPayload({ ...base, mediaKey: 'blob:first', hasMedia: false }).mediaKey).toBe('');
+  });
+
   it('не пропускает отрицательные размеры кадра', () => {
     const payload = sessionPayload({ ...base, videoWidth: -10, videoHeight: -5 });
     expect(payload.videoWidth).toBe(0);

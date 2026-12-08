@@ -934,6 +934,9 @@
       return true;
     },
     setPip: setPipMode,
+    prepareBackgroundPlayback: function () {
+      if (pipPlayback && !state.browsing) pipPlayback.prepareBackground(state.video);
+    },
     preparePipPlayback: function () {
       if (pipPlayback && !state.browsing) pipPlayback.prepare(state.video);
     },

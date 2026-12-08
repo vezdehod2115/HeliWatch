@@ -52,21 +52,23 @@ class SessionService : Service() {
 
   private fun refresh(retryMicrophone: Boolean = false) {
     val roomId = SessionState.roomId ?: return
+    SessionArtwork.syncSession()
     try {
       val showMic = HeliWatchPermissions.hasAudio(this)
       val title = SessionState.mediaTitle()
       val subtitle = "Комната ${SessionState.code} · ${SessionState.modeLabel()}"
+      val artwork = SessionArtwork.snapshot(roomId)
       if (media?.roomId != roomId || !SessionState.hasMedia) closeMedia()
       if (SessionState.hasMedia) {
         val session = media ?: MediaSessionBridge(this, roomId).also { media = it }
-        session.publish(title, subtitle, showMic)
+        session.publish(title, subtitle, showMic, artwork)
       }
       val actions = buildList {
         if (SessionState.canControl) add(RoomAction.playback(SessionState.playing))
         if (showMic) add(RoomAction.microphone(SessionState.micOn))
         add(RoomAction.leave)
       }
-      val ui = SessionNotification.Ui(roomId, title, subtitle, SessionState.micOn, actions, media?.token)
+      val ui = SessionNotification.Ui(roomId, title, subtitle, SessionState.micOn, actions, media?.token, artwork)
       val id = if (ui.token != null) SessionNotification.NOTIFICATION_ID else VOICE_NOTIFICATION_ID
       val mediaType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -120,7 +122,9 @@ class SessionService : Service() {
   }
 
   private fun clear() {
+    val roomId = media?.roomId
     closeMedia()
+    if (roomId != null) SessionArtwork.clear(roomId)
     releaseWakeLock()
     if (notificationId != null) {
       runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -182,8 +186,15 @@ class SessionService : Service() {
     val hasMicrophoneType: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
       ((instance?.foregroundType ?: 0) and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE != 0)
 
+    /** A frame must only update an existing service, never initiate/retry a foreground start. */
+    internal fun onArtworkChanged(roomId: String) {
+      if (!SessionState.isCurrent(roomId) || !SessionState.hasMedia) return
+      instance?.takeIf { it.media?.roomId == roomId }?.refresh()
+    }
+
     /** Update in place; only an activity visible to the user may initiate a new FGS. */
     fun sync(context: Context, retry: Boolean = false): String? {
+      SessionArtwork.syncSession()
       val roomId = SessionState.roomId
       if (!SessionState.needsService || roomId == null) {
         failedRoom = null

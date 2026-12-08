@@ -362,6 +362,8 @@ export function RoomScreen({
         : mode === 'stream'
           ? streamInfoRef.current?.fileName ?? state.playback?.src.fileName ?? file?.name
           : file?.name,
+      mediaKey: mode === 'site' ? `${status.url}|${siteVideo.src}`
+        : streamGuest ? remoteStream?.id : local?.video()?.currentSrc,
       mode,
       roomActive: true, // Снимок отправляется только для открытой сессии, в том числе при переподключении.
       hasMedia,

@@ -126,6 +126,8 @@ export function formatPipUptime(ms: number): string {
 export interface SessionPayloadInput {
   code: string;
   title?: string;
+  /** Identifies this media instance so Android never reuses the previous clip artwork. */
+  mediaKey?: string;
   mode: RoomMode;
   roomActive: boolean;
   playing: boolean;
@@ -149,6 +151,7 @@ export interface SessionPayloadInput {
 export interface SessionPayload {
   code: string;
   title: string;
+  mediaKey: string;
   mode: RoomMode;
   roomActive: boolean;
   playing: boolean;
@@ -183,6 +186,7 @@ export function sessionPayload(input: SessionPayloadInput): SessionPayload {
   return {
     code: input.code,
     title: (input.title ?? '').slice(0, 80),
+    mediaKey: hasMedia ? (input.mediaKey ?? '').slice(0, 4096) : '',
     mode: input.mode,
     roomActive: input.roomActive,
     playing: hasMedia && input.playing,
@@ -215,6 +219,7 @@ export function sessionSignature(payload: SessionPayload): string {
   return [
     payload.code,
     payload.title,
+    payload.mediaKey,
     payload.mode,
     payload.roomActive ? '1' : '0',
     payload.playing ? '1' : '0',

@@ -1,4 +1,5 @@
 import { sendTapRegions } from './siteBridge';
+import { siteWindowRect } from '../features/room/videoWindowGeometry';
 
 export interface TapRegion {
   id: string;
@@ -13,6 +14,8 @@ export interface RegionPayload {
   dpr: number;
   blocking: boolean;
   regions: TapRegion[];
+  /** A crop for media artwork; absent when a visible overlay covers the video. */
+  preview: (TapRegion & { dpr: number; site: boolean }) | null;
 }
 
 const MAX_REGIONS = 32;
@@ -73,6 +76,28 @@ export function collectTapRegions(): TapRegion[] {
   return regions.slice(0, MAX_REGIONS);
 }
 
+export function collectVideoPreview(): RegionPayload['preview'] {
+  const video = document.querySelector<HTMLElement>('.hw-app--room .hw-mid video.hw-video');
+  const element = video ?? document.querySelector<HTMLElement>('.hw-app--room .hw-videowindow.is-found');
+  if (!element) return null;
+  const rect = element.getBoundingClientRect();
+  if (!isVisible(element, rect) || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return null;
+  if (video && ((video as HTMLVideoElement).readyState < 2 || (video as HTMLVideoElement).videoWidth <= 0)) return null;
+  for (const blocker of document.querySelectorAll<HTMLElement>('[data-hw-block], .hw-fullscreen-chat__card')) {
+    const bounds = blocker.getBoundingClientRect();
+    // RoomBackdrop rounds its four surrounding tiles; subpixel edge contact is harmless.
+    const overlapWidth = Math.min(bounds.right, rect.right) - Math.max(bounds.left, rect.left);
+    const overlapHeight = Math.min(bounds.bottom, rect.bottom) - Math.max(bounds.top, rect.top);
+    if (isVisible(blocker, bounds) && overlapWidth > 1 && overlapHeight > 1) return null;
+  }
+  return {
+    id: 'video-preview',
+    site: !video,
+    ...siteWindowRect({ x: rect.left, y: rect.top, w: rect.width, h: rect.height },
+      window.devicePixelRatio, window.visualViewport),
+  };
+}
+
 export function snapshotRegions(blocking: boolean): RegionPayload {
   return {
     v: 1,
@@ -80,6 +105,7 @@ export function snapshotRegions(blocking: boolean): RegionPayload {
     dpr: window.devicePixelRatio || 1,
     blocking: blocking || hasBlockingOverlay(),
     regions: collectTapRegions(),
+    preview: collectVideoPreview(),
   };
 }
 

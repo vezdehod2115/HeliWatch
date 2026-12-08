@@ -92,7 +92,7 @@ class HeliWatchPlugin(
   }
 
   @Command
-  fun siteRegions(invoke: Invoke) {
+  fun siteRegions(invoke: Invoke) = onMain(invoke) {
     HeliWatchBridge.updateRegions(invoke.getArgs().getJSObject("payload"))
     invoke.resolve()
   }

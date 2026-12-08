@@ -26,6 +26,7 @@ internal object SessionNotification {
     val micOn: Boolean,
     val actions: List<RoomAction>,
     val token: MediaSession.Token?,
+    val artwork: SessionArtwork.Snapshot,
   )
 
   fun ensureChannel(context: Context) {
@@ -73,7 +74,7 @@ internal object SessionNotification {
         Notification.MediaStyle().setMediaSession(it)
           .setShowActionsInCompactView(*ui.actions.indices.take(3).toIntArray()),
       )
-      artwork(context)?.let { bitmap -> builder.setLargeIcon(bitmap) }
+      (ui.artwork.bitmap ?: artwork(context))?.let { bitmap -> builder.setLargeIcon(bitmap) }
     }
     return builder.build()
   }

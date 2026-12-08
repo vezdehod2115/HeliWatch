@@ -68,6 +68,8 @@ object HeliWatchBridge {
   private var backCallback: OnBackPressedCallback? = null
   private var backArmedUntil = 0L
   private var backCaptured = false
+  private var artworkSource: String? = null
+  private var artworkVideoRect: Rect? = null
   private var roomFullscreen = false
   private var previousOrientation: Int? = null
 
@@ -142,6 +144,7 @@ object HeliWatchBridge {
 
     val container = HeliWatchContainer(host, site, tauriWebView)
     container.onTap = { target, x, y -> emitTap(target, x, y) }
+    container.onVideoLayout = { mainHandler.post { refreshArtwork() } }
 
     val parent: ViewGroup = (tauriWebView.parent as? ViewGroup)
       ?: (host.findViewById<ViewGroup>(android.R.id.content) ?: run {
@@ -233,6 +236,7 @@ object HeliWatchBridge {
       return false
     }
     browsePage = BrowsePage(id, view)
+    SessionState.roomId?.let { SessionArtwork.onHidden(it) }
     return true
   }
 
@@ -244,6 +248,7 @@ object HeliWatchBridge {
     page.view.stopLoading()
     page.view.removeJavascriptInterface("HeliNative")
     page.view.destroy()
+    refreshArtwork()
   }
 
   /** The lower WebView survives React routes, so hiding it does not stop its media. */
@@ -360,6 +365,7 @@ object HeliWatchBridge {
       val clip = if (cmd.optBoolean("on")) siteFrame(cmd, target) ?: return else null
       siteFrames.desired = cmd.toString()
       containerRef?.setSiteFrame(clip)
+      refreshArtwork()
       applySiteWindow(target)
       return
     }
@@ -378,7 +384,7 @@ object HeliWatchBridge {
     site.evaluateJavascript(script, null)
   }
 
-  private fun siteFrame(cmd: JSObject, site: WebView): Rect? {
+  private fun siteFrame(cmd: JSONObject, site: WebView): Rect? {
     val x = cmd.optDouble("x")
     val y = cmd.optDouble("y")
     val w = cmd.optDouble("w")
@@ -393,7 +399,20 @@ object HeliWatchBridge {
   }
 
   fun updateRegions(payload: JSObject?) {
-    containerRef?.tapRouter?.update(payload)
+    val container = containerRef ?: return
+    container.tapRouter.update(payload)
+    val preview = payload?.optJSONObject("preview")
+    artworkVideoRect = if (preview != null && preview.optBoolean("site") == (SessionState.mode == "site")) {
+      val view = tauriRef
+      val rect = view?.let { siteFrame(preview, it) }
+      if (rect != null) {
+        val location = IntArray(2)
+        view.getLocationInWindow(location)
+        rect.offset(location[0], location[1])
+      }
+      rect
+    } else null
+    refreshArtwork()
   }
 
   fun info(): JSObject {
@@ -413,7 +432,14 @@ object HeliWatchBridge {
 
   fun onPageStarted(webView: WebView, url: String?) {
     if (!isCurrentSite(webView) || (isBlankSite(webView) && url != BLANK_SITE_URL)) return
-    if (webView === siteRef) siteFrames.beginDocument()
+    if (webView === siteRef) {
+      siteFrames.beginDocument()
+      if (SessionState.mode == "site") {
+        artworkSource = null
+        artworkVideoRect = null
+        SessionArtwork.clear()
+      }
+    }
     emitNav(webView, url, loading = true)
   }
 
@@ -481,6 +507,7 @@ object HeliWatchBridge {
     // Пикер — не уход из комнаты: помечаем onPause как «выбор фото/файла»,
     // чтобы не усыплять сайт и не терять воспроизведение.
     fileChooserOpen = true
+    SessionState.roomId?.let { SessionArtwork.onHidden(it) }
     pipRef?.apply()
     pendingFileCallback = callback
     val intent = try {
@@ -568,7 +595,20 @@ object HeliWatchBridge {
   }
 
   fun onActivityPauseBeforeSuper() {
+    if (SessionState.roomActive) prepareBackgroundPlayback()
     pipRef?.onActivityPausing()
+  }
+
+  private fun prepareBackgroundPlayback() {
+    if (!SessionState.hasMedia) return
+    val script = if (SessionState.mode == "site") {
+      "window.__heliwatch && window.__heliwatch.prepareBackgroundPlayback();"
+    } else {
+      "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.prepareBackground(" +
+        "document.querySelector('.hw-app--room .hw-mid video.hw-video'));"
+    }
+    val view = if (SessionState.mode == "site") siteRef else tauriRef
+    view?.evaluateJavascript(script, null)
   }
 
   fun onActivityPause() {
@@ -591,6 +631,7 @@ object HeliWatchBridge {
   }
 
   fun onActivityStopAfterSuper() {
+    SessionState.roomId?.let { SessionArtwork.onHidden(it) }
     if (SessionState.roomActive) {
       TimerGuard.keepAlive()
     }
@@ -598,6 +639,10 @@ object HeliWatchBridge {
 
   fun onActivityResume() {
     TimerGuard.setForeground(true)
+    val endBackground = "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.endBackground();"
+    siteRef?.evaluateJavascript(endBackground, null)
+    tauriRef?.evaluateJavascript(endBackground, null)
+    refreshArtwork()
     siteRef?.onResume()
     updateFullscreenUi()
     pipRef?.apply()
@@ -717,6 +762,7 @@ object HeliWatchBridge {
     val siteMode = SessionState.mode == "site"
     containerRef?.setPipMode(inPip, keepReact = !siteMode)
     setSitePipClass(inPip)
+    mainHandler.post { refreshArtwork() }
     if (inPip) {
       val webView = if (siteMode) siteRef else tauriRef
       webView?.evaluateJavascript("window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.enter();", null)
@@ -752,6 +798,7 @@ object HeliWatchBridge {
       if (SessionState.roomActive && SessionState.code != code) stopSession()
       SessionState.begin(code)
       applySessionState(state)
+      containerRef?.refreshPlaybackVisibility()
       if (isFullscreen()) updateFullscreenUi()
       pipRef?.apply()
       SessionService.sync(context, retry = true)
@@ -785,7 +832,11 @@ object HeliWatchBridge {
     resetPipPlayback(reportPause = false)
     closeBrowsePage()
     closeSitePage()
+    SessionArtwork.clear()
+    artworkSource = null
+    artworkVideoRect = null
     SessionState.reset()
+    containerRef?.refreshPlaybackVisibility()
     activityRef?.get()?.applicationContext?.let { SessionService.sync(it) }
     // Disable auto-entry and actions on all supported Android versions before dismissing PiP.
     pipRef?.apply()
@@ -882,23 +933,48 @@ object HeliWatchBridge {
     return ms.takeIf { it.isFinite() && it >= 0 }?.toLong()
   }
 
-  private fun applySessionState(state: JSObject) = SessionState.update(
-    nowMs = SystemClock.elapsedRealtime(),
-    title = state.getString("title", null),
-    mode = state.getString("mode", null)?.takeIf { it == "local" || it == "stream" || it == "site" },
-    playing = state.booleanOrNull("playing"),
-    voiceActive = state.booleanOrNull("voiceActive"),
-    micOn = state.booleanOrNull("micOn"),
-    width = state.optInt("videoWidth", -1).takeIf { it >= 0 },
-    height = state.optInt("videoHeight", -1).takeIf { it >= 0 },
-    pipEnabled = state.booleanOrNull("pipEnabled"),
-    positionMs = state.timeMs("position"),
-    durationMs = state.timeMs("duration"),
-    playbackRate = state.optDouble("playbackRate").takeIf { it.isFinite() },
-    hasMedia = state.booleanOrNull("hasMedia"),
-    canControl = state.booleanOrNull("canControl"),
-    canSeek = state.booleanOrNull("canSeek"),
-  )
+  private fun applySessionState(state: JSObject) {
+    SessionState.update(
+      nowMs = SystemClock.elapsedRealtime(),
+      title = state.getString("title", null),
+      mode = state.getString("mode", null)?.takeIf { it == "local" || it == "stream" || it == "site" },
+      playing = state.booleanOrNull("playing"),
+      voiceActive = state.booleanOrNull("voiceActive"),
+      micOn = state.booleanOrNull("micOn"),
+      width = state.optInt("videoWidth", -1).takeIf { it >= 0 },
+      height = state.optInt("videoHeight", -1).takeIf { it >= 0 },
+      pipEnabled = state.booleanOrNull("pipEnabled"),
+      positionMs = state.timeMs("position"),
+      durationMs = state.timeMs("duration"),
+      playbackRate = state.optDouble("playbackRate").takeIf { it.isFinite() },
+      hasMedia = state.booleanOrNull("hasMedia"),
+      canControl = state.booleanOrNull("canControl"),
+      canSeek = state.booleanOrNull("canSeek"),
+    )
+    val key = state.getString("mediaKey", null)
+    val source = key?.takeIf { it.isNotBlank() && SessionState.hasMedia }?.let { "${SessionState.mode}:$it" }
+    if (artworkSource != source) artworkVideoRect = null
+    artworkSource = source
+    SessionState.roomId?.let { SessionArtwork.onMediaIdentity(it, artworkSource) }
+    refreshArtwork()
+  }
+
+  private fun refreshArtwork() {
+    val roomId = SessionState.roomId ?: return
+    val source = artworkSource ?: return
+    val activity = activityRef?.get() ?: return
+    val container = containerRef ?: return
+    if (!SessionState.hasMedia || !isRoomVisible() || container.isBrowsing ||
+      activity.isInPictureInPictureMode || fileChooserOpen || artworkVideoRect == null) {
+      SessionArtwork.onHidden(roomId)
+      return
+    }
+    val rect = if (SessionState.mode == "site") {
+      if (siteFrames.ready) container.siteVideoRectInWindow() else null
+    } else artworkVideoRect
+    if (rect == null) SessionArtwork.onHidden(roomId)
+    else SessionArtwork.requestWhileVisible(activity, rect, roomId, source)
+  }
 
   fun destroy(activity: AppCompatActivity) {
     if (activityRef?.get() !== activity) return

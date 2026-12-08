@@ -24,6 +24,17 @@ class HeliWatchContainer(
 
   val tapRouter = WebViewTapRouter()
   var onTap: ((WebViewTapRouter.Target, Float, Float) -> Unit)? = null
+  var onVideoLayout: (() -> Unit)? = null
+
+  /** Physical window coordinates of the video, never the whole room or search page. */
+  fun siteVideoRectInWindow(): Rect? {
+    if (isBrowsing || isFullscreen) return null
+    val bounds = if (pipMode) Rect(0, 0, width, height) else siteFrame?.let(::Rect) ?: return null
+    val location = IntArray(2)
+    getLocationInWindow(location)
+    bounds.offset(location[0], location[1])
+    return bounds.takeUnless { it.isEmpty }
+  }
 
   private var gestureTarget: WebViewTapRouter.Target? = null
   private var browseWebView: WebView? = null
@@ -47,6 +58,18 @@ class HeliWatchContainer(
     // на момент load() Tauri-WebView уже лежит в content-контейнере Activity,
     // и addView здесь падал бы с "The specified child already has a parent"
     // (JNI abort при вызове из Rust_onCreate).
+  }
+
+  /** Chromium's page visibility is independent of WebView.onResume()/resumeTimers().
+   * Keep the room's renderers visible to Chromium while Android owns the hidden window.
+   * In particular the React WebView owns the host's sockets and synchronization in site PiP.
+   */
+  override fun dispatchWindowVisibilityChanged(visibility: Int) {
+    super.dispatchWindowVisibilityChanged(if (SessionState.roomActive) View.VISIBLE else visibility)
+  }
+
+  fun refreshPlaybackVisibility() {
+    dispatchWindowVisibilityChanged(windowVisibility)
   }
 
   override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -106,10 +129,9 @@ class HeliWatchContainer(
   /**
    * PiP: касания гасятся, React-слой можно временно убрать.
    *
-   * В режиме «Сайт» видео показывает нативный WebView — прозрачный React поверх
-   * него в маленьком окне бесполезен и заставляет композитор перерисовывать два
-   * полноэкранных слоя. Для режимов файла/эфира видео живёт в React, поэтому
-   * `keepReact = true` там обязателен.
+   * В режиме «Сайт» видео показывает нативный WebView. React остаётся VISIBLE,
+   * но прозрачным: GONE останавливает фоновые таймеры хоста в Chromium.
+   * Для режимов файла/эфира видео живёт в React, поэтому `keepReact = true`.
    */
   fun setPipMode(on: Boolean, keepReact: Boolean = true) {
     pipMode = on
@@ -119,7 +141,8 @@ class HeliWatchContainer(
       return
     }
     siteWebView.visibility = View.VISIBLE
-    tauriWebView.visibility = if (on && !keepReact) View.GONE else View.VISIBLE
+    tauriWebView.visibility = View.VISIBLE
+    tauriWebView.alpha = if (on && !keepReact) 0f else 1f
   }
 
   val isBrowsing: Boolean get() = browseWebView != null
@@ -152,6 +175,7 @@ class HeliWatchContainer(
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     super.onLayout(changed, left, top, right, bottom)
     updateSiteClip()
+    onVideoLayout?.invoke()
   }
 
   private fun updateSiteClip() {
@@ -198,7 +222,8 @@ class HeliWatchContainer(
     fullscreenCallback = null
     removeView(view)
     siteWebView.visibility = View.VISIBLE
-    tauriWebView.visibility = if (pipMode && SessionState.mode == "site") View.GONE else View.VISIBLE
+    tauriWebView.visibility = View.VISIBLE
+    tauriWebView.alpha = if (pipMode && SessionState.mode == "site") 0f else 1f
     callback?.onCustomViewHidden()
   }
 

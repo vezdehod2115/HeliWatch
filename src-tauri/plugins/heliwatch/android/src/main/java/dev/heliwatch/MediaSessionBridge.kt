@@ -12,7 +12,7 @@ import android.util.Log
 
 /** The service owns the system media session; the WebViews still own playback and audio focus. */
 internal class MediaSessionBridge(private val context: Context, val roomId: String) {
-  private data class Metadata(val title: String, val subtitle: String, val durationMs: Long)
+  private data class Metadata(val title: String, val subtitle: String, val durationMs: Long, val artworkRevision: Long)
   private data class Controls(
     val progress: PlaybackProgress,
     val canControl: Boolean,
@@ -56,16 +56,21 @@ internal class MediaSessionBridge(private val context: Context, val roomId: Stri
     }
   }
 
-  fun publish(title: String, subtitle: String, showMic: Boolean) {
+  fun publish(title: String, subtitle: String, showMic: Boolean, artwork: SessionArtwork.Snapshot) {
+    if (closed) return
     val progress = SessionState.playback
-    // Expose a duration only for a media timeline we can actually report.
-    val metadata = Metadata(title, subtitle, progress.durationMs)
+    // Artwork revisions must publish metadata even when title/duration/playback stay unchanged.
+    val metadata = Metadata(title, subtitle, progress.durationMs, artwork.revision)
     if (metadata != previousMetadata) {
       val builder = MediaMetadata.Builder()
         .putString(MediaMetadata.METADATA_KEY_TITLE, metadata.title)
         .putString(MediaMetadata.METADATA_KEY_ARTIST, metadata.subtitle)
       if (metadata.durationMs > 0) builder.putLong(MediaMetadata.METADATA_KEY_DURATION, metadata.durationMs)
-      SessionNotification.artwork(context)?.let { builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+      (artwork.bitmap ?: SessionNotification.artwork(context))?.let {
+        builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+          .putBitmap(MediaMetadata.METADATA_KEY_ART, it)
+          .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, it)
+      }
       session.setMetadata(builder.build())
       previousMetadata = metadata
     }
