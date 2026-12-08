@@ -69,7 +69,7 @@ object HeliWatchBridge {
   private var backArmedUntil = 0L
   private var backCaptured = false
   private var artworkSource: String? = null
-  private var artworkVideoRect: Rect? = null
+  private val artworkViewport = ArtworkViewport<Rect>()
   private var roomFullscreen = false
   private var previousOrientation: Int? = null
 
@@ -218,6 +218,7 @@ object HeliWatchBridge {
     }
     val site = siteRef ?: return false
     siteQuiescent = url == BLANK_SITE_URL
+    resetSitePlayback()
     site.loadUrl(url)
     return true
   }
@@ -253,6 +254,7 @@ object HeliWatchBridge {
 
   /** The lower WebView survives React routes, so hiding it does not stop its media. */
   private fun closeSitePage() {
+    resetSitePlayback()
     siteFrames.reset()
     val site = siteRef ?: return
     containerRef?.setSiteFrame(null)
@@ -402,7 +404,8 @@ object HeliWatchBridge {
     val container = containerRef ?: return
     container.tapRouter.update(payload)
     val preview = payload?.optJSONObject("preview")
-    artworkVideoRect = if (preview != null && preview.optBoolean("site") == (SessionState.mode == "site")) {
+    val previewMode = if (preview?.optBoolean("site") == true) "site" else SessionState.mode.takeIf { it != "site" }
+    val rect = if (preview != null && previewMode == SessionState.mode) {
       val view = tauriRef
       val rect = view?.let { siteFrame(preview, it) }
       if (rect != null) {
@@ -412,6 +415,7 @@ object HeliWatchBridge {
       }
       rect
     } else null
+    artworkViewport.update(SessionState.mode, rect)
     refreshArtwork()
   }
 
@@ -434,11 +438,7 @@ object HeliWatchBridge {
     if (!isCurrentSite(webView) || (isBlankSite(webView) && url != BLANK_SITE_URL)) return
     if (webView === siteRef) {
       siteFrames.beginDocument()
-      if (SessionState.mode == "site") {
-        artworkSource = null
-        artworkVideoRect = null
-        SessionArtwork.clear()
-      }
+      resetSitePlayback()
     }
     emitNav(webView, url, loading = true)
   }
@@ -668,8 +668,8 @@ object HeliWatchBridge {
   fun updatePip(state: JSObject?) {
     if (state == null || !isRoomSnapshot(state)) return
     SessionState.updatePip(
-      state.optInt("videoWidth", -1).takeIf { it >= 0 },
-      state.optInt("videoHeight", -1).takeIf { it >= 0 },
+      state.optInt("videoWidth", -1).takeIf { it >= 0 && SessionState.mode != "site" },
+      state.optInt("videoHeight", -1).takeIf { it >= 0 && SessionState.mode != "site" },
       state.booleanOrNull("pipEnabled"),
     )
     pipRef?.apply()
@@ -760,7 +760,7 @@ object HeliWatchBridge {
     }
     // The site WebView owns the video in site mode; React owns it for files and streams.
     val siteMode = SessionState.mode == "site"
-    containerRef?.setPipMode(inPip, keepReact = !siteMode)
+    containerRef?.setPipMode(inPip)
     setSitePipClass(inPip)
     mainHandler.post { refreshArtwork() }
     if (inPip) {
@@ -834,7 +834,7 @@ object HeliWatchBridge {
     closeSitePage()
     SessionArtwork.clear()
     artworkSource = null
-    artworkVideoRect = null
+    artworkViewport.reset()
     SessionState.reset()
     containerRef?.refreshPlaybackVisibility()
     activityRef?.get()?.applicationContext?.let { SessionService.sync(it) }
@@ -934,29 +934,56 @@ object HeliWatchBridge {
   }
 
   private fun applySessionState(state: JSObject) {
+    val mode = state.getString("mode", null)?.takeIf { it == "local" || it == "stream" || it == "site" }
+      ?: SessionState.mode
+    val modeChanged = mode != SessionState.mode
+    if (modeChanged) {
+      artworkViewport.reset()
+      artworkSource = null
+      SessionArtwork.clear()
+    }
+    // React owns room preferences and local/stream playback. Site playback comes directly from its hook.
+    val reactPlayback = mode != "site"
     SessionState.update(
       nowMs = SystemClock.elapsedRealtime(),
       title = state.getString("title", null),
-      mode = state.getString("mode", null)?.takeIf { it == "local" || it == "stream" || it == "site" },
-      playing = state.booleanOrNull("playing"),
+      mode = mode,
+      playing = state.booleanOrNull("playing").takeIf { reactPlayback },
       voiceActive = state.booleanOrNull("voiceActive"),
       micOn = state.booleanOrNull("micOn"),
-      width = state.optInt("videoWidth", -1).takeIf { it >= 0 },
-      height = state.optInt("videoHeight", -1).takeIf { it >= 0 },
+      width = state.optInt("videoWidth", -1).takeIf { it >= 0 && reactPlayback },
+      height = state.optInt("videoHeight", -1).takeIf { it >= 0 && reactPlayback },
       pipEnabled = state.booleanOrNull("pipEnabled"),
-      positionMs = state.timeMs("position"),
-      durationMs = state.timeMs("duration"),
-      playbackRate = state.optDouble("playbackRate").takeIf { it.isFinite() },
-      hasMedia = state.booleanOrNull("hasMedia"),
-      canControl = state.booleanOrNull("canControl"),
-      canSeek = state.booleanOrNull("canSeek"),
+      positionMs = state.timeMs("position").takeIf { reactPlayback },
+      durationMs = state.timeMs("duration").takeIf { reactPlayback },
+      playbackRate = state.optDouble("playbackRate").takeIf { it.isFinite() && reactPlayback },
+      hasMedia = state.booleanOrNull("hasMedia").takeIf { reactPlayback },
+      canControl = state.booleanOrNull("canControl").takeIf { reactPlayback },
+      canSeek = state.booleanOrNull("canSeek").takeIf { reactPlayback },
     )
-    val key = state.getString("mediaKey", null)
-    val source = key?.takeIf { it.isNotBlank() && SessionState.hasMedia }?.let { "${SessionState.mode}:$it" }
-    if (artworkSource != source) artworkVideoRect = null
-    artworkSource = source
+    if (modeChanged && mode == "site") SitePlaybackSample.clear(SystemClock.elapsedRealtime())
+    if (reactPlayback) {
+      val key = state.getString("mediaKey", null)
+      artworkSource = key?.takeIf { it.isNotBlank() && SessionState.hasMedia }?.let { "$mode:$it" }
+    }
     SessionState.roomId?.let { SessionArtwork.onMediaIdentity(it, artworkSource) }
     refreshArtwork()
+  }
+
+  private fun resetSitePlayback() {
+    if (SessionState.mode != "site") return
+    SitePlaybackSample.clear(SystemClock.elapsedRealtime())
+    artworkSource = null
+    SessionArtwork.clear()
+    syncSitePlayback()
+  }
+
+  private fun syncSitePlayback() {
+    if (isFullscreen()) updateFullscreenOrientation()
+    pipRef?.apply()
+    activityRef?.get()?.applicationContext?.let { context ->
+      SessionService.sync(context)?.let(::onServiceError)
+    }
   }
 
   private fun refreshArtwork() {
@@ -964,14 +991,15 @@ object HeliWatchBridge {
     val source = artworkSource ?: return
     val activity = activityRef?.get() ?: return
     val container = containerRef ?: return
+    val previewRect = artworkViewport.current(SessionState.mode)
     if (!SessionState.hasMedia || !isRoomVisible() || container.isBrowsing ||
-      activity.isInPictureInPictureMode || fileChooserOpen || artworkVideoRect == null) {
+      activity.isInPictureInPictureMode || fileChooserOpen || previewRect == null) {
       SessionArtwork.onHidden(roomId)
       return
     }
     val rect = if (SessionState.mode == "site") {
       if (siteFrames.ready) container.siteVideoRectInWindow() else null
-    } else artworkVideoRect
+    } else previewRect
     if (rect == null) SessionArtwork.onHidden(roomId)
     else SessionArtwork.requestWhileVisible(activity, rect, roomId, source)
   }
@@ -1080,11 +1108,25 @@ object HeliWatchBridge {
   }
 
   private fun onPageMessage(message: JSONObject, browseId: String? = null) {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      mainHandler.post { onPageMessage(message, browseId) }
+      return
+    }
     if (browseId == null && siteQuiescent) return
+    if (browseId != null && browsePage?.id != browseId) return
     val type = message.optString("t")
     if (type.isEmpty() || type.length > 32) return
     if (browseId != null && type != "hook-ready" && type != "selection" &&
       !(type == "video" && message.optString("event") == "selected")) return
+    if (browseId == null && SessionState.roomActive && SessionState.mode == "site") {
+      SitePlaybackSample.from(message)?.let { sample ->
+        sample.apply(SystemClock.elapsedRealtime())
+        artworkSource = if (sample.found) "site:${siteRef?.url.orEmpty()}|${sample.source}" else null
+        SessionState.roomId?.let { SessionArtwork.onMediaIdentity(it, artworkSource) }
+        refreshArtwork()
+        syncSitePlayback()
+      }
+    }
     emitEvent(JSObject().apply {
       put("t", "page")
       put("event", type)

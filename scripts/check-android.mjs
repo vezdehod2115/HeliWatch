@@ -456,8 +456,9 @@ async function checkPlugin() {  const pluginRoot = path.join(root, 'src-tauri', 
     'иначе Tauri-WebView с родителем даёт JNI abort',
   );
   check(
-    'контейнер: в PiP React-слой скрывается для режима «Сайт» (этап 8)',
-    container?.includes('keepReact') ?? false,
+    'контейнер: React остаётся видимым и рисуется в PiP',
+    container?.includes('tauriWebView.visibility = View.VISIBLE') &&
+      container?.includes('tauriWebView.alpha = 1f') && !container?.includes('View.INVISIBLE'),
   );
 }
 

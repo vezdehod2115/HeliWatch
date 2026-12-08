@@ -126,23 +126,14 @@ class HeliWatchContainer(
     }
   }
 
-  /**
-   * PiP: касания гасятся, React-слой можно временно убрать.
-   *
-   * В режиме «Сайт» видео показывает нативный WebView. React остаётся VISIBLE,
-   * но прозрачным: GONE останавливает фоновые таймеры хоста в Chromium.
-   * Для режимов файла/эфира видео живёт в React, поэтому `keepReact = true`.
-   */
-  fun setPipMode(on: Boolean, keepReact: Boolean = true) {
+  /** Keep both renderers drawable; React supplies a transparent site PiP layout itself. */
+  fun setPipMode(on: Boolean) {
     pipMode = on
     gestureTarget = null
     updateSiteClip()
-    if (fullscreenView != null) {
-      return
-    }
     siteWebView.visibility = View.VISIBLE
     tauriWebView.visibility = View.VISIBLE
-    tauriWebView.alpha = if (on && !keepReact) 0f else 1f
+    tauriWebView.alpha = 1f
   }
 
   val isBrowsing: Boolean get() = browseWebView != null
@@ -206,8 +197,8 @@ class HeliWatchContainer(
     }
     fullscreenView = view
     fullscreenCallback = callback
-    siteWebView.visibility = View.INVISIBLE
-    tauriWebView.visibility = View.INVISIBLE
+    siteWebView.visibility = View.VISIBLE
+    tauriWebView.visibility = View.VISIBLE
     addView(
       view,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
@@ -223,7 +214,7 @@ class HeliWatchContainer(
     removeView(view)
     siteWebView.visibility = View.VISIBLE
     tauriWebView.visibility = View.VISIBLE
-    tauriWebView.alpha = if (pipMode && SessionState.mode == "site") 0f else 1f
+    tauriWebView.alpha = 1f
     callback?.onCustomViewHidden()
   }
 

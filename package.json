@@ -1,7 +1,7 @@
 {
   "name": "heliwatch",
   "private": true,
-  "version": "0.9.97",
+  "version": "0.9.98",
   "description": "HeliWatch — совместный просмотр видео с голосом и чатом, Android (Tauri v2)",
   "type": "module",
   "license": "MIT",

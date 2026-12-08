@@ -3936,6 +3936,10 @@
   background: #000;
 }
 
+.hw-app--site.hw-app--pip {
+  background: transparent;
+}
+
 .hw-app--pip * {
   animation: none !important;
   transition: none !important;

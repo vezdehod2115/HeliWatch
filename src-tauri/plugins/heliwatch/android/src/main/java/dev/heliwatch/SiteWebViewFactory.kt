@@ -12,7 +12,7 @@ import androidx.webkit.WebViewFeature
 /** WebView сайта: мобильный UA, куки и ограниченный мост к приложению. */
 object SiteWebViewFactory {
   fun create(activity: Activity, bridge: NativeBridge, search: Boolean = false): WebView {
-    val webView = WebView(activity)
+    val webView = if (search) WebView(activity) else PlaybackWebView(activity)
     webView.setBackgroundColor(if (search) Color.BLACK else Color.TRANSPARENT)
     webView.isFocusable = true
     webView.isFocusableInTouchMode = true
