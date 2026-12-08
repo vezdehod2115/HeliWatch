@@ -311,6 +311,8 @@ export class LobbyClient {
     }
     const now = this.now();
     if (envelope.t !== 'lobby-remove') {
+      const existing = this.cards.get(card.code);
+      if (existing && existing.card.hostUserId !== card.hostUserId) return;
       const last = this.lastPublish.get(card.hostUserId) ?? 0;
       // Спам карточками: одна публикация в 5 секунд на хост (§4.8).
       if (now - last < LOBBY_PUBLISH_MIN_GAP_MS) {
@@ -319,6 +321,10 @@ export class LobbyClient {
       this.lastPublish.set(card.hostUserId, now);
       this.cards.set(card.code, { card, seenAt: now });
     } else {
+      const current = this.cards.get(card.code);
+      if (!current || current.card.hostUserId !== card.hostUserId || current.card.hostUserId !== envelope.from) {
+        return;
+      }
       this.cards.delete(card.code);
     }
     void peerId;

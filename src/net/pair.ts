@@ -643,7 +643,7 @@ export class PairRoom {
   }
 
   private markReady(peer: PairPeer): void {
-    if (peer.ready) {
+    if (peer.ready || !peer.acked || !peer.verified || !peer.userId) {
       return;
     }
     peer.ready = true;

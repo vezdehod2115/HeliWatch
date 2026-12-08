@@ -109,6 +109,17 @@ describe('формат бэкапа', () => {
     expect(isBackupFile(null)).toBe(false);
   });
 
+  it('старые бэкапы без outbox остаются допустимыми, а очередь валидируется', async () => {
+    const file = await makeFile();
+    expect(isBackupFile(file)).toBe(true);
+    const queued = {
+      id: 'ULID123456789', toUserId: 'B'.repeat(80), payloadJson: '{}', sig: 'signature',
+      createdAt: 1, attempts: 0, nextAttemptAt: 0, status: 'pending',
+    };
+    expect(isBackupFile({ ...file, outbox: [queued] })).toBe(true);
+    expect(isBackupFile({ ...file, outbox: [{ ...queued, status: 'unknown' }] })).toBe(false);
+  });
+
   it('identity — либо null, либо валидная пара JWK', async () => {
     const file = await makeFile();
     expect(

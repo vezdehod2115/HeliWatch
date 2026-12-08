@@ -1048,8 +1048,13 @@ export class RoomClient {
     const id = createUlid(this.now());
     if (!this.canPublish()) return this.rejectImage(id, 'Комната не готова');
     if (this.relayRoom) return this.sendRelayImage(id, input, handlers);
+    const directRecipients = [...this.peers.values()].filter(
+      (peer) => peer.readyNotified && (!handlers.to || peer.peerId === handlers.to) && this.isCurrentPeer(peer),
+    );
+    if (directRecipients.length === 0) return this.rejectImage(id, 'Нет допущенных получателей фото');
+    const directPeerIds = directRecipients.map((peer) => peer.peerId);
     const done = sendImage({
-      transport: this.blobTransport(),
+      transport: this.blobTransport(directPeerIds),
       id,
       bytes: input.bytes,
       mime: input.mime,
@@ -2632,10 +2637,30 @@ export class RoomClient {
   }
 
   /** Транспорт чанков фото: JSON-контроль + бинарные кадры (§4.1). */
-  private blobTransport(): BlobTransport {
+  private blobTransport(recipients: string[]): BlobTransport {
+    const allowed = new Set(recipients);
+    const readyPeers = (): PeerAuth[] => [...this.peers.values()].filter(
+      (peer) => allowed.has(peer.peerId) && peer.readyNotified && this.isCurrentPeer(peer),
+    );
     return {
-      sendJson: (type, data, to) => this.send(type, data, to),
-      sendBlob: (frame, to) => this.channelValue?.sendBlob(frame, to),
+      sendJson: (type, data, to) => {
+        if (to) {
+          const peer = this.peers.get(to);
+          if (peer?.readyNotified && this.isCurrentPeer(peer)) this.send(type, data, to);
+          return;
+        }
+        for (const peer of readyPeers()) this.send(type, data, peer.peerId);
+      },
+      sendBlob: (frame, to) => {
+        const channel = this.channelValue;
+        if (!channel) return;
+        if (to) {
+          const peer = this.peers.get(to);
+          if (peer?.readyNotified && this.isCurrentPeer(peer)) channel.sendBlob(frame, to);
+          return;
+        }
+        for (const peer of readyPeers()) channel.sendBlob(frame, peer.peerId);
+      },
     };
   }
 

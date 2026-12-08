@@ -49,7 +49,7 @@ object SiteWebViewFactory {
     }
     webView.addJavascriptInterface(bridge, "HeliNative")
     webView.webViewClient = SiteWebViewClient(search)
-    webView.webChromeClient = SiteChromeClient(activity, search)
+    webView.webChromeClient = SiteChromeClient(search)
 
     return webView
   }

@@ -43,6 +43,10 @@ export async function readProfile(): Promise<ProfileRow | null> {
   return rows[0] ?? null;
 }
 
+export async function clearProfile(): Promise<boolean> {
+  return executeSql('DELETE FROM profile WHERE id = 1');
+}
+
 export async function saveProfile(row: {
   userId: string;
   displayName: string;

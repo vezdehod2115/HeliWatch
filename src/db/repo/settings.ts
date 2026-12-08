@@ -97,13 +97,14 @@ export async function listSettings(): Promise<Array<{ key: string; value: unknow
 
 export async function writeSettingsBulk(
   entries: Array<{ key: string; value: unknown }>,
-): Promise<void> {
+): Promise<boolean> {
   for (const entry of entries) {
     if (typeof entry.key !== 'string' || entry.key.length === 0 || entry.key.length > 128) {
-      continue;
+      return false;
     }
-    await writeSetting(entry.key, entry.value);
+    if (!(await writeSetting(entry.key, entry.value))) return false;
   }
+  return true;
 }
 
 export async function clearSettings(): Promise<boolean> {

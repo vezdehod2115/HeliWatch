@@ -24,8 +24,8 @@ import {
   type BackupPayload,
   type BackupProfile,
 } from './backupFormat';
-import { readProfile, saveProfile } from './repo/profile';
-import { readKeys, saveKeys } from './repo/keys';
+import { readProfile, saveProfile, clearProfile } from './repo/profile';
+import { readKeys, saveKeys, clearKeys } from './repo/keys';
 import { listFriends, importFriend, clearFriends } from './repo/friends';
 import { listAllBlocks, importBlockEntry, clearBlocks } from './repo/blocklist';
 import {
@@ -47,7 +47,13 @@ import {
   clearSettings,
 } from './repo/settings';
 import { isNativeRuntime } from '../native/nativeBridge';
-import { identityFromStored } from '../net/identity';
+import { identityFromStored, verifyEnvelopeWithUserId } from '../net/identity';
+import { isEnvelope, type Envelope } from '../net/protocol';
+import {
+  listAllOutbox,
+  importOutboxEntry,
+  clearOutbox,
+} from './repo/outbox';
 
 export const BACKUP_APP_VERSION =
   typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
@@ -87,7 +93,7 @@ export function backupFileName(at = new Date()): string {
 export async function buildBackupPayload(
   options: BackupExportOptions,
 ): Promise<BackupPayload> {
-  const [profileRow, keysRow, friends, blocklist, dmMessages, sessions, peerStats, settings] =
+  const [profileRow, keysRow, friends, blocklist, dmMessages, sessions, peerStats, settings, outbox] =
     await Promise.all([
       readProfile(),
       options.includeIdentity ? readKeys() : Promise.resolve(null),
@@ -97,6 +103,7 @@ export async function buildBackupPayload(
       listAllSessions(),
       listPeerStats(),
       listSettings(),
+      options.includeIdentity ? listAllOutbox() : Promise.resolve([]),
     ]);
 
   const profile: BackupProfile | null = profileRow
@@ -143,6 +150,7 @@ export async function buildBackupPayload(
     sessions,
     peerStats,
     settings,
+    ...(identity ? { outbox: outbox.filter((entry) => entry.status !== 'delivered') } : {}),
   };
   return payload;
 }
@@ -246,10 +254,99 @@ export async function parseBackupText(
  * сессии добавляются, настройки — только недостающие ключи); `replace`
  * заменяет таблицы целиком, включая идентичность, если она есть в файле.
  */
+async function validateRestorableIdentity(
+  file: BackupFile,
+): Promise<{ userId: string; identity: BackupIdentity } | null> {
+  if (!file.identity || !file.profile) return null;
+  try {
+    const derived = await identityFromStored(
+      file.identity.publicJwk,
+      file.identity.privateJwk,
+      file.identity.createdAt,
+    );
+    if (derived.userId !== file.profile.userId) {
+      throw new Error('Идентичность не совпадает с профилем в бэкапе');
+    }
+    return { userId: derived.userId, identity: file.identity };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('не совпадает')) throw error;
+    throw new Error('Не удалось проверить ключи идентичности из бэкапа');
+  }
+}
+
+async function validateRestorableOutbox(
+  file: BackupFile,
+  identity: { userId: string; identity: BackupIdentity } | null,
+) {
+  const entries = file.outbox ?? [];
+  if (entries.length && !identity) {
+    throw new Error('Для восстановления очереди нужен бэкап с проверенной идентичностью');
+  }
+  const result = [];
+  for (const entry of entries) {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(entry.payloadJson);
+    } catch {
+      throw new Error('В бэкапе есть повреждённая запись очереди доставки');
+    }
+    if (!isEnvelope(payload) || payload.from !== identity!.userId || payload.to !== entry.toUserId ||
+        entry.sig !== payload.sig || !(await verifyEnvelopeWithUserId(payload as Envelope, identity!.userId))) {
+      throw new Error('Подпись записи очереди доставки не прошла проверку');
+    }
+    result.push(entry);
+  }
+  return result;
+}
+
+async function requireWrites(results: boolean[], message: string): Promise<void> {
+  if (results.some((result) => !result)) throw new Error(message);
+}
+
 export async function restoreBackup(
   file: BackupFile,
   mode: BackupMode,
 ): Promise<BackupRestoreStats> {
+  const snapshot = await buildBackupFile({ includeIdentity: true });
+  try {
+    return await applyBackup(file, mode);
+  } catch (error) {
+    try {
+      await applyBackup(snapshot, 'replace');
+    } catch (rollbackError) {
+      throw new Error(
+        `Импорт не выполнен, а восстановить исходные данные не удалось: ${
+          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+        }`,
+      );
+    }
+    throw error;
+  }
+}
+
+async function applyBackup(
+  file: BackupFile,
+  mode: BackupMode,
+): Promise<BackupRestoreStats> {
+  const restorableIdentity = await validateRestorableIdentity(file);
+  const restorableOutbox = await validateRestorableOutbox(file, restorableIdentity);
+  if (mode === 'merge' && restorableOutbox.length > 0) {
+    const localKeys = await readKeys();
+    if (!localKeys) throw new Error('Для объединения очереди доставки нужна совпадающая локальная идентичность');
+    let localIdentity: Awaited<ReturnType<typeof identityFromStored>>;
+    try {
+      localIdentity = await identityFromStored(
+        JSON.parse(localKeys.public_jwk),
+        JSON.parse(localKeys.private_jwk),
+        localKeys.created_at,
+      );
+    } catch {
+      throw new Error('Не удалось проверить локальную идентичность для очереди доставки');
+    }
+    if (localIdentity.userId !== restorableIdentity?.userId) {
+      throw new Error('Очередь доставки принадлежит другой идентичности');
+    }
+  }
   const stats: BackupRestoreStats = {
     friends: 0,
     messages: 0,
@@ -259,70 +356,62 @@ export async function restoreBackup(
   };
 
   if (mode === 'replace') {
-    await Promise.all([clearFriends(), clearBlocks(), clearDmMessages(), clearSessions(), clearPeerStats()]);
+    const clearResults = [clearFriends(), clearBlocks(), clearDmMessages(), clearSessions(), clearPeerStats()];
+    if (restorableIdentity) clearResults.push(clearOutbox(), clearKeys(), clearProfile());
+    await requireWrites(
+      await Promise.all(clearResults),
+      'Не удалось очистить данные для замены',
+    );
   }
 
   for (const friend of file.friends) {
-    if (await importFriend(friend)) {
-      stats.friends += 1;
-    }
+    if (!(await importFriend(friend))) throw new Error('Не удалось импортировать друга');
+    stats.friends += 1;
   }
   for (const entry of file.blocklist) {
-    await importBlockEntry(entry);
+    if (!(await importBlockEntry(entry))) throw new Error('Не удалось импортировать блокировку');
   }
   for (const message of file.dmMessages) {
-    if (await importDmMessage(message)) {
-      stats.messages += 1;
-    }
+    if (!(await importDmMessage(message))) throw new Error('Не удалось импортировать сообщение');
+    stats.messages += 1;
   }
   for (const session of file.sessions) {
-    if (await importSession(session)) {
-      stats.sessions += 1;
-    }
+    if (!(await importSession(session))) throw new Error('Не удалось импортировать сессию');
+    stats.sessions += 1;
   }
-  await importPeerStats(file.peerStats);
+  if (!(await importPeerStats(file.peerStats))) throw new Error('Не удалось импортировать статистику');
 
   if (mode === 'replace') {
-    await clearSettings();
-    await writeSettingsBulk(file.settings);
+    if (!(await clearSettings())) throw new Error('Не удалось очистить настройки');
+    if (!(await writeSettingsBulk(file.settings))) throw new Error('Не удалось импортировать настройки');
     stats.settings = file.settings.length;
   } else {
     const local = new Set((await listSettings()).map((entry) => entry.key));
     const missing = file.settings.filter((entry) => !local.has(entry.key));
-    await writeSettingsBulk(missing);
+    if (!(await writeSettingsBulk(missing))) throw new Error('Не удалось импортировать настройки');
     stats.settings = missing.length;
   }
 
-  // Идентичность переносим только вместе с полной заменой: смена ключа
-  // делает старых друзей и переписку «чужими». Дополнительно проверяем, что
-  // приватный ключ действительно даёт userId из профиля — иначе бэкап
-  // восстановил бы «профиль без личности».
-  if (mode === 'replace' && file.identity && file.profile) {
-    let derivedUserId = '';
-    try {
-      const identity = await identityFromStored(
-        file.identity.publicJwk,
-        file.identity.privateJwk,
-        file.identity.createdAt,
-      );
-      derivedUserId = identity.userId;
-    } catch {
-      derivedUserId = '';
-    }
-    if (derivedUserId === file.profile.userId) {
-      const savedKeys = await saveKeys(
-        JSON.stringify(file.identity.publicJwk),
-        JSON.stringify(file.identity.privateJwk),
-        file.identity.createdAt,
-      );
-      const savedProfile = await saveProfile({
-        userId: file.profile.userId,
-        displayName: file.profile.displayName,
-        nameColor: file.profile.nameColor,
-        avatarHash: file.profile.avatarHash,
-        createdAt: file.profile.createdAt,
-      });
-      stats.identity = savedKeys && savedProfile;
+  if (mode === 'replace' && restorableIdentity) {
+    const savedKeys = await saveKeys(
+      JSON.stringify(restorableIdentity.identity.publicJwk),
+      JSON.stringify(restorableIdentity.identity.privateJwk),
+      restorableIdentity.identity.createdAt,
+    );
+    if (!savedKeys) throw new Error('Не удалось сохранить ключи идентичности');
+    const savedProfile = await saveProfile({
+      userId: restorableIdentity.userId,
+      displayName: file.profile!.displayName,
+      nameColor: file.profile!.nameColor,
+      avatarHash: file.profile!.avatarHash,
+      createdAt: file.profile!.createdAt,
+    });
+    if (!savedProfile) throw new Error('Не удалось сохранить профиль');
+    stats.identity = true;
+  }
+  for (const entry of restorableOutbox) {
+    if (!(await importOutboxEntry({ ...entry, status: 'pending', nextAttemptAt: 0 }))) {
+      throw new Error('Не удалось восстановить очередь доставки');
     }
   }
 

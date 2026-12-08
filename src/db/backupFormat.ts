@@ -11,6 +11,7 @@ import { sha256Hex } from '../net/blobs';
 import type { BlockEntry } from './repo/blocklist';
 import type { DmMessage } from './repo/dm';
 import type { SessionRecord, PeerStats } from './repo/stats';
+import type { OutboxEntry } from './repo/outbox';
 
 export const BACKUP_FORMAT = 'heliwatch-backup';
 export const BACKUP_SCHEMA = 1;
@@ -57,6 +58,8 @@ export interface BackupPayload {
   sessions: SessionRecord[];
   peerStats: PeerStats[];
   settings: BackupSetting[];
+  /** Недоставленные подписанные конверты; отсутствует в старых бэкапах. */
+  outbox?: OutboxEntry[];
   media?: Record<string, string>;
 }
 
@@ -191,6 +194,16 @@ function isSetting(value: unknown): value is BackupSetting {
   return isRecord(value) && typeof value.key === 'string' && value.key.length <= 128;
 }
 
+function isOutboxEntry(value: unknown): value is OutboxEntry {
+  if (!isRecord(value)) return false;
+  return typeof value.id === 'string' && typeof value.toUserId === 'string' &&
+    typeof value.payloadJson === 'string' &&
+    (value.sig === null || typeof value.sig === 'string') &&
+    typeof value.createdAt === 'number' && typeof value.attempts === 'number' &&
+    typeof value.nextAttemptAt === 'number' &&
+    (value.status === 'pending' || value.status === 'sent' || value.status === 'delivered');
+}
+
 /** Структурная проверка файла до сверки checksum и записи в БД. */
 export function isBackupFile(value: unknown): value is BackupFile {
   if (!isRecord(value)) {
@@ -227,6 +240,9 @@ export function isBackupFile(value: unknown): value is BackupFile {
     return false;
   }
   if (!Array.isArray(value.settings) || !value.settings.every(isSetting)) {
+    return false;
+  }
+  if (value.outbox !== undefined && (!Array.isArray(value.outbox) || !value.outbox.every(isOutboxEntry))) {
     return false;
   }
   if (value.media !== undefined && !isRecord(value.media)) {

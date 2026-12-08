@@ -284,6 +284,26 @@ describe('лобби: карточки и подписи', () => {
     expect(closed.client.cardList).toHaveLength(0);
   });
 
+  it('карточку лобби может удалить только подписавший её владелец', async () => {
+    const { identity, publisher, client, publisherChannel, clientChannel, clock } = await createLobby();
+    publishers.push(publisher);
+    clients.push(client);
+    publisherChannel.link(clientChannel);
+    await client.start();
+    await publisher.start();
+    await settle(client);
+    expect(client.cardList).toHaveLength(1);
+
+    const attacker = await createIdentity();
+    const forgedRemove: Envelope = createEnvelope('lobby-remove', {
+      card: { ...CARD, code: 'ABC234', hostUserId: attacker.userId },
+    }, attacker.userId, LOBBY_ROOM_ID, { now: clock.value });
+    forgedRemove.sig = await signEnvelope(forgedRemove, attacker.privateJwk);
+    clientChannel.onMessage?.(forgedRemove, publisherChannel.selfId);
+    await settle(client);
+    expect(client.cardList[0]?.hostUserId).toBe(identity.userId);
+  });
+
   it('карточки заблокированных хостов не показываются', async () => {
     const { identity, publisher, client, publisherChannel, clientChannel } =
       await createLobby({ isBlockedHost: (userId) => userId === identity.userId });

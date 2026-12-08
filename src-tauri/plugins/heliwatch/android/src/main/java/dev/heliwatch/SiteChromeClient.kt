@@ -11,7 +11,6 @@ import android.webkit.WebView
 
 /** Fullscreen-видео, системный пикер файла, микрофон и консоль сайта. */
 class SiteChromeClient(
-  private val context: Context,
   private val search: Boolean,
 ) : WebChromeClient() {
   override fun onShowFileChooser(
@@ -23,19 +22,9 @@ class SiteChromeClient(
   }
 
   override fun onPermissionRequest(request: PermissionRequest) {
-    if (search) {
-      request.deny()
-      return
-    }
-    val wantsAudio = request.resources.any {
-      it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
-    }
-    // Микрофон сайта — только если системное разрешение уже выдано (этап 3).
-    if (wantsAudio && HeliWatchPermissions.hasAudio(context)) {
-      request.grant(request.resources)
-    } else {
-      request.deny()
-    }
+    // Разрешение Android для голосового чата не является согласием на захват
+    // микрофона произвольным сайтом в WebView. Запросы сайтов пока запрещены.
+    request.deny()
   }
 
   override fun onShowCustomView(view: View, callback: CustomViewCallback) {

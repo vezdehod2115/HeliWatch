@@ -325,9 +325,9 @@ export async function listPeerTotals(): Promise<PeerTotal[]> {
 }
 
 /** Импорт бэкапа: агрегат заменяется записью из файла. */
-export async function importPeerStats(stats: PeerStats[]): Promise<void> {
+export async function importPeerStats(stats: PeerStats[]): Promise<boolean> {
   for (const stat of stats) {
-    await executeSql(
+    const saved = await executeSql(
       `INSERT INTO peer_stats (peer_user_id, day, sessions, seconds_total, seconds_voice, seconds_watch, modes_json, last_meet_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT(peer_user_id, day) DO UPDATE SET
@@ -348,7 +348,9 @@ export async function importPeerStats(stats: PeerStats[]): Promise<void> {
         stat.lastMeetAt,
       ],
     );
+    if (!saved) return false;
   }
+  return true;
 }
 
 export async function clearSessions(): Promise<boolean> {

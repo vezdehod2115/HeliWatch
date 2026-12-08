@@ -445,6 +445,14 @@ export async function handleDmEvent(
       return;
     }
     case 'friend-accepted': {
+      const friend = await getFriend(event.from);
+      const outgoing = await listOutboxForPeer(event.from);
+      const requested = outgoing.some(
+        (entry) => outboxType(entry.payloadJson) === 'friend-request',
+      );
+      if (!friend && !requested) {
+        return;
+      }
       await upsertFriend({
         userId: event.from,
         displayName: event.card.name,
@@ -515,6 +523,8 @@ export async function handleDmEvent(
             },
             context,
           );
+        } else if (message.t === 'friend-remove') {
+          await handleDmEvent({ type: 'friend-removed', from: message.from }, context);
         }
       }
       context.onChange?.();

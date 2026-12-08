@@ -33,8 +33,8 @@ class SiteWebViewClient(private val search: Boolean) : WebViewClient() {
     val uri = request.url
     val scheme = uri.scheme?.lowercase()
     if (scheme == "http" || scheme == "https" || (!search && scheme == "file")) return false
-    // Переход на внешнее приложение не должен сворачивать комнату из поиска.
-    return search || !HeliWatchBridge.openExternal(uri)
+    HeliWatchBridge.openExternal(uri)
+    return true
   }
 
   override fun onReceivedError(

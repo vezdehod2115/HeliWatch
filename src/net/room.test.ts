@@ -824,6 +824,20 @@ describe('RoomClient: фото и голос', () => {
     expect(image.name).toBe('Хост');
   });
 
+  it('не отправляет фото участникам, ожидающим допуска', async () => {
+    const { host, guest, hostChannel, guestChannel } = await stage6Pair({ hostKnock: true });
+    const send = vi.spyOn(hostChannel, 'send');
+    const sendBlob = vi.spyOn(hostChannel, 'sendBlob');
+
+    const result = await host.sendImage({ bytes: new Uint8Array([1, 2, 3]), mime: 'image/jpeg', w: 1, h: 1 }).done;
+    expect(result.ok).toBe(false);
+    expect(guestChannel.received).not.toContainEqual(expect.objectContaining({ t: 'image-start' }));
+    expect(send.mock.calls).toHaveLength(0);
+    expect(sendBlob.mock.calls).toHaveLength(0);
+    await guest.stop();
+    await host.stop();
+  });
+
   it('микрофон идёт addStream, mute — setMicMuted без повторного addStream', async () => {
     const { host, hostChannel, guestChannel } = await createPair();
     const track = { kind: 'audio', enabled: true } as unknown as MediaStreamTrack;

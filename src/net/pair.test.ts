@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createIdentity } from './identity';
 import { PairRoom, type PairRoomEvent } from './pair';
-import { createUlid, pairRoomId } from './protocol';
+import { createUlid, pairRoomId, createEnvelope } from './protocol';
+import { signEnvelope } from './identity';
 import type { Channel } from './transport';
 
 class LinkChannel implements Channel {
@@ -118,6 +119,37 @@ describe('PairRoom: парная и инвайт-комната', () => {
 
     await roomA.stop();
     await roomB.stop();
+  });
+
+  it('не допускает повтор старого hello без ack на новый nonce канала', async () => {
+    const self = await createIdentity();
+    const peer = await createIdentity();
+    const roomId = await pairRoomId(self.userId, peer.userId);
+    const channel = new LinkChannel('peer-self');
+    const events: PairRoomEvent[] = [];
+    const room = new PairRoom({
+      roomId,
+      kind: 'pair',
+      identity: self,
+      profile: { name: 'Аня', color: '#6ff0c4' },
+      connect: async () => channel,
+      allowedUsers: [peer.userId],
+      onEvent: (event) => events.push(event),
+    });
+    await room.start();
+    channel.onPeerJoin?.('reconnected-peer');
+    const replay = createEnvelope(
+      'dm-hello',
+      { nonce: 'old-nonce-from-recorded-hello', profile: { name: 'Боря', color: '#8ab4ff' }, kind: 'pair' },
+      peer.userId,
+      roomId,
+    );
+    replay.sig = await signEnvelope(replay, peer.privateJwk);
+    channel.onMessage?.(replay, 'reconnected-peer');
+    await settle();
+
+    expect(events).not.toContainEqual(expect.objectContaining({ type: 'ready', userId: peer.userId }));
+    await room.stop();
   });
 
   it('не пускает в парную комнату третьего участника', async () => {

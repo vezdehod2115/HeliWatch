@@ -13,6 +13,10 @@ export async function readKeys(): Promise<KeysRow | null> {
   return rows[0] ?? null;
 }
 
+export async function clearKeys(): Promise<boolean> {
+  return executeSql('DELETE FROM keys WHERE id = 1');
+}
+
 export async function saveKeys(
   publicJwk: string,
   privateJwk: string,
