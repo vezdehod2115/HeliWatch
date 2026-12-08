@@ -215,6 +215,7 @@ export async function sendFriendRequest(
     avatarHash: context.profile.avatarHash ?? undefined,
     note: note ? note.slice(0, FRIEND_NOTE_MAX) : undefined,
   };
+  await deleteOutboxFriendCommands(toUserId, ['friend-remove']);
   const envelope = await queueSignedToPeer(context, 'friend-request', payload, toUserId);
   return envelope !== null;
 }
@@ -238,6 +239,7 @@ export async function sendFriendAccept(
     color: context.profile.color,
     avatarHash: context.profile.avatarHash ?? undefined,
   };
+  await deleteOutboxFriendCommands(toUserId, ['friend-remove']);
   const envelope = await queueSignedToPeer(context, 'friend-accept', payload, toUserId);
   await dropFriendRequest(toUserId);
   await deleteOutboxFriendRequests(toUserId);
@@ -253,10 +255,18 @@ export async function sendFriendAccept(
 }
 
 async function deleteOutboxFriendRequests(userId: string): Promise<void> {
+  await deleteOutboxFriendCommands(userId, ['friend-request']);
+}
+
+/** Новое решение о дружбе отменяет противоположные команды прошлой связи. */
+async function deleteOutboxFriendCommands(userId: string, types: string[]): Promise<void> {
   const entries = await listOutboxForPeer(userId);
   for (const entry of entries) {
-    if (outboxType(entry.payloadJson) === 'friend-request') {
-      await deleteOutbox(entry.id);
+    const type = outboxType(entry.payloadJson);
+    if (type && types.includes(type)) {
+      if (!await deleteOutbox(entry.id)) {
+        throw new Error('Не удалось отменить устаревшую команду дружбы');
+      }
     }
   }
 }
@@ -271,6 +281,7 @@ function outboxType(payloadJson: string): string | null {
 }
 
 export async function sendFriendRemove(context: DmContext, toUserId: string): Promise<void> {
+  await deleteOutboxFriendCommands(toUserId, ['friend-request', 'friend-accept']);
   await removeFriend(toUserId);
   await dropFriendRequest(toUserId);
   await queueSignedToPeer(context, 'friend-remove', {}, toUserId);

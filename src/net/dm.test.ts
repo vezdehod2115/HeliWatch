@@ -19,7 +19,7 @@ vi.mock('../db/repo/outbox', () => ({
 }));
 vi.mock('../db/repo/settings', () => ({ SETTINGS_KEYS: { friendPending: 'friend.pending', dmReadPrefix: 'dm.read.' }, readSetting: db.readSetting, readSettingsByPrefix: db.readSettingsByPrefix, writeSetting: db.writeSetting }));
 
-import { handleDmEvent } from './dm';
+import { flushOutboxToPeer, handleDmEvent, sendFriendAccept, sendFriendRemove, sendFriendRequest } from './dm';
 
 const eventCard = { name: 'Боря', color: '#8ab4ff' };
 const friendRequest = {
@@ -36,13 +36,14 @@ function context() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   db.getFriend.mockResolvedValue(null);
   db.listOutboxForPeer.mockResolvedValue([]);
   db.removeFriend.mockResolvedValue(true);
   db.upsertFriend.mockResolvedValue(true);
   db.readSetting.mockResolvedValue([]);
   db.writeSetting.mockResolvedValue(true);
+  db.deleteOutbox.mockResolvedValue(true);
 });
 
 describe('личные сообщения: взаимное подтверждение дружбы и отложенное удаление', () => {
@@ -55,6 +56,52 @@ describe('личные сообщения: взаимное подтвержде
     db.listOutboxForPeer.mockResolvedValue([{ id: 'request-1', payloadJson: JSON.stringify({ ...friendRequest, to: 'peer-user' }) }]);
     await handleDmEvent({ type: 'friend-accepted', from: 'peer-user', card: eventCard }, context());
     expect(db.upsertFriend).toHaveBeenCalledWith(expect.objectContaining({ userId: 'peer-user', displayName: 'Боря' }));
+  });
+
+  it.each(['request', 'accept'] as const)('после удаления и нового %s не отправляет старый friend-remove', async (action) => {
+    const queue = new Map<string, { id: string; payloadJson: string; sig: string }>();
+    const ctx = context();
+    let sequence = 0;
+    ctx.transport.createSigned.mockImplementation(async (type, data, to) => ({
+      ...friendRequest, id: `ULID12345678${++sequence}`, t: type, d: data, to, sig: 'signature',
+    }));
+    db.enqueueOutbox.mockImplementation(async (entry) => {
+      queue.set(entry.id, { id: entry.id, payloadJson: JSON.stringify(entry.payload), sig: entry.sig });
+      return true;
+    });
+    db.listOutboxForPeer.mockImplementation(async () => [...queue.values()]);
+    db.deleteOutbox.mockImplementation(async (id) => queue.delete(id));
+    await sendFriendRemove(ctx, 'peer-user');
+    expect([...queue.values()].map((entry) => JSON.parse(entry.payloadJson).t)).toEqual(['friend-remove']);
+    if (action === 'request') {
+      await sendFriendRequest(ctx, 'peer-user');
+    } else {
+      await sendFriendAccept(ctx, 'peer-user', eventCard);
+    }
+    ctx.transport.sendJson.mockReturnValue(true);
+    await flushOutboxToPeer(ctx.transport, ctx.selfUserId, 'peer-user');
+    expect(ctx.transport.sendJson).toHaveBeenCalledWith('dm-outbox-offer', {
+      messages: [expect.objectContaining({ t: `friend-${action}`, to: 'peer-user' })],
+    }, 'peer-user');
+  });
+
+  it('удаление отменяет старые заявки и подтверждения', async () => {
+    db.listOutboxForPeer.mockResolvedValue([
+      { id: 'request', payloadJson: JSON.stringify(friendRequest) },
+      { id: 'accept', payloadJson: JSON.stringify({ ...friendRequest, t: 'friend-accept' }) },
+      { id: 'message', payloadJson: JSON.stringify({ ...friendRequest, t: 'dm-message' }) },
+    ]);
+    db.deleteOutbox.mockResolvedValue(true);
+    await sendFriendRemove(context(), 'peer-user');
+    expect(db.deleteOutbox.mock.calls).toEqual([['request'], ['accept']]);
+  });
+
+  it('не отправляет новую заявку, если старое удаление не удалось отменить', async () => {
+    db.listOutboxForPeer.mockResolvedValue([{ id: 'remove', payloadJson: JSON.stringify({ ...friendRequest, t: 'friend-remove' }) }]);
+    db.deleteOutbox.mockResolvedValue(false);
+    const ctx = context();
+    await expect(sendFriendRequest(ctx, 'peer-user')).rejects.toThrow('Не удалось отменить');
+    expect(ctx.transport.createSigned).not.toHaveBeenCalled();
   });
 
   it('применяет friend-remove из проверенной пачки outbox и безопасно повторяет удаление', async () => {

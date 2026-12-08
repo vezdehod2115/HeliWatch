@@ -121,6 +121,51 @@ describe('PairRoom: парная и инвайт-комната', () => {
     await roomB.stop();
   });
 
+  it.each([true, false])('ранний ack сохраняется только для той же identity hello (совпадает: %s)', async (matchingIdentity) => {
+    const self = await createIdentity();
+    const peer = await createIdentity();
+    const ackSigner = matchingIdentity ? peer : await createIdentity();
+    const roomId = await pairRoomId(self.userId, peer.userId);
+    const channel = new LinkChannel('peer-self');
+    const sent: unknown[] = [];
+    channel.send = (data) => { sent.push(data); };
+    const events: PairRoomEvent[] = [];
+    const room = new PairRoom({
+      roomId,
+      kind: 'pair',
+      identity: self,
+      profile: { name: 'Аня', color: '#6ff0c4' },
+      connect: async () => channel,
+      allowedUsers: [peer.userId],
+      onEvent: (event) => events.push(event),
+    });
+    await room.start();
+    try {
+      channel.onPeerJoin?.('peer-remote');
+      await settle();
+      const hello = sent.find((value) => (value as { t?: string }).t === 'dm-hello') as { d: { nonce: string } };
+      expect(hello).toBeDefined();
+      const ack = createEnvelope('dm-hello-ack', { nonce: hello.d.nonce }, ackSigner.userId, roomId);
+      ack.sig = await signEnvelope(ack, ackSigner.privateJwk);
+      channel.onMessage?.(ack, 'peer-remote');
+      await settle();
+      expect(events).not.toContainEqual(expect.objectContaining({ type: 'ready' }));
+
+      const peerHello = createEnvelope('dm-hello', {
+        nonce: 'fresh-remote-hello-nonce',
+        profile: { name: 'Боря', color: '#8ab4ff' },
+        kind: 'pair',
+      }, peer.userId, roomId);
+      peerHello.sig = await signEnvelope(peerHello, peer.privateJwk);
+      channel.onMessage?.(peerHello, 'peer-remote');
+      await settle();
+      expect(room.hasPeer(peer.userId)).toBe(matchingIdentity);
+      expect(events.some((event) => event.type === 'ready')).toBe(matchingIdentity);
+    } finally {
+      await room.stop();
+    }
+  });
+
   it('не допускает повтор старого hello без ack на новый nonce канала', async () => {
     const self = await createIdentity();
     const peer = await createIdentity();

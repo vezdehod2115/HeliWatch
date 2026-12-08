@@ -103,6 +103,7 @@ interface PairPeer {
   nonce?: string;
   nonceAt?: number;
   acked: boolean;
+  ackedBy?: string;
   ready: boolean;
   /** Подписанный hello проверен: сообщения этого пира принимаем. */
   verified: boolean;
@@ -629,7 +630,7 @@ export class PairRoom {
   }
 
   private async handleHelloAck(envelope: Envelope<DmHelloAckPayload>, peer: PairPeer | undefined): Promise<void> {
-    if (!peer || !peer.verified || !isNonceFresh(this.now(), peer.nonceAt ?? 0)) {
+    if (!peer || !isNonceFresh(this.now(), peer.nonceAt ?? 0)) {
       return;
     }
     if (typeof envelope.d.nonce !== 'string' || envelope.d.nonce !== peer.nonce) {
@@ -638,12 +639,18 @@ export class PairRoom {
     if (!(await verifyEnvelopeWithUserId(envelope, envelope.from))) {
       return;
     }
+    if (peer.userId && peer.userId !== envelope.from) {
+      return;
+    }
+    // Ack может завершить проверку раньше hello: запоминаем подписавшего,
+    // а ready разрешаем только после hello от той же идентичности.
     peer.acked = true;
+    peer.ackedBy = envelope.from;
     this.markReady(peer);
   }
 
   private markReady(peer: PairPeer): void {
-    if (peer.ready || !peer.acked || !peer.verified || !peer.userId) {
+    if (peer.ready || !peer.acked || !peer.verified || !peer.userId || peer.ackedBy !== peer.userId) {
       return;
     }
     peer.ready = true;
