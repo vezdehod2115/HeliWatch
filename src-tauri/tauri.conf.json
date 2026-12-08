@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "HeliWatch",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "identifier": "dev.heliwatch.app",
   "build": {
     "frontendDist": "../dist",
@@ -36,7 +36,7 @@
       "icons/icon.ico"
     ],
     "android": {
-      "versionCode": 10001,
+      "versionCode": 10002,
       "debugApplicationIdSuffix": ".debug"
     }
   }

@@ -158,11 +158,13 @@ export class VoiceEngine {
   setMuted(muted: boolean): void {
     if (this.stopped) return;
     this.localMuted = muted;
-    for (const track of this.local?.stream.getAudioTracks() ?? []) track.enabled = !muted;
     if (muted) {
-      this.local?.analysis?.reset();
-      this.callbacks.onLocal?.(silence());
+      // `enabled = false` mutes samples but leaves Android's microphone capture
+      // active. Release the stream so the system recording indicator can stop.
+      this.releaseLocal();
+      return;
     }
+    for (const track of this.local?.stream.getAudioTracks() ?? []) track.enabled = true;
   }
 
   /** Новый stream того же пира заменяет анализ; повторные события — no-op. */

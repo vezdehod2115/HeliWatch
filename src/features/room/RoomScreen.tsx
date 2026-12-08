@@ -730,18 +730,26 @@ export function RoomScreen({
     if (!client || !engine || roomMediaStopped.current || pendingMic.current) return;
     if (!engine.active) {
       if (client.phase !== 'joined') return;
+      client.setMicMuted(false);
+      engine.setMuted(false);
       pendingMic.current = engine;
       setVoiceBusy(true);
       const isCurrent = () => !roomMediaStopped.current &&
         clientRef.current === client && voiceEngineRef.current === engine;
       void engine.start().then((stream) => {
         if (!isCurrent() || engine.stream !== stream) return;
-        // Запрос приглушить микрофон мог прийти, пока Android спрашивал разрешение.
-        const muted = client.micMuted;
-        engine.setMuted(muted);
+        // При запросе выключить во время системного диалога захват сразу отпускаем.
+        if (client.micMuted) {
+          engine.setMuted(true);
+          setVoiceActive(false);
+          setVoiceMuted(true);
+          return;
+        }
+        client.setMicMuted(false);
+        engine.setMuted(false);
         client.attachVoice(stream);
         setVoiceActive(true);
-        setVoiceMuted(muted);
+        setVoiceMuted(false);
       }).catch((error: unknown) => {
         if (isCurrent()) notifyRef.current(describeVoiceError(error));
       }).finally(() => {
@@ -752,8 +760,16 @@ export function RoomScreen({
       return;
     }
     const muted = !client.micMuted;
-    engine.setMuted(muted);
-    client.setMicMuted(muted);
+    if (muted) {
+      const stream = engine.stream;
+      client.setMicMuted(true);
+      if (stream) client.detachVoice(stream);
+      engine.setMuted(true);
+      setVoiceActive(false);
+    } else {
+      client.setMicMuted(false);
+      engine.setMuted(false);
+    }
     setVoiceMuted(muted);
   }, []);
 
@@ -1039,8 +1055,12 @@ export function RoomScreen({
           break;
         case 'mute-request': {
           const client = clientRef.current;
-          voiceEngineRef.current?.setMuted(true);
+          const engine = voiceEngineRef.current;
+          const stream = engine?.stream;
           client?.setMicMuted(true);
+          if (stream) client?.detachVoice(stream);
+          engine?.setMuted(true);
+          setVoiceActive(false);
           setVoiceMuted(true);
           notifyRef.current(`${event.name} попросил выключить микрофон`);
           break;

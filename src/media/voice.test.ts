@@ -148,7 +148,7 @@ describe('VoiceEngine', () => {
     expect(contexts).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(LEVEL_INTERVAL_MS);
-    expect(onLocal).toHaveBeenLastCalledWith({ speaking: false, level: 0, db: -80 });
+    expect(onLocal).not.toHaveBeenCalled();
 
     engine.setMuted(false);
     expect(track.enabled).toBe(true);
@@ -159,6 +159,33 @@ describe('VoiceEngine', () => {
     expect(track.stop).toHaveBeenCalledOnce();
     expect(contexts[0]?.close).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('останавливает захват при mute и заново запрашивает микрофон при unmute', async () => {
+    vi.useFakeTimers();
+    const contexts = installAudioContexts();
+    const first = voiceStream();
+    const second = voiceStream();
+    const getUserMedia = vi.fn()
+      .mockResolvedValueOnce(first.stream)
+      .mockResolvedValueOnce(second.stream);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const engine = new VoiceEngine();
+
+    await engine.start();
+    expect(engine.active).toBe(true);
+    engine.setMuted(true);
+    expect(engine.active).toBe(false);
+    expect(engine.stream).toBeNull();
+    expect(first.track.stop).toHaveBeenCalledOnce();
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+
+    engine.setMuted(false);
+    await expect(engine.start()).resolves.toBe(second.stream);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(second.track.enabled).toBe(true);
+    engine.stop();
   });
 
   it('позволяет повторить запрос разрешения после отказа', async () => {
