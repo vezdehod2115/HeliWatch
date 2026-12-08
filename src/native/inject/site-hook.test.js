@@ -16,6 +16,11 @@ class Target {
     this.listeners.set(type, (this.listeners.get(type) ?? []).filter((entry) => entry.listener !== listener));
   }
 
+  dispatchEvent(event) {
+    this.emit(event.type, this);
+    return true;
+  }
+
   emit(type, target) {
     const event = { type, target, preventDefault: vi.fn(), stopPropagation: vi.fn() };
     for (const { listener } of this.listeners.get(type) ?? []) {
@@ -70,7 +75,7 @@ function video(properties = {}) {
 
 // Исполняем тот же raw-скрипт, который Kotlin загружает в WebView, а команды
 // и события проверяем через публичный API и HeliNative, не через внутренние функции.
-function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], viewport, dpr, search = false } = {}) {
+function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], viewport, dpr, search = false, configureWindow } = {}) {
   const messages = [];
   const location = new URL(href);
   const document = Object.assign(new Target(), {
@@ -106,6 +111,10 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
   const window = Object.assign(new Target(), {
     innerWidth: 400,
     innerHeight: 800,
+    outerWidth: 400,
+    outerHeight: 800,
+    screen: { width: 400, height: 800 },
+    Event: class { constructor(type) { this.type = type; } },
     __heliwatchSearch: search,
     visualViewport: viewport,
     devicePixelRatio: dpr,
@@ -114,6 +123,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     setTimeout,
     clearTimeout,
   });
+  configureWindow?.(window);
   runInNewContext(`${pipSource}\n${source}`, {
     document,
     window,
@@ -141,6 +151,38 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe('authoritative site playback samples', () => {
+  it('publishes a fresh full sample for an initially paused video without media events', () => {
+    const clip = video({ paused: true, currentTime: 11, duration: 125, playbackRate: 1.25 });
+    const page = load({ videos: [clip] });
+    page.messages.length = 0; // Native session starts after the initial found event was already sent.
+    vi.advanceTimersByTime(3000);
+    expect(page.messages.filter(({ t }) => t === 'video')).toEqual([]);
+    expect(page.hook.samplePlayback()).toBe(true);
+    expect(page.messages).toEqual([expect.objectContaining({
+      t: 'video', event: 'sample', count: 1, found: true, playing: false,
+      time: 11, duration: 125, rate: 1.25, muted: false,
+      width: 1280, height: 720, src: clip.currentSrc,
+    })]);
+    expect(clip.paused).toBe(true);
+  });
+
+  it('tags samples and media events with the captured document token after the global marker changes', () => {
+    const clip = video({ paused: true });
+    const page = load({ videos: [clip], configureWindow(window) { window.__heliwatchDocument = 7; } });
+    page.messages.length = 0;
+    page.window.__heliwatchDocument = 8;
+    expect(page.hook.samplePlayback()).toBe(true);
+    clip.emit('timeupdate');
+    const samples = page.messages.filter(({ t }) => t === 'video');
+    expect(samples.map(({ event, document }) => ({ event, document }))).toEqual([
+      { event: 'sample', document: 7 },
+      { event: 'timeupdate', document: 7 },
+    ]);
+    expect(page.window.__heliwatchDocument).toBe(8);
+  });
+});
 
 describe('выбор ролика через site-hook', () => {
   it('независимый WebView сразу ищет варианты и оставляет предпросмотр без звука', () => {
@@ -375,6 +417,144 @@ describe('переход сайта в Android PiP', () => {
     expect(clip.paused).toBe(true);
     expect(clip.play).not.toHaveBeenCalled();
     expect(page.messages.at(-1)).toMatchObject({ event: 'remote-pause', playing: false });
+  });
+});
+
+describe('native PiP window dimensions', () => {
+  const frame = { cmd: 'setWindow', on: true, x: 0, y: 90, w: 400, h: 300 };
+
+  it('refreshes the site PiP heuristic before resize listeners and avoids recurring pauses beyond recovery', () => {
+    const clip = video();
+    const pause = vi.fn();
+    let sitePip = true;
+    const page = load({
+      videos: [clip],
+      configureWindow(window) {
+        window.outerWidth = 160;
+        window.outerHeight = 90;
+        window.addEventListener('resize', () => {
+          sitePip = window.outerWidth * window.outerHeight / (window.screen.width * window.screen.height) < 0.33;
+        });
+      },
+    });
+    clip.addEventListener('timeupdate', () => { if (sitePip) pause(); });
+    page.hook.apply(frame);
+    page.hook.setPip(true);
+    expect(sitePip).toBe(false);
+    expect([page.window.outerWidth, page.window.outerHeight]).toEqual([400, 800]);
+    expect([page.window.innerWidth, page.window.innerHeight]).toEqual([400, 800]);
+    for (let i = 0; i < 40; i += 1) {
+      vi.advanceTimersByTime(250);
+      clip.emit('timeupdate');
+    }
+    expect(pause).not.toHaveBeenCalled();
+    expect(page.window.__heliwatchPipPlayback.holdsPause(clip)).toBe(false);
+    page.hook.setPip(false);
+    expect(sitePip).toBe(true);
+    expect([page.window.outerWidth, page.window.outerHeight]).toEqual([160, 90]);
+  });
+
+  it('preserves original accessors across repeated entry and follows screen and native geometry', () => {
+    let nativeWidth = 160;
+    let nativeHeight = 90;
+    const widthDescriptor = { configurable: true, enumerable: false, get: () => nativeWidth };
+    const heightDescriptor = { configurable: true, enumerable: true, get: () => nativeHeight };
+    const page = load({ configureWindow(window) {
+      Object.defineProperty(window, 'outerWidth', widthDescriptor);
+      Object.defineProperty(window, 'outerHeight', heightDescriptor);
+    } });
+    page.hook.apply(frame);
+    for (let i = 0; i < 3; i += 1) {
+      page.hook.setPip(true);
+      const getter = Object.getOwnPropertyDescriptor(page.window, 'outerWidth').get;
+      page.hook.setPip(true);
+      expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth').get).toBe(getter);
+      nativeWidth = 1000;
+      page.window.screen.height = 900;
+      expect([page.window.outerWidth, page.window.outerHeight]).toEqual([1000, 900]);
+      page.hook.setPip(false);
+      expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth')).toEqual(widthDescriptor);
+      expect(Object.getOwnPropertyDescriptor(page.window, 'outerHeight')).toEqual(heightDescriptor);
+      nativeWidth = 170;
+      nativeHeight = 95;
+      expect([page.window.outerWidth, page.window.outerHeight]).toEqual([170, 95]);
+    }
+  });
+
+  it('removes temporary own properties to restore inherited native accessors', () => {
+    let width = 160;
+    const page = load({ configureWindow(window) {
+      delete window.outerWidth;
+      delete window.outerHeight;
+      const prototype = Object.create(Object.getPrototypeOf(window));
+      Object.defineProperties(prototype, {
+        outerWidth: { configurable: true, get: () => width },
+        outerHeight: { configurable: true, get: () => 90 },
+      });
+      Object.setPrototypeOf(window, prototype);
+    } });
+    page.hook.apply(frame);
+    page.hook.setPip(true);
+    expect(page.window.outerWidth).toBe(400);
+    page.hook.setPip(false);
+    expect(Object.hasOwn(page.window, 'outerWidth')).toBe(false);
+    expect(Object.hasOwn(page.window, 'outerHeight')).toBe(false);
+    width = 180;
+    expect(page.window.outerWidth).toBe(180);
+  });
+
+  it('leaves search and unframed pages untouched', () => {
+    for (const search of [false, true]) {
+      const page = load({ search });
+      const original = Object.getOwnPropertyDescriptors(page.window);
+      page.hook.setPip(true);
+      expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth')).toEqual(original.outerWidth);
+      if (search) {
+        page.hook.apply(frame);
+        expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth')).toEqual(original.outerWidth);
+        expect(Object.getOwnPropertyDescriptor(page.window, 'outerHeight')).toEqual(original.outerHeight);
+      }
+    }
+  });
+
+  it('restores descriptors on frame clearing, browse entry and document teardown', () => {
+    const page = load();
+    const original = Object.getOwnPropertyDescriptors(page.window);
+    const restored = () => {
+      expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth')).toEqual(original.outerWidth);
+      expect(Object.getOwnPropertyDescriptor(page.window, 'outerHeight')).toEqual(original.outerHeight);
+    };
+    page.hook.apply(frame);
+    page.hook.setPip(true);
+    page.hook.apply({ cmd: 'setWindow', on: false });
+    restored();
+    page.hook.apply(frame);
+    page.browse();
+    restored();
+    page.browse(false);
+    restored();
+    page.hook.apply(frame);
+    expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth').get).toBeTypeOf('function');
+    page.window.emit('pagehide');
+    restored();
+    page.window.emit('resize'); // A late callback must not reinstall overrides after teardown.
+    restored();
+    page.window.emit('pageshow');
+    expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth').get).toBeTypeOf('function');
+    page.hook.setPip(false);
+    restored();
+  });
+
+  it('rolls back the first override when another dimension is non-configurable', () => {
+    const page = load({ configureWindow(window) {
+      Object.defineProperty(window, 'outerHeight', { value: 90, configurable: false });
+    } });
+    const original = Object.getOwnPropertyDescriptors(page.window);
+    page.hook.apply(frame);
+    expect(page.hook.setPip(true)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(page.window, 'outerWidth')).toEqual(original.outerWidth);
+    expect(Object.getOwnPropertyDescriptor(page.window, 'outerHeight')).toEqual(original.outerHeight);
+    expect(page.hook.setPip(false)).toBe(true);
   });
 });
 

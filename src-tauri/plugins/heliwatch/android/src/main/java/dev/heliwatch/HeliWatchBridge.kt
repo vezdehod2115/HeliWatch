@@ -798,6 +798,7 @@ object HeliWatchBridge {
       if (SessionState.roomActive && SessionState.code != code) stopSession()
       SessionState.begin(code)
       applySessionState(state)
+      sampleSitePlayback()
       containerRef?.refreshPlaybackVisibility()
       if (isFullscreen()) updateFullscreenUi()
       pipRef?.apply()
@@ -968,6 +969,20 @@ object HeliWatchBridge {
     }
     SessionState.roomId?.let { SessionArtwork.onMediaIdentity(it, artworkSource) }
     refreshArtwork()
+    if (modeChanged && mode == "site") sampleSitePlayback()
+  }
+
+  /** A paused video may have emitted its last sample before the native session was ready. */
+  private fun sampleSitePlayback() {
+    if (!SessionState.roomActive || SessionState.mode != "site" || siteQuiescent || !siteFrames.ready) return
+    val webView = siteRef ?: return
+    val document = siteFrames.document
+    val script =
+      "if(window.__heliwatchDocument===$document&&window.__heliwatchFrameDocument===$document&&" +
+        "window.__heliwatch&&typeof window.__heliwatch.samplePlayback==='function')" +
+        "window.__heliwatch.samplePlayback();"
+    runCatching { webView.evaluateJavascript(script, null) }
+      .onFailure { Log.w(TAG, "sampleSitePlayback", it) }
   }
 
   private fun resetSitePlayback() {
@@ -1087,7 +1102,7 @@ object HeliWatchBridge {
     if (!isCurrentSite(webView)) return
     val search = webView === browsePage?.view
     val document = siteFrames.document
-    val hook = PageHook.wrap("window.__heliwatchSearch = $search;\n$source")
+    val hook = PageHook.wrap("window.__heliwatchDocument = $document; window.__heliwatchSearch = $search;\n$source")
     val script = if (search) hook else
       "(function(){var result=$hook;" +
         "if((result==='ok'||result==='already')&&!(window.__heliwatchFrameDocument>$document))" +
@@ -1098,6 +1113,7 @@ object HeliWatchBridge {
       if (!search && ok && siteFrames.markReady(document)) {
         applySiteWindow(webView)
         if (activityRef?.get()?.isInPictureInPictureMode == true) setSitePipClass(true)
+        sampleSitePlayback()
       }
       emitSiteEvent(webView, JSObject().apply {
         put("t", "hook")
@@ -1112,7 +1128,7 @@ object HeliWatchBridge {
       mainHandler.post { onPageMessage(message, browseId) }
       return
     }
-    if (browseId == null && siteQuiescent) return
+    if (browseId == null && (siteQuiescent || message.optLong("document", -1) != siteFrames.document)) return
     if (browseId != null && browsePage?.id != browseId) return
     val type = message.optString("t")
     if (type.isEmpty() || type.length > 32) return

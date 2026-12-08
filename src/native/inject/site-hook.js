@@ -16,6 +16,7 @@
   }
 
   var VERSION = 1;
+  var hookDocument = window.__heliwatchDocument;
   var searchPage = window.__heliwatchSearch === true;
   var pipPlayback = window.__heliwatchPipPlayback;
   var REMOTE_GUARD_MS = 800;
@@ -97,6 +98,7 @@
   function post(payload) {
     try {
       payload.v = VERSION;
+      payload.document = hookDocument;
       if (window.HeliNative && typeof window.HeliNative.post === 'function') {
         window.HeliNative.post(JSON.stringify(payload));
       }
@@ -306,6 +308,7 @@
       state.selectionTimer = null;
       state.selection = null;
     }
+    syncPipWindowDimensions();
     return true;
   }
 
@@ -582,6 +585,64 @@
     });
   }
 
+  var pipWindowDimensions = null;
+  var pageHidden = false;
+
+  function restorePipWindowDimensions() {
+    var saved = pipWindowDimensions;
+    if (!saved) return false;
+    pipWindowDimensions = null;
+    saved.forEach(function (item) {
+      if (!item.installed) return;
+      if (item.own) Object.defineProperty(window, item.name, item.own);
+      else delete window[item.name];
+    });
+    return true;
+  }
+
+  function syncPipWindowDimensions() {
+    var active = !pageHidden && !searchPage && !state.browsing && state.frame && state.pipMode && document.documentElement;
+    var changed = false;
+    if (!active) {
+      changed = restorePipWindowDimensions();
+    } else if (!pipWindowDimensions) {
+      // YouTube treats a small outer/screen area as its own PiP and pauses playback.
+      // Android owns this PiP window; retain native getters and report at least screen size here.
+      var saved = ['outerWidth', 'outerHeight'].map(function (name) {
+        var owner = window;
+        var descriptor;
+        while (owner && !(descriptor = Object.getOwnPropertyDescriptor(owner, name))) {
+          owner = Object.getPrototypeOf(owner);
+        }
+        return { name: name, own: Object.getOwnPropertyDescriptor(window, name), native: descriptor, installed: false };
+      });
+      pipWindowDimensions = saved;
+      try {
+        saved.forEach(function (item, index) {
+          Object.defineProperty(window, item.name, {
+            configurable: true,
+            enumerable: item.own ? item.own.enumerable : true,
+            get: function () {
+              var descriptor = item.native;
+              var nativeValue = descriptor && (descriptor.get ? descriptor.get.call(window) : descriptor.value);
+              var screenValue = window.screen && window.screen[index === 0 ? 'width' : 'height'];
+              return Math.max(Number(nativeValue) || 0, Number(screenValue) || 0);
+            },
+          });
+          item.installed = true;
+        });
+        changed = true;
+      } catch (_) {
+        // Some WebViews expose non-configurable properties; never leave half an override installed.
+        restorePipWindowDimensions();
+      }
+    }
+    // Native resize may already have run before the PiP callback. Refresh the site's cached decision.
+    if (changed && typeof window.dispatchEvent === 'function' && typeof window.Event === 'function') {
+      window.dispatchEvent(new window.Event('resize'));
+    }
+  }
+
   function clearFrameRoot(root) {
     root.classList.remove('hw-framed');
     root.classList.remove('hw-pip');
@@ -589,6 +650,7 @@
   }
 
   function renderFrame() {
+    syncPipWindowDimensions();
     clearTimeout(state.frameRepair);
     state.frameRepair = null;
     var root = document.documentElement;
@@ -888,6 +950,14 @@
       document.addEventListener('loadedmetadata', queueSelectionScan, passiveCapture);
       document.addEventListener('emptied', queueSelectionScan, passiveCapture);
       document.addEventListener('resize', queueSelectionScan, passiveCapture);
+      window.addEventListener('pagehide', function () {
+        pageHidden = true;
+        restorePipWindowDimensions();
+      });
+      window.addEventListener('pageshow', function () {
+        pageHidden = false;
+        renderFrame();
+      });
       window.addEventListener('popstate', scan);
       window.addEventListener('hashchange', scan);
       // При pinch-zoom/панораме fixed-кадр надо пересчитать: иначе видео
@@ -928,6 +998,11 @@
 
   window.__heliwatch = {
     version: VERSION,
+    samplePlayback: function () {
+      scan();
+      emitVideo('sample');
+      return true;
+    },
     probe: function () {
       scan();
       reportPage();
