@@ -10,7 +10,6 @@ src-tauri/gen/schemas/
 *.keystore
 *.p12
 .env
-/AGENTS.md
 
 # Tauri CLI генерирует эти файлы Android-проекта при сборке
 src-tauri/gen/android/tauri.settings.gradle
