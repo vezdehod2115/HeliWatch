@@ -39,6 +39,7 @@
     'seeked',
     'timeupdate',
     'ratechange',
+    'loadstart',
     'loadedmetadata',
     'emptied',
     'resize',
@@ -363,7 +364,7 @@
       muted: video ? !!video.muted : false,
       width: video && video.videoWidth ? video.videoWidth : 0,
       height: video && video.videoHeight ? video.videoHeight : 0,
-      src: video && video.currentSrc ? String(video.currentSrc).slice(0, 2048) : '',
+      src: video ? videoSource(video).slice(0, 2048) : '',
     };
     if (extra) {
       for (var key in extra) {

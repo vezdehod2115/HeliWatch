@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import pipSource from './pip-playback.js?raw';
 import source from './site-hook.js?raw';
 import framesSource from './site-frames.js?raw';
+import { applySiteEvent } from '../../features/site/applySiteEvent';
+import { EMPTY_STATUS } from '../../features/site/types';
+import { canStartSitePlayback, planSiteAlignment } from '../../features/room/sitePlayback';
 
 class Target {
   listeners = new Map();
@@ -182,6 +185,51 @@ function embedded(parent, frames, options = {}) {
 }
 
 describe('cross-origin embedded players', () => {
+  it.each([false, true])('starts a reloaded selected player before metadata (iframe=%s)', (nested) => {
+    const url = 'https://films.example/film/123';
+    const searchFrames = [];
+    const search = load({ href: url, videos: nested ? [] : [video()], frames: searchFrames, search: true });
+    if (nested) embedded(search, searchFrames);
+    vi.advanceTimersByTime(1200);
+    expect(search.confirm()).toBe(true);
+    vi.advanceTimersByTime(30);
+    const selected = search.selected().at(-1);
+    expect(selected).toMatchObject({ found: true, href: url });
+
+    // This is a new document, as in search -> room, with no metadata until play().
+    const clip = video({ currentSrc: '', src: 'https://cdn.example/reloaded.m3u8',
+      preload: 'none', readyState: 0, videoWidth: 0, videoHeight: 0, paused: true,
+      play: vi.fn(function () {
+        this.readyState = 1;
+        this.videoWidth = 1280;
+        this.videoHeight = 720;
+        this.paused = false;
+        this.emit('loadedmetadata');
+        this.emit('playing');
+      }),
+    });
+    const frames = [];
+    const room = load({ href: url, videos: nested ? [] : [clip], frames,
+      configureWindow(window) { window.__heliwatchPlayer = selected.player; } });
+    if (nested) embedded(room, frames, { search: false, videos: [clip] });
+    clip.emit('loadstart');
+    vi.advanceTimersByTime(1200);
+    const status = () => room.messages.reduce((state, data) =>
+      applySiteEvent(state, { t: 'page', event: data.t, data }), { ...EMPTY_STATUS, url });
+    expect(status().video).toMatchObject({ found: false, count: 1, src: clip.src });
+    const network = { by: 'host', seq: 1, playing: true, t: 10, rate: 1,
+      src: { mode: 'site', url, duration: 42, player: selected.player } };
+    expect(planSiteAlignment(url, status(), network, 1000, 1000)).toBeNull();
+    expect(canStartSitePlayback(url, { ...status(), url: 'https://films.example/previous' })).toBe(false);
+    expect(canStartSitePlayback(url, { ...status(), loading: true })).toBe(false);
+    expect(canStartSitePlayback(url, status())).toBe(true);
+    room.hook.apply({ cmd: 'play' });
+    vi.advanceTimersByTime(30);
+    expect(clip.play).toHaveBeenCalledOnce();
+    expect(status().video).toMatchObject({ found: true, playing: true });
+    expect(planSiteAlignment(url, status(), network, 1000, 1000)).toEqual([{ kind: 'seek', t: 10 }]);
+  });
+
   it('selects a playing iframe while keeping the film page URL and requiring explicit confirmation', () => {
     const frames = [];
     const page = load({ href: 'https://films.example/film/123', videos: [], frames, search: true });

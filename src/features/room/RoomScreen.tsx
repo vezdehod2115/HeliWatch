@@ -18,7 +18,7 @@ import {
   type BrowseQueueIntent,
 } from './siteQueue';
 import { SiteBrowseSession } from './siteBrowseSession';
-import { planSiteAlignment } from './sitePlayback';
+import { canStartSitePlayback, planSiteAlignment } from './sitePlayback';
 import { LocalPlayer, type LocalPlayerHandle } from '../localplay/LocalPlayer';
 import {
   RemoteStreamPlayer,
@@ -314,6 +314,7 @@ export function RoomScreen({
     replay: boolean;
   } | null>(null);
   const guestSiteSyncUrl = useRef('');
+  const guestStartupSource = useRef('');
   const nextQueueRef = useRef<() => void>(() => undefined);
 
   notifyRef.current = notify;
@@ -492,6 +493,7 @@ export function RoomScreen({
     lastLoadedUrl.current = url;
     loadedPlayer.current = playerKey;
     guestSiteSyncUrl.current = url;
+    guestStartupSource.current = '';
     if (playerChanged || !sameSiteQueueUrl(url, siteRef.current.status.url)) void siteRef.current.openUrl(url, player);
   }, [clearRateCorrection]);
 
@@ -1682,21 +1684,31 @@ export function RoomScreen({
     syncQueueIndex(url);
   }, [selfHost, site.status.loading, site.status.url, site.status.video, snapshot.mode, snapshot.phase]);
 
-  // Команда play в старом документе потеряется. Хост ждёт плеер выбранной
-  // страницы, а поздний/медленный гость применяет последний state после загрузки.
+  // Запускаем выбранный плеер даже до метаданных: Android может ждать play(),
+  // прежде чем показать размеры. Позицию/скорость выравниваем уже после метаданных.
   useEffect(() => {
     const client = clientRef.current;
-    const { url, video, loading } = site.status;
-    if (!client || snapshot.mode !== 'site' || snapshot.phase !== 'joined' || loading || !video.found) return;
+    const { video, loading } = site.status;
+    if (!client || snapshot.mode !== 'site' || snapshot.phase !== 'joined' || loading) return;
     if (client.selfIsHost) {
       const launch = queueLaunch.current;
-      if (!launch || !sameSiteQueueUrl(url, launch.url)) return;
-      if (video.playing) {
+      if (!launch || !canStartSitePlayback(launch.url, site.status)) return;
+      if (video.found && video.playing) {
         queueLaunch.current = null;
         if (launch.replay) client.publishAction({ kind: 'seek', t: video.time }, video);
         client.publishAction({ kind: 'play' }, video);
-      } else if (!launch.playRequested) {
+      } else if (!video.playing && !launch.playRequested) {
         launch.playRequested = true;
+        site.applyPlayback({ kind: 'play' });
+      }
+      return;
+    }
+    if (!video.found) {
+      const target = guestSiteSyncUrl.current;
+      const source = `${target}|${video.src}`;
+      if (client.playback.playing && sameSiteQueueUrl(client.playback.src.url ?? '', target) &&
+        canStartSitePlayback(target, site.status) && !video.playing && guestStartupSource.current !== source) {
+        guestStartupSource.current = source;
         site.applyPlayback({ kind: 'play' });
       }
       return;

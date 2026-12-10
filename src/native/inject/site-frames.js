@@ -117,7 +117,8 @@
       var score = 0;
       children = children.filter(current);
       children.forEach(function (child) {
-        if (requireSelection ? !child.selection || !child.selection.selectable : !child.video || !child.video.found) return;
+        if (requireSelection ? !child.selection || !child.selection.selectable : !child.video ||
+          (!child.video.found && !(preferred && preferred.length && child.video.count > 0))) return;
         if (requireSelection && !frameAddress(child.frame)) return;
         if (!requireSelection && preferred !== null && (!preferred.length || child.frame !== findPreferred() ||
           JSON.stringify(child.video.player || []) !== JSON.stringify(preferred.slice(1)))) return;
