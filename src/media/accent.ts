@@ -1,14 +1,11 @@
 /*
  * Динамический акцент из кадра видео (§2.5, этап 7).
  *
- * Цепочка: кадр 16×16 → средний цвет в линейном пространстве → OKLCH-коррекция
- * (L 0.62–0.86, C ≥ 0.06, оттенок сохраняется, при C < 0.05 — мятный) →
- * проверка контраста к фону ≥ 4.5:1 → EMA-сглаживание → дедбенд ΔE < 4 →
- * не чаще 1.5 с → общая тёмная палитра фона и панелей.
+ * Кадр 16×16 → четыре пространственных цвета → сглаживание → общая палитра
+ * фона, чата и панелей. Средний цвет остаётся совместимым со старым site-hook.
  *
- * Фоллбэк `#6ff0c4` включается, когда кадра нет, видео на паузе, canvas
- * tainted, акцент выключен в настройках или комната закрыта. В PiP самплинг
- * продолжается раз в 2 секунды.
+ * Пауза и пропущенные кадры сохраняют палитру; выключение настройки и выход
+ * из комнаты возвращают базовую тему. В PiP самплинг приостанавливается.
  */
 
 export interface Rgb {
@@ -27,6 +24,8 @@ export interface AccentColor {
   hex: string;
   rgb: Rgb;
   lch: Lch;
+  /** Four spatial colours, kept separately so a red/blue frame does not become grey. */
+  palette?: Rgb[];
 }
 
 /** Мятный акцент HeliWatch — фоллбэк и «фирменный» цвет (§2.5). */
@@ -40,8 +39,6 @@ export const ACCENT_C_FALLBACK = 0.11;
 export const ACCENT_MIN_CONTRAST = 4.5;
 export const ACCENT_SAMPLE_MS = 1500;
 export const ACCENT_SAMPLE_PIP_MS = 2000;
-/** Нет кадра дольше этого — возвращаем мятный. */
-export const ACCENT_IDLE_MS = 4500;
 /** ΔE меньше этого не перерисовываем: мигание раздражает больше пользы. */
 export const ACCENT_DEADBAND = 4;
 export const ACCENT_EMA_ALPHA = 0.35;
@@ -250,7 +247,27 @@ export function averageFrameColor(
   };
 }
 
-export type FrameSample = { rgb: Rgb | null; tainted: boolean };
+/** Quadrants retain the colour layout while ignoring letterboxing and subtitles. */
+export function framePalette(data: Uint8ClampedArray | Uint8Array, width: number, height: number): Rgb[] {
+  const fallback = averageFrameColor(data);
+  if (!fallback) return [];
+  return [0, 1, 2, 3].map((quadrant) => {
+    const pixels: number[] = [];
+    const left = quadrant % 2 === 0 ? 0 : Math.floor(width / 2);
+    const right = quadrant % 2 === 0 ? Math.floor(width / 2) : width;
+    const top = quadrant < 2 ? 0 : Math.floor(height / 2);
+    const bottom = quadrant < 2 ? Math.floor(height / 2) : height;
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) {
+        const offset = (y * width + x) * 4;
+        pixels.push(...data.subarray(offset, offset + 4));
+      }
+    }
+    return averageFrameColor(new Uint8Array(pixels)) ?? fallback;
+  });
+}
+
+export type FrameSample = { rgb: Rgb | null; tainted: boolean; colors?: Rgb[] };
 
 /** Кадр из локального `<video>` (режимы B/C): canvas не tainted для blob/asset. */
 export function sampleVideoFrame(
@@ -270,7 +287,7 @@ export function sampleVideoFrame(
   try {
     context.drawImage(video, 0, 0, 16, 16);
     const frame = context.getImageData(0, 0, 16, 16);
-    return { rgb: averageFrameColor(frame.data), tainted: false };
+    return { rgb: averageFrameColor(frame.data), colors: framePalette(frame.data, 16, 16), tainted: false };
   } catch {
     return { rgb: null, tainted: true };
   }
@@ -278,7 +295,7 @@ export function sampleVideoFrame(
 
 /**
  * Разбор события `frame` из site-hook: `{rgb:{r,g,b}|null, w, h}`.
- * `rgb:null` приходит при tainted canvas — это повод для фоллбэка.
+ * `rgb:null` сохраняет последнюю палитру; Android может прислать своё превью.
  */
 export function accentFromSiteFrame(data: unknown): FrameSample {
   if (typeof data !== 'object' || data === null) {
@@ -299,7 +316,13 @@ export function accentFromSiteFrame(data: unknown): FrameSample {
   if (![r, g, b].every((channel) => Number.isFinite(channel) && channel >= 0 && channel <= 255)) {
     return { rgb: null, tainted: false };
   }
-  return { rgb: { r, g, b }, tainted: false };
+  const colors = Array.isArray(record.colors) && record.colors.length === 4
+    ? record.colors.map((color) => accentFromSiteFrame({ rgb: color }).rgb)
+    : null;
+  return {
+    rgb: { r, g, b }, tainted: false,
+    ...(colors?.every((color): color is Rgb => color !== null) ? { colors } : {}),
+  };
 }
 
 export interface AccentControllerOptions {
@@ -307,8 +330,6 @@ export interface AccentControllerOptions {
   now?: () => number;
   /** Интервал между применениями: 1.5 с в обычном режиме, 2 с в PiP. */
   intervalMs?: number;
-  /** Через сколько без кадров возвращаем мятный. */
-  idleMs?: number;
 }
 
 /**
@@ -318,20 +339,17 @@ export interface AccentControllerOptions {
 export class AccentController {
   private readonly apply: (accent: AccentColor) => void;
   private readonly now: () => number;
-  private readonly idleMs: number;
   private intervalMs: number;
 
   private enabled = true;
   private pip = false;
   private current: AccentColor = FALLBACK_ACCENT;
   private lastAppliedAt = 0;
-  private lastFrameAt = 0;
   private appliedFallback = false;
 
   constructor(options: AccentControllerOptions = {}) {
     this.apply = options.apply ?? (() => undefined);
     this.now = options.now ?? (() => Date.now());
-    this.idleMs = options.idleMs ?? ACCENT_IDLE_MS;
     this.intervalMs = options.intervalMs ?? ACCENT_SAMPLE_MS;
   }
 
@@ -347,7 +365,6 @@ export class AccentController {
     if (!enabled) {
       this.applyFallback(true);
     } else {
-      this.lastFrameAt = this.now();
       this.appliedFallback = false;
     }
   }
@@ -361,14 +378,13 @@ export class AccentController {
     return this.pip;
   }
 
-  /** Новый кадр: null — видео на паузе или кадра нет. */
-  push(rgb: Rgb | null, now = this.now()): void {
+  /** Missing frames keep the current palette until an explicit reset. */
+  push(rgb: Rgb | null, now = this.now(), colors?: Rgb[]): void {
     if (!this.enabled) {
       return;
     }
-    this.lastFrameAt = now;
     if (!rgb) {
-      this.applyFallback();
+      // A pause, black frame or temporarily unreadable canvas keeps the last palette.
       return;
     }
     if (
@@ -380,46 +396,48 @@ export class AccentController {
     const corrected = correctAccent(rgb);
     if (
       this.current.hex !== FALLBACK_ACCENT.hex &&
-      deltaE(corrected.rgb, this.current.rgb) < ACCENT_DEADBAND
+      deltaE(corrected.rgb, this.current.rgb) < ACCENT_DEADBAND &&
+      (!colors || colors.every((color, index) =>
+        deltaE(color, this.current.palette?.[index] ?? this.current.rgb) < ACCENT_DEADBAND))
     ) {
       this.lastAppliedAt = now;
       return;
     }
     // EMA: тема не «прыгает» между соседними кадрами.
     const blended = blendAccent(this.current, corrected, ACCENT_EMA_ALPHA);
+    if (colors?.length === 4) {
+      blended.palette = colors.map((color, index) => {
+        const previous = this.current.palette?.[index];
+        if (!previous) return color;
+        return {
+          r: previous.r + (color.r - previous.r) * ACCENT_EMA_ALPHA,
+          g: previous.g + (color.g - previous.g) * ACCENT_EMA_ALPHA,
+          b: previous.b + (color.b - previous.b) * ACCENT_EMA_ALPHA,
+        };
+      });
+    }
     this.current = blended;
     this.lastAppliedAt = now;
     this.appliedFallback = false;
     this.apply(blended);
   }
 
-  /** Явный фоллбэк: пауза, tainted canvas, выключенный акцент, уход из комнаты. */
+  /** Явный фоллбэк: выключенный акцент или уход из комнаты. */
   applyFallback(force = false): void {
     if (!force && this.appliedFallback) {
       return;
     }
     this.appliedFallback = true;
-    if (this.current.hex === FALLBACK_ACCENT.hex) {
+    if (this.current.hex === FALLBACK_ACCENT.hex && !this.current.palette) {
       return;
     }
     this.current = FALLBACK_ACCENT;
     this.apply(FALLBACK_ACCENT);
   }
 
-  /** Периодическая проверка простоя: кадров нет — тема возвращается к мятной. */
-  tick(now = this.now()): void {
-    if (!this.enabled) {
-      return;
-    }
-    if (this.lastFrameAt > 0 && now - this.lastFrameAt > this.idleMs) {
-      this.applyFallback();
-    }
-  }
-
   reset(): void {
     this.current = FALLBACK_ACCENT;
     this.lastAppliedAt = 0;
-    this.lastFrameAt = 0;
     this.appliedFallback = false;
     this.apply(FALLBACK_ACCENT);
   }
@@ -455,9 +473,16 @@ function backgroundTone(base: Rgb, color: Rgb, weight: number): string {
 
 /** Общие точки градиента, из которых CSS выводит оттенки фона и панелей. */
 export function accentCssVariables(accent: AccentColor): Record<string, string> {
+  if (accent.hex === ACCENT_FALLBACK && !accent.palette) return {
+    '--hw-ambient-start': '#254c44', '--hw-ambient-end': '#0b181b',
+    '--hw-ambient-glow': '#2d4350', '--hw-ambient-bloom': '#164943',
+  };
+  const colors = accent.palette ?? [accent.rgb, accent.rgb, accent.rgb, accent.rgb];
   return {
-    '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, accent.rgb, 0.17),
-    '--hw-ambient-end': backgroundTone({ r: 4, g: 8, b: 14 }, accent.rgb, 0.045),
+    '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, colors[0]!, 0.28),
+    '--hw-ambient-end': backgroundTone({ r: 4, g: 8, b: 14 }, colors[3]!, 0.07),
+    '--hw-ambient-glow': backgroundTone({ r: 8, g: 12, b: 18 }, colors[1]!, 0.28),
+    '--hw-ambient-bloom': backgroundTone({ r: 8, g: 12, b: 18 }, colors[2]!, 0.28),
   };
 }
 

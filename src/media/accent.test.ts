@@ -15,6 +15,7 @@ import {
   accentFromSiteFrame,
   applyAccentToDocument,
   averageFrameColor,
+  framePalette,
   contrastRatio,
   correctAccent,
   deltaE,
@@ -92,6 +93,19 @@ describe('акцент: цветовая математика', () => {
 });
 
 describe('акцент: события и CSS', () => {
+  it('сохраняет разные цвета кадра при неизменном среднем', () => {
+    const data = new Uint8Array([240, 30, 40, 255, 30, 50, 230, 255, 30, 200, 70, 255, 220, 180, 30, 255]);
+    const colors = framePalette(data, 2, 2);
+    expect(colors).toEqual([{ r: 240, g: 30, b: 40 }, { r: 30, g: 50, b: 230 }, { r: 30, g: 200, b: 70 }, { r: 220, g: 180, b: 30 }]);
+    const controller = new AccentController();
+    const average = averageFrameColor(data)!;
+    controller.push(average, 1000, colors);
+    const before = accentCssVariables(controller.currentAccent);
+    controller.push(average, 4000, [...colors].reverse());
+    expect(accentCssVariables(controller.currentAccent)).not.toEqual(before);
+    expect(accentFromSiteFrame({ rgb: average, colors }).colors).toEqual(colors);
+    expect(accentFromSiteFrame({ rgb: average, colors: [null, ...colors.slice(1)] }).colors).toBeUndefined();
+  });
   it('разбирает кадр из site-hook и tainted-сигнал', () => {
     expect(accentFromSiteFrame({ rgb: { r: 10, g: 200, b: 120 }, w: 640, h: 360 })).toEqual({
       rgb: { r: 10, g: 200, b: 120 },
@@ -107,8 +121,10 @@ describe('акцент: события и CSS', () => {
 
   it('меняет общие точки фона и панелей, а не фирменный цвет действий', () => {
     expect(accentCssVariables(FALLBACK_ACCENT)).toEqual({
-      '--hw-ambient-start': '#1a3330',
-      '--hw-ambient-end': '#091216',
+      '--hw-ambient-start': '#254c44',
+      '--hw-ambient-end': '#0b181b',
+      '--hw-ambient-glow': '#2d4350',
+      '--hw-ambient-bloom': '#164943',
     });
     const red = accentCssVariables(correctAccent({ r: 210, g: 40, b: 40 }));
     const blue = accentCssVariables(correctAccent({ r: 30, g: 60, b: 220 }));
@@ -138,12 +154,12 @@ describe('акцент: события и CSS', () => {
   });
 
   it('даже самый яркий кадр даёт тёмное оформление с запасом контраста', () => {
-    const dim = hexToRgb('#9ab6ae')!;
+    const ink = hexToRgb('#e9fffa')!;
     // Белый ограничивает максимальную яркость по каждому RGB-каналу.
-    const brightest = accentCssVariables({ ...FALLBACK_ACCENT, rgb: { r: 255, g: 255, b: 255 } });
-    expect(brightest).toEqual({ '--hw-ambient-start': '#32353a', '--hw-ambient-end': '#0f1319' });
+    const brightest = accentCssVariables({ ...FALLBACK_ACCENT, hex: '#ffffff', rgb: { r: 255, g: 255, b: 255 } });
     for (const hex of Object.values(brightest)) {
-      expect(contrastRatio(hexToRgb(hex)!, dim)).toBeGreaterThanOrEqual(5.5);
+      expect(contrastRatio(hexToRgb(hex)!, ink)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(hexToRgb(hex)!, hexToRgb('#b6c6c2')!)).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -158,7 +174,6 @@ describe('AccentController', () => {
     return new AccentController({
       now: () => nowRef.value,
       apply: (accent) => applied.push(accent),
-      idleMs: 4000,
     });
   }
 
@@ -202,20 +217,20 @@ describe('AccentController', () => {
     expect(applied.length).toBe(settled);
   });
 
-  it('null и простой возвращают мятный фоллбэк', () => {
+  it('пауза и пропуски кадров сохраняют палитру до явного сброса', () => {
     const nowRef = { value: 20_000 };
     const applied: AccentColor[] = [];
     const controller = makeController(nowRef, applied);
     controller.push({ r: 220, g: 60, b: 60 }, nowRef.value);
     expect(applied.at(-1)?.hex).not.toBe(ACCENT_FALLBACK);
+    const last = controller.currentAccent;
     nowRef.value += ACCENT_SAMPLE_MS + 1;
     controller.push(null, nowRef.value);
-    expect(applied.at(-1)?.hex).toBe(ACCENT_FALLBACK);
-
-    nowRef.value += ACCENT_SAMPLE_MS + 1;
-    controller.push({ r: 30, g: 200, b: 120 }, nowRef.value);
-    nowRef.value += 5000;
-    controller.tick(nowRef.value);
+    expect(controller.currentAccent).toBe(last);
+    nowRef.value += 60_000;
+    controller.push(null, nowRef.value);
+    expect(controller.currentAccent).toBe(last);
+    controller.reset();
     expect(controller.currentAccent.hex).toBe(ACCENT_FALLBACK);
   });
 

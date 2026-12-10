@@ -147,7 +147,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
             <span>
               <strong>Динамическая тема</strong>
               <small>
-                Цвет из кадра меняет градиент фона, панелей и плеера. Без кадра тема мятная.
+                Оттенки кадра плавно меняют фон, панели и чат. На паузе цвета сохраняются.
               </small>
             </span>
           </button>

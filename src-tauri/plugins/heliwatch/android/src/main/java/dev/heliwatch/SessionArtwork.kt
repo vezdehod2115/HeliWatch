@@ -194,6 +194,7 @@ internal object SessionArtwork {
           retries = 0
           retryPending = false
           SessionService.onArtworkChanged(current.roomId)
+          HeliWatchBridge.onArtworkFrame(current.roomId, frame)
           schedule(INTERVAL_MS)
         } else {
           frame.recycle()

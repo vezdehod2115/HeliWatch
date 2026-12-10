@@ -21,17 +21,17 @@
   border: 1px solid var(--hw-surface-line);
   border-radius: var(--radius-hw-xs);
   background: var(--hw-surface-inset);
-  color: #e9fffa;
+  color: var(--color-hw-ink);
   font-size: 12px;
 }
 
 .hw-fullscreen-chat__card--typing {
-  color: #c2dad4;
+  color: var(--color-hw-muted);
 }
 
 .hw-fullscreen-chat__card svg {
   flex: none;
-  color: #8de8ca;
+  color: var(--color-hw-accent);
 }
 
 .hw-fullscreen-chat__lines {

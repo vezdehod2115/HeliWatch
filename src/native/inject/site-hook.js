@@ -71,6 +71,7 @@
     observer: null,
     frameCanvas: null,
     frameRgb: null,
+    frameColors: null,
     frameTainted: false,
     frameAt: 0,
     ageGate: true,
@@ -794,13 +795,16 @@
   }
 
   /** Средний цвет в линейном пространстве, без почти чёрных и белых пикселей. */
-  function averageFrame(data) {
+  function averageFrame(data, quadrant) {
     var r = 0;
     var g = 0;
     var b = 0;
     var weight = 0;
     var pixels = Math.floor(data.length / 4);
     for (var i = 0; i < pixels; i += 1) {
+      if (typeof quadrant === 'number' &&
+        ((i % FRAME_SIZE < FRAME_SIZE / 2 ? 0 : 1) +
+        (Math.floor(i / FRAME_SIZE) < FRAME_SIZE / 2 ? 0 : 2)) !== quadrant) continue;
       var offset = i * 4;
       if (data[offset + 3] < 24) {
         continue;
@@ -841,11 +845,11 @@
 
   function sampleFrame() {
     // Поиск не задаёт палитру комнаты; в PiP тоже экономим CPU и батарею.
-    if (searchPage || state.pipMode || (frameRouter && !frameRouter.ownsLocal())) {
+    if (searchPage || state.pipMode || document.hidden || (frameRouter && !frameRouter.ownsLocal())) {
       return;
     }
     var video = state.video || pickVideo();
-    if (!video || !video.videoWidth || video.paused) {
+    if (!video || !video.videoWidth) {
       return;
     }
     try {
@@ -861,25 +865,33 @@
       context.drawImage(video, 0, 0, FRAME_SIZE, FRAME_SIZE);
       var frame = context.getImageData(0, 0, FRAME_SIZE, FRAME_SIZE);
       var rgb = averageFrame(frame.data);
+      var colors = [0, 1, 2, 3].map(function (quadrant) { return averageFrame(frame.data, quadrant) || rgb; });
       state.frameTainted = false;
-      if (!frameChanged(rgb)) {
+      var changed = !state.frameColors || colors.some(function (color, index) {
+        var previous = state.frameColors && state.frameColors[index];
+        return color && (!previous || Math.abs(color.r - previous.r) > FRAME_DELTA ||
+          Math.abs(color.g - previous.g) > FRAME_DELTA || Math.abs(color.b - previous.b) > FRAME_DELTA);
+      });
+      if (!frameChanged(rgb) && !changed && now() - state.frameAt < 2500) {
         return;
       }
       state.frameRgb = rgb;
+      state.frameColors = colors;
       state.frameAt = now();
       post({
         t: 'frame',
         rgb: rgb,
+        colors: colors,
         w: video.videoWidth || 0,
         h: video.videoHeight || 0,
       });
     } catch (error) {
       // Чужое видео на canvas: getImageData бросает SecurityError. Сообщаем один
-      // раз — React включит обязательный фоллбэк на мятный.
+      // раз — Android сможет использовать существующее превью кадра.
       if (!state.frameTainted) {
         state.frameTainted = true;
         state.frameRgb = null;
-        post({ t: 'frame', rgb: null, w: 0, h: 0 });
+        post({ t: 'frame', rgb: null, tainted: true, w: 0, h: 0 });
       }
     }
   }
@@ -892,6 +904,7 @@
       return;
     }
     state.frameRgb = null;
+    state.frameColors = null;
     post({ t: 'frame', rgb: null, w: 0, h: 0 });
   }
 

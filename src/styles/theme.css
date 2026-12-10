@@ -13,32 +13,67 @@
 @property --hw-ambient-start {
   syntax: '<color>';
   inherits: true;
-  initial-value: #1a3330;
+  initial-value: #254c44;
 }
 
 @property --hw-ambient-end {
   syntax: '<color>';
   inherits: true;
-  initial-value: #091216;
+  initial-value: #0b181b;
+}
+
+@property --hw-ambient-glow {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #2d4350;
+}
+
+@property --hw-ambient-bloom {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #164943;
+}
+
+@property --hw-flow-x {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 12%;
+}
+
+@property --hw-flow-y {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 20%;
 }
 
 :root {
   color-scheme: dark;
   /* Мятная палитра до первого кадра и в WebView без @property. */
-  --hw-ambient-start: #1a3330;
-  --hw-ambient-end: #091216;
+  --hw-ambient-start: #254c44;
+  --hw-ambient-end: #0b181b;
+  --hw-ambient-glow: #2d4350;
+  --hw-ambient-bloom: #164943;
+  --hw-flow-x: 12%;
+  --hw-flow-y: 20%;
   --hw-gradient-angle: 155deg;
   /* Полупрозрачные фоны над видео. Не используем opacity для всего блока. */
   --hw-player-shade: rgb(2 14 13 / 0.72);
   --hw-player-scrim: rgb(2 14 13 / 0.94);
   --hw-player-fade: rgb(2 14 13 / 0.55);
-  --hw-app-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
+  --hw-app-gradient:
+    radial-gradient(ellipse at var(--hw-flow-x) var(--hw-flow-y), var(--hw-ambient-glow), transparent 66%),
+    radial-gradient(ellipse at calc(100% - var(--hw-flow-x)) calc(100% - var(--hw-flow-y)), var(--hw-ambient-bloom), transparent 72%),
+    linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
   --hw-surface-start: var(--hw-ambient-start);
   --hw-surface-end: var(--hw-ambient-end);
   --hw-surface-inset: var(--hw-ambient-end);
   --hw-surface-line: var(--hw-ambient-start);
   --hw-surface-line-strong: var(--color-hw-line-strong);
   --hw-surface-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-surface-start), var(--hw-surface-end));
+  --hw-bubble: var(--hw-surface-gradient);
+  --hw-bubble-self: var(--hw-surface-gradient);
+  --hw-glass: var(--hw-surface-inset);
+  --hw-scrim: rgb(4 8 14 / 0.72);
   --hw-player-fullscreen-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
   --hw-accent-rgb: 111 240 196;
   --hw-accent: rgb(var(--hw-accent-rgb));
@@ -53,14 +88,29 @@
   --duration-slow: 250ms;
   --ease-hw: cubic-bezier(0.22, 1, 0.36, 1);
   transition:
-    --hw-ambient-start 700ms var(--ease-hw),
-    --hw-ambient-end 700ms var(--ease-hw);
+    --hw-ambient-start 1400ms var(--ease-hw),
+    --hw-ambient-end 1400ms var(--ease-hw),
+    --hw-ambient-glow 1400ms var(--ease-hw),
+    --hw-ambient-bloom 1400ms var(--ease-hw);
+  animation: hw-ambient-drift 28s ease-in-out infinite alternate paused;
+}
+
+:root[data-hw-ambient-enabled='true'][data-hw-ambient-playing='true']:not([data-hw-ambient-pip='true'], [data-hw-ambient-hidden='true']) {
+  animation-play-state: running;
+}
+
+@keyframes hw-ambient-drift {
+  to { --hw-flow-x: 78%; --hw-flow-y: 66%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { animation: none; transition: none; }
 }
 
 @supports (color: color-mix(in srgb, white, black)) {
   :root {
     /* Тёмные поверхности сохраняют оттенок кадра, не высветляя интерфейс. */
-    --hw-surface-start: color-mix(in srgb, var(--hw-ambient-start) 90%, #222629);
+    --hw-surface-start: color-mix(in srgb, var(--hw-ambient-start) 72%, #10151c);
     --hw-surface-end: color-mix(in srgb, var(--hw-ambient-start) 24%, var(--hw-ambient-end));
     --hw-surface-inset: color-mix(in srgb, var(--hw-ambient-start) 18%, var(--hw-ambient-end));
     --hw-surface-line: color-mix(in srgb, var(--hw-ambient-start) 90%, #7b8584);
@@ -68,6 +118,13 @@
     --hw-player-shade: color-mix(in srgb, var(--hw-ambient-end) 72%, transparent);
     --hw-player-scrim: color-mix(in srgb, var(--hw-ambient-end) 94%, transparent);
     --hw-player-fade: color-mix(in srgb, var(--hw-ambient-end) 55%, transparent);
+    --hw-surface-gradient:
+      radial-gradient(ellipse at var(--hw-flow-x) var(--hw-flow-y), color-mix(in srgb, var(--hw-ambient-glow) 38%, transparent), transparent 85%),
+      linear-gradient(var(--hw-gradient-angle), var(--hw-surface-start), var(--hw-surface-end));
+    --hw-bubble: linear-gradient(135deg, color-mix(in srgb, var(--hw-ambient-glow) 38%, #10151c), var(--hw-surface-inset));
+    --hw-bubble-self: linear-gradient(135deg, color-mix(in srgb, var(--hw-ambient-bloom) 58%, #172029), color-mix(in srgb, var(--hw-ambient-start) 72%, #172029));
+    --hw-glass: color-mix(in srgb, var(--hw-surface-inset) 90%, transparent);
+    --hw-scrim: color-mix(in srgb, var(--hw-ambient-end) 72%, transparent);
     --hw-player-fullscreen-gradient: linear-gradient(
       var(--hw-gradient-angle),
       color-mix(in srgb, var(--hw-ambient-start) 55%, #131416),
@@ -77,13 +134,13 @@
 }
 
 @theme {
-  --color-hw-bg: #06201d;
-  --color-hw-bg-deep: #041615;
-  --color-hw-surface: #0b2b27;
-  --color-hw-surface-soft: #103631;
+  --color-hw-bg: var(--hw-ambient-start);
+  --color-hw-bg-deep: var(--hw-ambient-end);
+  --color-hw-surface: var(--hw-surface-start);
+  --color-hw-surface-soft: var(--hw-surface-inset);
   --color-hw-ink: #e9fffa;
-  --color-hw-muted: #b1ccc5;
-  --color-hw-dim: #9ab6ae;
+  --color-hw-muted: #c4d1ce;
+  --color-hw-dim: #b6c6c2;
   --color-hw-accent: var(--hw-accent);
   --color-hw-accent-deep: var(--hw-accent-deep);
   --color-hw-accent-soft: var(--hw-accent-soft);

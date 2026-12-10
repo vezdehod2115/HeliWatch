@@ -101,7 +101,6 @@ import { VoiceEngine, describeVoiceError, isVoiceSupported } from '../../media/v
 import { isRelayVoiceSupported } from '../../media/relayVoice';
 import { RELAY_IMAGE_MAX_BYTES } from '../../net/relayImages';
 import {
-  pushNoFrame,
   pushSiteFrame,
   resetAccent,
   setAccentPip,
@@ -2105,14 +2104,11 @@ export function RoomScreen({
     void setKeepScreenOn(snapshot.phase === 'joined' && view.playing);
   }, [snapshot.phase, view.playing]);
 
-  // Акцент: пауза — это отсутствие кадра, поэтому сразу мятный. Здесь же
-  // держим актуальные «играем/микрофон» для тика статистики.
+  // Пауза сохраняет палитру текущего кадра.
   useEffect(() => {
     playingRef.current = view.playing;
     micOnRef.current = voiceActive && !voiceMuted;
-    if (!view.playing) {
-      pushNoFrame();
-    }
+    document.documentElement.dataset.hwAmbientPlaying = String(view.playing);
   }, [view.playing, voiceActive, voiceMuted]);
 
   // Новая подсказка age-gate снова показывается, даже если прошлую скрыли.

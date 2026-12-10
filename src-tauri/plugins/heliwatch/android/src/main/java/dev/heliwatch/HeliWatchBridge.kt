@@ -83,6 +83,7 @@ object HeliWatchBridge {
   private var backArmedUntil = 0L
   private var backCaptured = false
   private var artworkSource: String? = null
+  private var siteCanvasTainted = false
   private val artworkViewport = ArtworkViewport<Rect>()
   private var roomFullscreen = false
   private var previousOrientation: Int? = null
@@ -1100,6 +1101,7 @@ object HeliWatchBridge {
   }
 
   private fun resetSitePlayback() {
+    siteCanvasTainted = false
     if (SessionState.mode != "site") return
     SitePlaybackSample.clear(SystemClock.elapsedRealtime())
     artworkSource = null
@@ -1131,6 +1133,20 @@ object HeliWatchBridge {
     } else previewRect
     if (rect == null) SessionArtwork.onHidden(roomId)
     else SessionArtwork.requestWhileVisible(activity, rect, roomId, source)
+  }
+
+  /** Canvas may be unreadable for embedded players; reuse the already validated media preview. */
+  internal fun onArtworkFrame(roomId: String, frame: android.graphics.Bitmap) {
+    if (!siteCanvasTainted || !SessionState.isCurrent(roomId) || SessionState.mode != "site" ||
+      siteQuiescent || !siteFrames.ready || !isRoomVisible() || containerRef?.isBrowsing != false) return
+    val palette = VideoPalette.from(frame) ?: return
+    palette.put("document", siteFrames.document)
+    palette.put("native", true)
+    emitEvent(JSObject().apply {
+      put("t", "page")
+      put("event", "frame")
+      put("data", palette)
+    })
   }
 
   fun destroy(activity: AppCompatActivity) {
@@ -1254,6 +1270,12 @@ object HeliWatchBridge {
     if (type.isEmpty() || type.length > 32) return
     if (browseId != null && type != "hook-ready" && type != "selection" &&
       !(type == "video" && message.optString("event") == "selected")) return
+    if (browseId == null && type == "frame") {
+      siteCanvasTainted = message.optBoolean("tainted")
+      if (siteCanvasTainted) SessionState.roomId?.let { roomId ->
+        SessionArtwork.snapshot(roomId).bitmap?.let { onArtworkFrame(roomId, it) }
+      }
+    }
     if (browseId != null && type == "video" && message.optString("event") == "selected" &&
       message.optBoolean("found")) browsePage?.let {
       it.selected = message

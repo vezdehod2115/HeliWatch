@@ -309,7 +309,7 @@
   max-width: 250px;
   padding: 9px 13px;
   border-radius: var(--radius-hw-sm);
-  background: rgb(3 20 18 / 0.55);
+  background: var(--hw-glass);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.12);
   color: var(--color-hw-muted);
   font-size: 12px;
@@ -366,7 +366,7 @@
 .hw-toast {
   padding: 10px 14px;
   border-radius: var(--radius-hw-sm);
-  background: rgb(6 30 27 / 0.96);
+  background: var(--hw-surface-gradient);
   border: 1px solid var(--color-hw-line-strong);
   box-shadow: var(--shadow-hw-panel);
   color: var(--color-hw-ink);
@@ -407,7 +407,7 @@
   gap: 10px;
   padding: 10px 12px;
   border-radius: var(--radius-hw-md);
-  background: rgb(9 26 24 / 0.97);
+  background: var(--hw-surface-gradient);
   border: 1px solid rgb(255 132 148 / 0.4);
   box-shadow: var(--shadow-hw-panel);
   pointer-events: auto;
@@ -704,7 +704,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-hw-md);
   border: 1px solid var(--color-hw-line);
-  background: rgb(2 18 16 / 0.4);
+  background: var(--hw-glass);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -764,7 +764,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-hw-sm);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.1);
-  background: rgb(2 18 16 / 0.35);
+  background: var(--hw-glass);
   color: var(--color-hw-ink);
   text-align: left;
 }
@@ -1219,7 +1219,7 @@
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgb(3 16 15 / 0.72);
+  background: var(--hw-scrim);
   pointer-events: auto;
 }
 
@@ -1390,7 +1390,7 @@
   text-align: left;
   font-size: 11.5px;
   color: var(--color-hw-ink);
-  background: rgb(3 20 18 / 0.35);
+  background: var(--hw-glass);
 }
 
 .hw-lastmsg-text,
@@ -1475,8 +1475,18 @@
   min-width: 0;
   padding: 0 var(--hw-safe-right) 0 var(--hw-safe-left);
   pointer-events: auto;
-  background: rgb(0 0 0 / calc(var(--hw-chat-alpha, 0.92) * 0.22));
-  border-top: 1px solid var(--color-hw-line);
+  background: var(--hw-surface-gradient);
+  border-top: 1px solid var(--hw-surface-line);
+}
+
+@supports (color: color-mix(in srgb, white, black)) {
+  .hw-chatpanel {
+    background:
+      radial-gradient(ellipse at var(--hw-flow-x) var(--hw-flow-y), color-mix(in srgb, var(--hw-ambient-glow) calc(var(--hw-chat-alpha, 0.92) * 38%), transparent), transparent 85%),
+      linear-gradient(var(--hw-gradient-angle),
+        color-mix(in srgb, var(--hw-surface-start) calc(var(--hw-chat-alpha, 0.92) * 100%), transparent),
+        color-mix(in srgb, var(--hw-surface-end) calc(var(--hw-chat-alpha, 0.92) * 100%), transparent));
+  }
 }
 
 .hw-chathead {
@@ -1563,8 +1573,8 @@
   padding: 7px 9px 6px;
   border-radius: var(--radius-hw-md);
   border-bottom-left-radius: 7px;
-  background: rgb(10 40 36 / 0.92);
-  border: 1px solid rgb(var(--hw-accent-rgb) / 0.12);
+  background: var(--hw-bubble);
+  border: 1px solid var(--hw-surface-line);
   color: var(--color-hw-ink);
   font-size: 12.5px;
   line-height: 1.4;
@@ -1574,8 +1584,8 @@
 .hw-msg.is-self .hw-bubble {
   border-bottom-left-radius: var(--radius-hw-md);
   border-bottom-right-radius: 7px;
-  background: rgb(24 74 62 / 0.94);
-  border-color: rgb(var(--hw-accent-rgb) / 0.26);
+  background: var(--hw-bubble-self);
+  border-color: var(--hw-surface-line-strong);
 }
 
 .hw-bubble.is-failed {
@@ -1720,7 +1730,7 @@
   flex-direction: column;
   max-height: 38%;
   border-top: 1px solid rgb(var(--hw-accent-rgb) / 0.12);
-  background: rgb(3 18 16 / 0.92);
+  background: var(--hw-surface-gradient);
 }
 
 .hw-emojitabs {
@@ -1823,7 +1833,7 @@
   color: var(--color-hw-muted);
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgb(3 18 16 / 0.6);
+  background: var(--hw-glass);
 }
 
 /* ---------- Просмотр фото ---------- */
@@ -1835,7 +1845,7 @@
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgb(2 12 11 / 0.94);
+  background: var(--hw-player-scrim);
   pointer-events: auto;
   backdrop-filter: blur(8px);
 }
@@ -1858,7 +1868,7 @@
   display: grid;
   place-items: center;
   border-radius: 999px;
-  background: rgb(7 31 28 / 0.9);
+  background: var(--hw-glass);
   border: 1px solid var(--color-hw-line);
   color: var(--color-hw-ink);
 }
@@ -2225,7 +2235,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-hw-sm);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.12);
-  background: rgb(2 18 16 / 0.4);
+  background: var(--hw-glass);
 }
 
 .hw-lobby-main {
@@ -2339,7 +2349,7 @@
   padding: 9px 12px;
   border-radius: var(--radius-hw-md);
   border: 1px solid var(--color-hw-line);
-  background: rgb(2 18 16 / 0.4);
+  background: var(--hw-glass);
   color: var(--color-hw-muted);
   transition:
     border-color var(--duration-fast) var(--ease-hw),
@@ -2451,7 +2461,7 @@
     calc(var(--hw-safe-right) + 10px)
     calc(var(--hw-safe-bottom) + 14px)
     calc(var(--hw-safe-left) + 10px);
-  background: rgb(1 12 11 / 0.6);
+  background: var(--hw-scrim);
   pointer-events: auto;
 }
 
@@ -2536,7 +2546,7 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-hw-sm);
-  background: rgb(2 18 16 / 0.5);
+  background: var(--hw-glass);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.1);
 }
 
@@ -2802,7 +2812,7 @@
 .hw-invitelink {
   padding: 8px 10px;
   border-radius: var(--radius-hw-xs);
-  background: rgb(2 16 15 / 0.72);
+  background: var(--hw-scrim);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.14);
   overflow-x: auto;
 }
@@ -2853,7 +2863,7 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-hw-sm);
-  background: rgb(2 18 16 / 0.42);
+  background: var(--hw-glass);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.12);
 }
 
@@ -2980,7 +2990,7 @@
   padding: 7px 10px 6px;
   border-radius: var(--radius-hw-md);
   border-bottom-left-radius: 7px;
-  background: rgb(10 40 36 / 0.94);
+  background: var(--hw-bubble);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.14);
   color: var(--color-hw-ink);
   font-size: 12.5px;
@@ -2991,7 +3001,7 @@
 .hw-dmmsg.is-self .hw-dmbubble {
   border-bottom-left-radius: var(--radius-hw-md);
   border-bottom-right-radius: 7px;
-  background: rgb(24 74 62 / 0.94);
+  background: var(--hw-bubble-self);
   border-color: rgb(var(--hw-accent-rgb) / 0.28);
 }
 
@@ -3002,7 +3012,7 @@
 .hw-dmcomposer {
   padding: 6px calc(var(--hw-safe-right) + 10px) calc(var(--hw-safe-bottom) + 10px)
     calc(var(--hw-safe-left) + 10px);
-  background: rgb(4 22 20 / 0.9);
+  background: var(--hw-surface-inset);
 }
 
 .hw-dmerror {
@@ -3074,7 +3084,7 @@
   display: block;
   padding: 8px 10px;
   border-radius: var(--radius-hw-xs);
-  background: rgb(2 16 15 / 0.72);
+  background: var(--hw-scrim);
   border: 1px solid var(--color-hw-line);
   font-size: 9.5px;
   line-height: 1.4;
@@ -3146,7 +3156,7 @@
   gap: 8px;
   padding: 7px 9px;
   border-radius: var(--radius-hw-sm);
-  background: rgb(2 18 16 / 0.4);
+  background: var(--hw-glass);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.1);
   font-size: 10.5px;
   color: var(--color-hw-dim);
@@ -3218,7 +3228,7 @@
   padding: 9px 11px;
   border-radius: var(--radius-hw-xs);
   border: 1px solid rgb(var(--hw-accent-rgb) / 0.14);
-  background: rgb(2 16 15 / 0.72);
+  background: var(--hw-scrim);
   color: var(--color-hw-ink);
   font-size: 11.5px;
   font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
@@ -3234,7 +3244,7 @@
   display: block;
   padding: 8px 10px;
   border-radius: var(--radius-hw-xs);
-  background: rgb(2 16 15 / 0.72);
+  background: var(--hw-scrim);
   border: 1px solid var(--color-hw-line);
   color: var(--color-hw-accent);
   font-size: 10px;
@@ -3281,7 +3291,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-hw-md);
   border: 1px solid rgb(255 209 102 / 0.38);
-  background: rgb(7 31 28 / 0.96);
+  background: var(--hw-surface-gradient);
   box-shadow: var(--shadow-hw-panel);
   color: var(--color-hw-warning);
   pointer-events: auto;
@@ -3829,7 +3839,7 @@
   height: 40px;
   padding: 0 14px 0 11px;
   border-radius: 999px;
-  background: rgb(4 24 22 / 0.94);
+  background: var(--hw-surface-gradient);
   border: 1px solid var(--color-hw-line-strong);
   color: var(--color-hw-ink);
   font-size: 12px;
@@ -3893,7 +3903,7 @@
   display: grid;
   place-items: center;
   border-radius: 8px;
-  background: rgb(2 16 15 / 0.6);
+  background: var(--hw-glass);
   color: var(--color-hw-accent);
   font-size: 10.5px;
   font-weight: 700;

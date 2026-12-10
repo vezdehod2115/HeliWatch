@@ -157,6 +157,23 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it('sends spatial frame colours on pause and reports unreadable canvas', () => {
+  const clip = video({ paused: true });
+  const page = load({ videos: [clip] });
+  const pixels = new Uint8Array(16 * 16 * 4);
+  const colors = [[240, 30, 40], [30, 50, 230], [30, 200, 70], [220, 180, 30]];
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    pixels.set([...colors[(x < 8 ? 0 : 1) + (y < 8 ? 0 : 2)], 255], (y * 16 + x) * 4);
+  }
+  const getImageData = vi.fn(() => ({ data: pixels }));
+  page.document.createElement = () => element({ getContext: () => ({ drawImage() {}, getImageData }) });
+  vi.advanceTimersByTime(1500);
+  expect(page.messages.filter(m => m.t === 'frame').at(-1)?.colors).toEqual(colors.map(([r, g, b]) => ({ r, g, b })));
+  getImageData.mockImplementation(() => { throw new Error('tainted'); });
+  vi.advanceTimersByTime(1500);
+  expect(page.messages.filter(m => m.t === 'frame').at(-1)).toMatchObject({ rgb: null, tainted: true });
+});
+
 function embedded(parent, frames, options = {}) {
   let child;
   let childWindow;
