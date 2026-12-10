@@ -474,24 +474,56 @@ function backgroundTone(base: Rgb, color: Rgb, weight: number): string {
 /** Общие точки градиента, из которых CSS выводит оттенки фона и панелей. */
 export function accentCssVariables(accent: AccentColor): Record<string, string> {
   if (accent.hex === ACCENT_FALLBACK && !accent.palette) return {
-    '--hw-ambient-start': '#254c44', '--hw-ambient-end': '#0b181b',
-    '--hw-ambient-glow': '#2d4350', '--hw-ambient-bloom': '#164943',
+    '--hw-ambient-start': '#1a3330', '--hw-ambient-end': '#091216',
+    '--hw-ambient-glow': '#1a3330', '--hw-ambient-bloom': '#091216',
+    '--hw-action-color': ACCENT_FALLBACK,
   };
   const colors = accent.palette ?? [accent.rgb, accent.rgb, accent.rgb, accent.rgb];
+  // Pick a chromatic region when complementary regions average to grey.
+  // A grey frame keeps a neutral accent rather than introducing mint into the scene.
+  const dominant = colors.reduce((best, color) =>
+    rgbToOklch(color).c > rgbToOklch(best).c ? color : best, colors[0]!);
+  const source = rgbToOklch(dominant);
+  const actionAt = (lightness: number): Rgb => {
+    let chroma = Math.min(source.c, 0.13);
+    let candidate = oklchToRgb({ l: lightness, c: chroma, h: source.h });
+    // Clipping a saturated bright colour shifts its hue. Reduce chroma instead.
+    while (chroma > 0.005) {
+      const rendered = rgbToOklch(candidate);
+      const hueShift = Math.abs(((rendered.h - source.h + 540) % 360) - 180);
+      if (hueShift < 1.5 && Math.abs(rendered.l - lightness) < 0.01) break;
+      chroma *= 0.85;
+      candidate = oklchToRgb({ l: lightness, c: chroma, h: source.h });
+    }
+    return candidate;
+  };
+  let lightness = clamp(source.l, 0.78, 0.86);
+  let action = actionAt(lightness);
+  // Bound contrast against every possible background point and dark button label.
+  const brightestBackground = { r: 77, g: 80, b: 84 };
+  const buttonInk = { r: 8, g: 16, b: 23 };
+  while ((contrastRatio(action, brightestBackground) < ACCENT_MIN_CONTRAST ||
+    contrastRatio(action, buttonInk) < ACCENT_MIN_CONTRAST) && lightness <= 0.96) {
+    lightness += 0.02;
+    action = actionAt(lightness);
+  }
   return {
     '--hw-ambient-start': backgroundTone({ r: 8, g: 12, b: 18 }, colors[0]!, 0.28),
     '--hw-ambient-end': backgroundTone({ r: 4, g: 8, b: 14 }, colors[3]!, 0.07),
     '--hw-ambient-glow': backgroundTone({ r: 8, g: 12, b: 18 }, colors[1]!, 0.28),
     '--hw-ambient-bloom': backgroundTone({ r: 8, g: 12, b: 18 }, colors[2]!, 0.28),
+    '--hw-action-color': rgbToHex(action),
   };
 }
 
-/** Применить базовую палитру поверхностей к документу. */
+/** Применить палитру поверхностей и элементов управления к документу. */
 export function applyAccentToDocument(accent: AccentColor): void {
   if (typeof document === 'undefined') {
     return;
   }
   const style = document.documentElement.style;
+  document.documentElement.dataset.hwAmbientFrame = String(
+    accent.hex !== ACCENT_FALLBACK || Boolean(accent.palette));
   for (const [key, value] of Object.entries(accentCssVariables(accent))) {
     style.setProperty(key, value);
   }

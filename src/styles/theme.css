@@ -5,7 +5,7 @@
  * Тема меняется в одном месте — этот файл.
  *
  * Кадр видео задаёт общую палитру поверхностей через `--hw-ambient-*`.
- * Акцент действий, цвета текста, фокуса и статусов остаются фирменными.
+ * Акцент действий, фокуса и рамок также следует за кадром.
  */
 @import 'tailwindcss';
 
@@ -13,31 +13,37 @@
 @property --hw-ambient-start {
   syntax: '<color>';
   inherits: true;
-  initial-value: #254c44;
+  initial-value: #1a3330;
 }
 
 @property --hw-ambient-end {
   syntax: '<color>';
   inherits: true;
-  initial-value: #0b181b;
+  initial-value: #091216;
 }
 
 @property --hw-ambient-glow {
   syntax: '<color>';
   inherits: true;
-  initial-value: #2d4350;
+  initial-value: #1a3330;
 }
 
 @property --hw-ambient-bloom {
   syntax: '<color>';
   inherits: true;
-  initial-value: #164943;
+  initial-value: #091216;
 }
 
 @property --hw-flow-x {
   syntax: '<percentage>';
   inherits: true;
   initial-value: 12%;
+}
+
+@property --hw-action-color {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #6ff0c4;
 }
 
 @property --hw-flow-y {
@@ -49,10 +55,10 @@
 :root {
   color-scheme: dark;
   /* Мятная палитра до первого кадра и в WebView без @property. */
-  --hw-ambient-start: #254c44;
-  --hw-ambient-end: #0b181b;
-  --hw-ambient-glow: #2d4350;
-  --hw-ambient-bloom: #164943;
+  --hw-ambient-start: #1a3330;
+  --hw-ambient-end: #091216;
+  --hw-ambient-glow: #1a3330;
+  --hw-ambient-bloom: #091216;
   --hw-flow-x: 12%;
   --hw-flow-y: 20%;
   --hw-gradient-angle: 155deg;
@@ -60,10 +66,11 @@
   --hw-player-shade: rgb(2 14 13 / 0.72);
   --hw-player-scrim: rgb(2 14 13 / 0.94);
   --hw-player-fade: rgb(2 14 13 / 0.55);
-  --hw-app-gradient:
+  --hw-ambient-gradient:
     radial-gradient(ellipse at var(--hw-flow-x) var(--hw-flow-y), var(--hw-ambient-glow), transparent 66%),
     radial-gradient(ellipse at calc(100% - var(--hw-flow-x)) calc(100% - var(--hw-flow-y)), var(--hw-ambient-bloom), transparent 72%),
     linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
+  --hw-app-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
   --hw-surface-start: var(--hw-ambient-start);
   --hw-surface-end: var(--hw-ambient-end);
   --hw-surface-inset: var(--hw-ambient-end);
@@ -75,9 +82,10 @@
   --hw-glass: var(--hw-surface-inset);
   --hw-scrim: rgb(4 8 14 / 0.72);
   --hw-player-fullscreen-gradient: linear-gradient(var(--hw-gradient-angle), var(--hw-ambient-start), var(--hw-ambient-end));
-  --hw-accent-rgb: 111 240 196;
-  --hw-accent: rgb(var(--hw-accent-rgb));
-  --hw-accent-soft: rgb(var(--hw-accent-rgb) / 0.12);
+  --hw-action-color: #6ff0c4;
+  --hw-action-ink: #081017;
+  --hw-accent: var(--hw-action-color);
+  --hw-accent-soft: var(--hw-accent);
   --hw-accent-deep: color-mix(in srgb, var(--hw-accent) 72%, #000);
   --hw-safe-top: env(safe-area-inset-top, 0px);
   --hw-safe-right: env(safe-area-inset-right, 0px);
@@ -91,12 +99,17 @@
     --hw-ambient-start 1400ms var(--ease-hw),
     --hw-ambient-end 1400ms var(--ease-hw),
     --hw-ambient-glow 1400ms var(--ease-hw),
-    --hw-ambient-bloom 1400ms var(--ease-hw);
+    --hw-ambient-bloom 1400ms var(--ease-hw),
+    --hw-action-color 1400ms var(--ease-hw);
   animation: hw-ambient-drift 28s ease-in-out infinite alternate paused;
 }
 
 :root[data-hw-ambient-enabled='true'][data-hw-ambient-playing='true']:not([data-hw-ambient-pip='true'], [data-hw-ambient-hidden='true']) {
   animation-play-state: running;
+}
+
+:root[data-hw-ambient-frame='true'] {
+  --hw-app-gradient: var(--hw-ambient-gradient);
 }
 
 @keyframes hw-ambient-drift {
@@ -109,6 +122,7 @@
 
 @supports (color: color-mix(in srgb, white, black)) {
   :root {
+    --hw-accent-soft: color-mix(in srgb, var(--hw-accent) 12%, transparent);
     /* Тёмные поверхности сохраняют оттенок кадра, не высветляя интерфейс. */
     --hw-surface-start: color-mix(in srgb, var(--hw-ambient-start) 72%, #10151c);
     --hw-surface-end: color-mix(in srgb, var(--hw-ambient-start) 24%, var(--hw-ambient-end));
@@ -144,8 +158,8 @@
   --color-hw-accent: var(--hw-accent);
   --color-hw-accent-deep: var(--hw-accent-deep);
   --color-hw-accent-soft: var(--hw-accent-soft);
-  --color-hw-line: rgb(var(--hw-accent-rgb) / 0.16);
-  --color-hw-line-strong: rgb(var(--hw-accent-rgb) / 0.34);
+  --color-hw-line: color-mix(in srgb, var(--hw-accent) 16%, transparent);
+  --color-hw-line-strong: color-mix(in srgb, var(--hw-accent) 34%, transparent);
   --color-hw-danger: #ff8494;
   --color-hw-warning: #ffd166;
 
@@ -156,6 +170,6 @@
   --radius-hw-xl: 30px;
 
   --shadow-hw-panel: 0 18px 50px rgb(0 0 0 / 0.45);
-  --shadow-hw-glow: 0 0 0 1px rgb(var(--hw-accent-rgb) / 0.10),
-    0 10px 30px rgb(var(--hw-accent-rgb) / 0.08);
+  --shadow-hw-glow: 0 0 0 1px color-mix(in srgb, var(--hw-accent) 10%, transparent),
+    0 10px 30px color-mix(in srgb, var(--hw-accent) 8%, transparent);
 }

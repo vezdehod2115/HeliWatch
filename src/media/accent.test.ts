@@ -119,27 +119,45 @@ describe('акцент: события и CSS', () => {
     expect(accentFromSiteFrame(undefined)).toEqual({ rgb: null, tainted: false });
   });
 
-  it('меняет общие точки фона и панелей, а не фирменный цвет действий', () => {
+  it('возвращает прежний тёмный фон и мятные кнопки без видео', () => {
     expect(accentCssVariables(FALLBACK_ACCENT)).toEqual({
-      '--hw-ambient-start': '#254c44',
-      '--hw-ambient-end': '#0b181b',
-      '--hw-ambient-glow': '#2d4350',
-      '--hw-ambient-bloom': '#164943',
+      '--hw-ambient-start': '#1a3330',
+      '--hw-ambient-end': '#091216',
+      '--hw-ambient-glow': '#1a3330',
+      '--hw-ambient-bloom': '#091216',
+      '--hw-action-color': '#6ff0c4',
     });
     const red = accentCssVariables(correctAccent({ r: 210, g: 40, b: 40 }));
     const blue = accentCssVariables(correctAccent({ r: 30, g: 60, b: 220 }));
     expect(red['--hw-ambient-start']).not.toBe(blue['--hw-ambient-start']);
     expect(red['--hw-ambient-end']).not.toBe(blue['--hw-ambient-end']);
+    expect(red['--hw-action-color']).not.toBe(blue['--hw-action-color']);
+  });
+
+  it('кнопки берут цвет области кадра, включая фиолетовый и нейтральный', () => {
+    for (const rgb of [{ r: 100, g: 30, b: 180 }, { r: 230, g: 60, b: 40 }, { r: 40, g: 100, b: 220 }]) {
+      const variables = accentCssVariables({ ...correctAccent(rgb), palette: [rgb, rgb, rgb, rgb] });
+      const action = hexToRgb(variables['--hw-action-color']!)!;
+      const hueDistance = Math.abs(((rgbToOklch(action).h - rgbToOklch(rgb).h + 540) % 360) - 180);
+      expect(hueDistance).toBeLessThan(3);
+      expect(contrastRatio(action, { r: 77, g: 80, b: 84 })).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(action, { r: 8, g: 16, b: 23 })).toBeGreaterThanOrEqual(4.5);
+    }
+    const grey = { r: 120, g: 120, b: 120 };
+    const neutral = accentCssVariables({ ...correctAccent(grey), palette: [grey, grey, grey, grey] });
+    expect(rgbToOklch(hexToRgb(neutral['--hw-action-color']!)!).c).toBeLessThan(0.01);
   });
 
   it('пишет одну палитру в документ, не сбрасывая её при входе и выходе из PiP', () => {
     const setProperty = vi.fn();
-    vi.stubGlobal('document', { documentElement: { style: { setProperty } } });
+    const dataset: Record<string, string> = {};
+    vi.stubGlobal('document', { documentElement: { style: { setProperty }, dataset } });
     try {
       const controller = new AccentController({ apply: applyAccentToDocument });
       controller.push({ r: 230, g: 45, b: 28 }, 1000);
       expect(controller.currentAccent.hex).not.toBe(ACCENT_FALLBACK);
       expect(setProperty.mock.calls).toEqual(Object.entries(accentCssVariables(controller.currentAccent)));
+      expect(dataset.hwAmbientFrame).toBe('true');
 
       setProperty.mockClear();
       controller.setPip(true);
@@ -148,6 +166,7 @@ describe('акцент: события и CSS', () => {
 
       controller.setEnabled(false);
       expect(setProperty.mock.calls).toEqual(Object.entries(accentCssVariables(FALLBACK_ACCENT)));
+      expect(dataset.hwAmbientFrame).toBe('false');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -157,7 +176,8 @@ describe('акцент: события и CSS', () => {
     const ink = hexToRgb('#e9fffa')!;
     // Белый ограничивает максимальную яркость по каждому RGB-каналу.
     const brightest = accentCssVariables({ ...FALLBACK_ACCENT, hex: '#ffffff', rgb: { r: 255, g: 255, b: 255 } });
-    for (const hex of Object.values(brightest)) {
+    for (const [key, hex] of Object.entries(brightest)) {
+      if (key === '--hw-action-color') continue;
       expect(contrastRatio(hexToRgb(hex)!, ink)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(hexToRgb(hex)!, hexToRgb('#b6c6c2')!)).toBeGreaterThanOrEqual(4.5);
     }
