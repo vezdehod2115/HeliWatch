@@ -38,7 +38,7 @@ interface ModerationPanelProps {
   peerCount: number;
   hint: string | null;
   error: string | null;
-  diagnostics?: { seq: number; drift: number | null; onShowZones: () => void };
+  diagnostics?: { seq: number; drift: number | null; onShowZones?: () => void; onCopySite?: () => void };
   pendingCount: number;
   onClose: () => void;
   onKick: (userId: string) => void;
@@ -253,9 +253,12 @@ export function ModerationPanel({
               <span>участников {members.length}</span>
               <span>{canModerate ? 'хост' : 'гость'}</span>
             </div>
-            <button type="button" className="hw-ghost" onClick={diagnostics.onShowZones}>
+            {diagnostics.onShowZones && <button type="button" className="hw-ghost" onClick={diagnostics.onShowZones}>
               <Icon name="bug" size={16} /> Зоны касания
-            </button>
+            </button>}
+            {diagnostics.onCopySite && <button type="button" className="hw-ghost" onClick={diagnostics.onCopySite}>
+              <Icon name="copy" size={16} /> Скопировать сведения о плеере
+            </button>}
           </details>
         )}
 

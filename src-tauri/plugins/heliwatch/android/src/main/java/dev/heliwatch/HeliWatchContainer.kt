@@ -18,7 +18,7 @@ import android.widget.FrameLayout
  */
 class HeliWatchContainer(
   context: Context,
-  private val siteWebView: WebView,
+  private var siteWebView: WebView,
   private val tauriWebView: WebView,
 ) : FrameLayout(context) {
 
@@ -155,6 +155,20 @@ class HeliWatchContainer(
     if (gestureTarget == WebViewTapRouter.Target.SITE) gestureTarget = WebViewTapRouter.Target.BLOCKED
     browseWebView = null
     removeView(webView)
+  }
+
+  /** Keep the confirmed document and its media/iframe instances alive during handoff. */
+  fun adoptBrowse(webView: WebView): Boolean {
+    if (browseWebView !== webView || pipMode || isFullscreen) return false
+    val old = siteWebView
+    browseWebView = null
+    siteWebView = webView
+    gestureTarget = null
+    webView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    removeView(old)
+    updateSiteClip()
+    requestLayout()
+    return true
   }
 
   /** Не даём WebView рисовать за пределами окна, даже если сайт переопределил CSS. */

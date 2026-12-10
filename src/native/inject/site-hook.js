@@ -40,6 +40,7 @@
     'timeupdate',
     'ratechange',
     'loadstart',
+    'error',
     'loadedmetadata',
     'emptied',
     'resize',
@@ -365,6 +366,9 @@
       width: video && video.videoWidth ? video.videoWidth : 0,
       height: video && video.videoHeight ? video.videoHeight : 0,
       src: video ? videoSource(video).slice(0, 2048) : '',
+      readyState: video ? video.readyState : 0,
+      networkState: video ? video.networkState || 0 : 0,
+      error: video && video.error ? video.error.code : 0,
     };
     if (extra) {
       for (var key in extra) {
@@ -972,7 +976,7 @@
         // Запасной вариант для WebView без системного выключателя звука.
         var mutePreview = function (event) {
           var media = event.target;
-          if (media && /^(VIDEO|AUDIO)$/i.test(media.tagName) && !media.muted) media.muted = true;
+          if (searchPage && media && /^(VIDEO|AUDIO)$/i.test(media.tagName) && !media.muted) media.muted = true;
         };
         document.addEventListener('play', mutePreview, true);
         document.addEventListener('volumechange', mutePreview, true);
@@ -1070,6 +1074,20 @@
           return false;
         }
         var name = String(cmd.cmd || '');
+        if (name === 'adoptPlayback') {
+          if (!searchPage || !isFinite(cmd.document)) return false;
+          hookDocument = window.__heliwatchDocument = cmd.document;
+          searchPage = window.__heliwatchSearch = false;
+          state.browsing = false;
+          state.selection = null;
+          if (frameRouter) frameRouter.adopt(cmd.document, cmd.player);
+          if (!siteQuality && window.__heliwatchSiteQuality) siteQuality = window.__heliwatchSiteQuality(qualityScope, post);
+          scan();
+          if (state.video) ensureSound(state.video);
+          reportPage();
+          emitVideo('sample');
+          return true;
+        }
         if (name === 'selectPlayer') {
           if (!frameRouter || !frameRouter.select(cmd.player)) return false;
           scan();

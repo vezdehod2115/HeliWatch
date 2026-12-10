@@ -185,6 +185,60 @@ function embedded(parent, frames, options = {}) {
 }
 
 describe('cross-origin embedded players', () => {
+  it.each([0, 1, 2])('adopts the confirmed search document without replacing its video (%s iframe levels)', (depth) => {
+    const url = 'https://films.example/film/123';
+    const main = video({ tagName: 'VIDEO', paused: true, pause: vi.fn(),
+      play: vi.fn(function () { this.paused = false; this.emit('playing'); }),
+    });
+    const frames = [];
+    const page = load({ href: url, videos: depth ? [] : [main], frames, search: true });
+    let leaf = page;
+    let children = frames;
+    for (let i = 0; i < depth; i++) {
+      const next = [];
+      leaf = embedded(leaf, children, { videos: i === depth - 1 ? [main] : [], frames: next }).child;
+      children = next;
+    }
+    vi.advanceTimersByTime(1300);
+    expect(page.confirm()).toBe(true);
+    vi.advanceTimersByTime(80);
+    const choice = page.selected().at(-1);
+    expect(choice?.player).toHaveLength(depth);
+    const other = video({ tagName: 'VIDEO', muted: true, play: vi.fn() });
+    const alternate = embedded(page, frames, { videos: [other] }).child;
+    const source = main.currentSrc;
+    page.messages.length = 0;
+    // The native transport may reorder object keys during JSON serialization.
+    const transported = choice.player.map(({ url, index }) => ({ index, url }));
+    expect(page.hook.apply({ cmd: 'adoptPlayback', document: 42, player: transported })).toBe(true);
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    vi.advanceTimersByTime(1200);
+    page.hook.apply({ cmd: 'play' });
+    vi.advanceTimersByTime(80);
+    expect(main.play).toHaveBeenCalledOnce();
+    expect(main.currentSrc).toBe(source);
+    expect(main.classList.contains('hw-frame-video')).toBe(true);
+    expect(main.muted).toBe(false);
+    leaf.document.emit('volumechange', main);
+    expect(main.muted).toBe(false);
+    expect(page.messages.filter(({ t, found }) => t === 'video' && found).at(-1))
+      .toMatchObject({ document: 42, player: choice.player, playing: true, src: source });
+    page.hook.apply({ cmd: 'pause' });
+    page.hook.apply({ cmd: 'seek', t: 12 });
+    page.hook.apply({ cmd: 'setRate', rate: 1.5 });
+    vi.advanceTimersByTime(80);
+    expect(main.pause).toHaveBeenCalledOnce();
+    expect(main.currentTime).toBe(12);
+    expect(main.playbackRate).toBe(1.5);
+    expect(leaf.window.__heliwatchSearch).toBe(false);
+    expect(alternate.window.__heliwatchSearch).toBe(true);
+    other.muted = false;
+    alternate.document.emit('volumechange', other);
+    expect(other.muted).toBe(true);
+    expect(other.play).not.toHaveBeenCalled();
+    expect(page.hook.apply({ cmd: 'adoptPlayback', document: 43, player: choice.player })).toBe(false);
+  });
+
   it.each([false, true])('starts a reloaded selected player before metadata (iframe=%s)', (nested) => {
     const url = 'https://films.example/film/123';
     const searchFrames = [];

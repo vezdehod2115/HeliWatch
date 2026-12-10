@@ -68,7 +68,8 @@ class HeliWatchPlugin(
       invoke.reject("site_load: пустой url")
       return@onMain
     }
-    val ok = HeliWatchBridge.loadUrl(url, args.getString("browseId", null), args.optBoolean("startBrowse"), args.optJSONArray("player"))
+    val ok = HeliWatchBridge.loadUrl(url, args.getString("browseId", null), args.optBoolean("startBrowse"),
+      args.optJSONArray("player"), args.getString("adoptBrowseId", null))
     invoke.resolve(JSObject().put("ok", ok))
   }
 
@@ -98,7 +99,7 @@ class HeliWatchPlugin(
   }
 
   @Command
-  fun siteInfo(invoke: Invoke) {
+  fun siteInfo(invoke: Invoke) = onMain(invoke) {
     invoke.resolve(HeliWatchBridge.info())
   }
 

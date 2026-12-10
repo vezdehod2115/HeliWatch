@@ -53,6 +53,7 @@ import {
   openBrowseSite,
   sendSiteCommand,
   setVideoFullscreen,
+  siteDiagnostics,
 } from '../../native/siteBridge';
 import type { LocalProfile } from '../../db/repo/identity';
 import { isRelayRoomCode, LOBBY_ROOM_ID, roomLink } from '../../net/protocol';
@@ -1526,12 +1527,11 @@ export function RoomScreen({
             addQueueItem(selection.item);
           } else if (selection?.action === 'watch') {
             const item = selection.item;
-            exitBrowse();
             // Только здесь подтверждённый адрес становится источником комнаты.
             client.publishSource({ mode: 'site', url: item.url, player: item.player, duration: 0 }, {
               playing: false, time: 0, rate: 1, duration: 0,
             });
-            beginSiteLaunch(item);
+            beginSiteLaunch(item, search.id);
             syncQueueIndex(item.url);
           }
           return;
@@ -2216,6 +2216,20 @@ export function RoomScreen({
     }
   };
 
+  const copyPlayerDiagnostics = async (): Promise<void> => {
+    const native = await siteDiagnostics();
+    const { loading, hookReady, video } = siteRef.current.status;
+    const report = JSON.stringify({ app: __APP_VERSION__, role: selfHost ? 'host' : 'guest',
+      loading, hookReady, video: { found: video.found, count: video.count, playing: video.playing,
+        width: video.width, height: video.height, hasSource: !!video.src }, native }, null, 2);
+    try {
+      await navigator.clipboard.writeText(report);
+      notifyRef.current('Сведения о плеере скопированы');
+    } catch {
+      notifyRef.current('Не удалось скопировать сведения о плеере');
+    }
+  };
+
   // ---------- Этап 8: видео-окно, полноэкранный поиск и очередь ----------
 
   const publishQueueState = (items: QueueItem[]): boolean => {
@@ -2252,7 +2266,7 @@ export function RoomScreen({
     addQueueItem({ url, title, player: clientRef.current?.playback.src.player });
   };
 
-  const beginSiteLaunch = (item: QueueItem): void => {
+  const beginSiteLaunch = (item: QueueItem, adoptBrowseId?: string): void => {
     queueLaunch.current = {
       url: item.url,
       previousUrl: urlRef.current,
@@ -2262,7 +2276,18 @@ export function RoomScreen({
     lastPublishedUrl.current = item.url;
     setQueueOpen(false);
     // Источник уже передан участникам до запуска в WebView плеера.
-    void siteRef.current.openUrl(item.url, item.player);
+    void siteRef.current.openUrl(item.url, item.player, adoptBrowseId).then((opened) => {
+      if (adoptBrowseId && browseRef.current?.id !== adoptBrowseId) return;
+      if (opened) {
+        if (adoptBrowseId) exitBrowse();
+      } else {
+        queueLaunch.current = null;
+        notifyRef.current('Не удалось открыть выбранный плеер. Повторите выбор видео.');
+      }
+    }).catch(() => {
+      queueLaunch.current = null;
+      notifyRef.current('Не удалось открыть выбранный плеер. Повторите выбор видео.');
+    });
     notifyRef.current(`Открываем: ${item.title}`);
   };
 
@@ -2742,13 +2767,14 @@ export function RoomScreen({
           peerCount={snapshot.peerCount}
           hint={snapshot.hint}
           error={snapshot.error}
-          diagnostics={DEV_TOOLS ? {
+          diagnostics={DEV_TOOLS || snapshot.mode === 'site' ? {
             seq: snapshot.playback?.seq ?? 0,
             drift: snapshot.drift,
-            onShowZones: () => {
+            onCopySite: snapshot.mode === 'site' ? () => { void copyPlayerDiagnostics(); } : undefined,
+            onShowZones: DEV_TOOLS ? () => {
               setModerationOpen(false);
               if (!zonesOpen) onToggleZones();
-            },
+            } : undefined,
           } : undefined}
           pendingCount={snapshot.joinRequests.length}
           onClose={() => setModerationOpen(false)}

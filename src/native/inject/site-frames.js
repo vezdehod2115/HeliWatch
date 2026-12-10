@@ -11,8 +11,19 @@
     var pending = null;
     var settings = {};
     var channel = 'heliwatch-frame-v1';
-    var preferred = Array.isArray(window.__heliwatchPlayer) ? window.__heliwatchPlayer : null;
+    function playerPath(value) {
+      return Array.isArray(value) ? value.map(function (entry) { return { url: entry.url, index: entry.index }; }) : null;
+    }
+    var preferred = playerPath(window.__heliwatchPlayer);
     var preferredFrame = null;
+    var playbackDocument = null;
+
+    function adoptChild(child) {
+      if (playbackDocument === null || child.playbackDocument === playbackDocument) return;
+      if (!preferred || !preferred.length || child.frame !== findPreferred()) return;
+      child.playbackDocument = playbackDocument;
+      command(child, { cmd: 'adoptPlayback', document: playbackDocument, player: preferred.slice(1) });
+    }
 
     function frameAddress(frame) {
       try {
@@ -158,6 +169,7 @@
         children.push(child);
       }
       child.at = Date.now();
+      adoptChild(child);
       restore();
       var payload = data.event;
       if (payload.t === 'selection') {
@@ -200,6 +212,13 @@
     }, 1000);
 
     return {
+      adopt: function (document, player) {
+        options.search = false;
+        playbackDocument = document;
+        preferred = playerPath(player);
+        children.forEach(adoptChild);
+        restore();
+      },
       count: function () { return active && current(active) && active.video ? active.video.count || 0 : 0; },
       ownsLocal: function () { return !(preferred && preferred.length); },
       post: function (payload) {
@@ -230,7 +249,7 @@
         if (JSON.stringify(player) === JSON.stringify(preferred)) return true;
         command(active, { cmd: 'pause' });
         loseActive();
-        preferred = player;
+        preferred = playerPath(player);
         children.forEach(function (child) { child.preference = null; });
         restore();
         options.render();

@@ -11,10 +11,12 @@ import android.webkit.WebView
  * Search WebViews deliberately use the ordinary WebView lifecycle.
  */
 internal class PlaybackWebView(context: Context) : WebView(context) {
+  var roomPlayback = true
+
   override fun getWindowVisibility(): Int =
-    if (SessionState.roomActive) View.VISIBLE else super.getWindowVisibility()
+    if (roomPlayback && SessionState.roomActive) View.VISIBLE else super.getWindowVisibility()
 
   override fun onWindowVisibilityChanged(visibility: Int) {
-    super.onWindowVisibilityChanged(if (SessionState.roomActive) View.VISIBLE else visibility)
+    super.onWindowVisibilityChanged(if (roomPlayback && SessionState.roomActive) View.VISIBLE else visibility)
   }
 }

@@ -58,7 +58,12 @@ object HeliWatchBridge {
   private var containerRef: HeliWatchContainer? = null
   private var siteRef: WebView? = null
   private val siteFrames = SiteFrameDelivery()
-  private data class BrowsePage(val id: String, val view: WebView)
+  private data class BrowsePage(
+    val id: String,
+    val view: WebView,
+    var selected: JSONObject? = null,
+    var selectedAt: Long = 0,
+  )
   private var browsePage: BrowsePage? = null
   private var tauriRef: WebView? = null
   private var pluginRef: HeliWatchPlugin? = null
@@ -69,6 +74,9 @@ object HeliWatchBridge {
   private var hookSource: String? = null
   private val frameHooks = mutableMapOf<WebView, ScriptHandler>()
   private var sitePlayer: JSONArray? = null
+  private var lastVideoDiagnostic: JSONObject? = null
+  private var ignoredPageMessages = 0
+  private var handoffState = "idle"
   private var fileLauncher: ActivityResultLauncher<Intent>? = null
   private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
   private var backCallback: OnBackPressedCallback? = null
@@ -226,7 +234,7 @@ object HeliWatchBridge {
     frameHooks.remove(view)?.remove()
   }
 
-  fun loadUrl(rawUrl: String, browseId: String?, startBrowse: Boolean, player: JSONArray? = null): Boolean {
+  fun loadUrl(rawUrl: String, browseId: String?, startBrowse: Boolean, player: JSONArray? = null, adoptBrowseId: String? = null): Boolean {
     val url = rawUrl.trim()
     val scheme = Uri.parse(url).scheme?.lowercase()
     if (browseId != null) {
@@ -240,6 +248,7 @@ object HeliWatchBridge {
       emitError("Неподдерживаемый адрес: $url")
       return false
     }
+    if (adoptBrowseId != null) return adoptBrowse(adoptBrowseId, url, player)
     val site = siteRef ?: return false
     if (player != null && (player.length() > 4 || (0 until player.length()).any { index ->
       val entry = player.optJSONObject(index)
@@ -249,6 +258,8 @@ object HeliWatchBridge {
     })) return false
     sitePlayer = player
     siteQuiescent = url == BLANK_SITE_URL
+    handoffState = "load"
+    lastVideoDiagnostic = null
     resetSitePlayback()
     site.loadUrl(url)
     return true
@@ -260,8 +271,10 @@ object HeliWatchBridge {
     if (!SessionState.roomActive || SessionState.mode != "site" ||
       activity.isInPictureInPictureMode || activity.isFinishing || activity.isDestroyed) return false
     closeBrowsePage()
-    val view = SiteWebViewFactory.create(activity, NativeBridge { message ->
-      if (browsePage?.id == id) onPageMessage(message, id)
+    lateinit var view: WebView
+    view = SiteWebViewFactory.create(activity, NativeBridge { message ->
+      if (view === siteRef) onPageMessage(message)
+      else if (browsePage?.view === view) onPageMessage(message, id)
     }, search = true)
     if (!container.showBrowse(view, statusBarHeight())) {
       removeFrameHook(view)
@@ -270,6 +283,71 @@ object HeliWatchBridge {
     }
     browsePage = BrowsePage(id, view)
     SessionState.roomId?.let { SessionArtwork.onHidden(it) }
+    return true
+  }
+
+  /** JSON key order can change while passing through Tauri's native transport. */
+  internal fun sameSitePlayer(left: JSONArray?, right: JSONArray?): Boolean {
+    if (left == null || right == null) return left == null && right == null
+    if (left.length() != right.length()) return false
+    return (0 until left.length()).all { index ->
+      val a = left.optJSONObject(index) ?: return@all false
+      val b = right.optJSONObject(index) ?: return@all false
+      a.optString("url") == b.optString("url") && a.optInt("index", -1) == b.optInt("index", -1)
+    }
+  }
+
+  private fun adoptBrowse(id: String, url: String, player: JSONArray?): Boolean {
+    val page = browsePage?.takeIf { it.id == id } ?: return false
+    val selected = page.selected ?: return false
+    if (!SessionState.roomActive || SessionState.mode != "site" ||
+      SystemClock.elapsedRealtime() - page.selectedAt > 2_000 ||
+      selected.optString("href") != url || page.view.url != url ||
+      !sameSitePlayer(selected.optJSONArray("player"), player)) return false
+    val old = siteRef ?: return false
+    val view = page.view
+    val container = containerRef ?: return false
+    if (!container.adoptBrowse(view)) return false
+    browsePage = null
+    siteRef = view
+    sitePlayer = player
+    siteQuiescent = false
+    handoffState = "adopting"
+    lastVideoDiagnostic = null
+    siteFrames.beginDocument()
+    resetSitePlayback()
+    (view as? PlaybackWebView)?.roomPlayback = true
+    view.settings.mediaPlaybackRequiresUserGesture = false
+    view.settings.allowFileAccess = true
+    view.settings.allowContentAccess = true
+    view.webViewClient = SiteWebViewClient(false)
+    view.webChromeClient = SiteChromeClient(false)
+    view.setBackgroundColor(Color.TRANSPARENT)
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(view, false)
+    installFrameHook(view, false)
+    tauriRef?.let { TimerGuard.register(view, it) }
+    old.stopLoading()
+    old.removeJavascriptInterface("HeliNative")
+    removeFrameHook(old)
+    old.destroy()
+    val document = siteFrames.document
+    val command = JSONObject().put("cmd", "adoptPlayback").put("document", document)
+      .put("player", player ?: JSONObject.NULL)
+    emitNav(view, url, loading = false)
+    view.evaluateJavascript("window.__heliwatch&&window.__heliwatch.apply($command);") { result ->
+      if (view !== siteRef || document != siteFrames.document) return@evaluateJavascript
+      if (result != "true") {
+        handoffState = "adopt-failed"
+        emitError("Не удалось передать выбранный плеер в комнату")
+        return@evaluateJavascript
+      }
+      handoffState = "adopted"
+      view.evaluateJavascript("window.__heliwatchFrameDocument=$document;", null)
+      siteFrames.markReady(document)
+      applySiteWindow(view)
+      sampleSitePlayback()
+      refreshArtwork()
+    }
     return true
   }
 
@@ -462,6 +540,14 @@ object HeliWatchBridge {
       put("canGoForward", site?.canGoForward() ?: false)
       put("hookReady", hookSource != null)
       put("fullscreen", containerRef?.isFullscreen ?: false)
+      put("diagnostics", JSONObject().apply {
+        put("webView", WebView.getCurrentWebViewPackage()?.versionName ?: "unknown")
+        put("document", siteFrames.document)
+        put("hookReady", siteFrames.ready)
+        put("handoff", handoffState)
+        put("ignoredMessages", ignoredPageMessages)
+        put("video", lastVideoDiagnostic ?: JSONObject.NULL)
+      })
     }
   }
 
@@ -473,7 +559,7 @@ object HeliWatchBridge {
     if (webView === siteRef) {
       siteFrames.beginDocument()
       resetSitePlayback()
-    }
+    } else browsePage?.takeIf { it.view === webView }?.selected = null
     emitNav(webView, url, loading = true)
   }
 
@@ -1159,12 +1245,25 @@ object HeliWatchBridge {
       mainHandler.post { onPageMessage(message, browseId) }
       return
     }
-    if (browseId == null && (siteQuiescent || message.optLong("document", -1) != siteFrames.document)) return
+    if (browseId == null && (siteQuiescent || message.optLong("document", -1) != siteFrames.document)) {
+      ignoredPageMessages++
+      return
+    }
     if (browseId != null && browsePage?.id != browseId) return
     val type = message.optString("t")
     if (type.isEmpty() || type.length > 32) return
     if (browseId != null && type != "hook-ready" && type != "selection" &&
       !(type == "video" && message.optString("event") == "selected")) return
+    if (browseId != null && type == "video" && message.optString("event") == "selected" &&
+      message.optBoolean("found")) browsePage?.let {
+      it.selected = message
+      it.selectedAt = SystemClock.elapsedRealtime()
+    }
+    if (browseId == null && type == "video") lastVideoDiagnostic = JSONObject().apply {
+      for (key in listOf("document", "event", "found", "count", "playing", "width", "height", "readyState", "networkState", "error")) {
+        if (message.has(key)) put(key, message.get(key))
+      }
+    }
     if (browseId == null && SessionState.roomActive && SessionState.mode == "site") {
       SitePlaybackSample.from(message)?.let { sample ->
         sample.apply(SystemClock.elapsedRealtime())

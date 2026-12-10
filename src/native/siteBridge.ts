@@ -24,8 +24,15 @@ export async function initSite(hook: string = `${pipPlaybackSource}\n${qualitySo
   return result?.ok === true;
 }
 
-export async function openSite(url: string, player?: SitePlayer): Promise<void> {
-  await callPlugin('site_load', { url, player });
+export async function openSite(url: string, player?: SitePlayer, adoptBrowseId?: string): Promise<boolean> {
+  const result = await callPlugin<{ ok: boolean }>('site_load', { url, player, adoptBrowseId });
+  return result?.ok === true;
+}
+
+/** Explicitly requested troubleshooting data; excludes source URLs, cookies and page text. */
+export async function siteDiagnostics(): Promise<unknown> {
+  const result = await callPlugin<{ diagnostics?: unknown }>('site_info');
+  return result?.diagnostics ?? null;
 }
 
 export async function navigateSite(action: NavAction): Promise<void> {
