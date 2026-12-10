@@ -88,12 +88,12 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
       if (result.ok) {
         const stats = result.stats;
         setMessage(
-          `Импорт завершён: друзей ${stats?.friends ?? 0}, сообщений ${stats?.messages ?? 0}, сессий ${stats?.sessions ?? 0}, настроек ${stats?.settings ?? 0}`,
+          `Импорт завершён: друзей ${stats?.friends ?? 0}, сообщений ${stats?.messages ?? 0}, сессий ${stats?.sessions ?? 0}, настроек ${stats?.settings ?? 0}. ${stats?.profile ? 'Профиль восстановлен.' : 'Текущий профиль сохранён.'} ${stats?.warnings?.join(' ') ?? ''}`,
         );
         notify('Импорт завершён, интерфейс перезапустится');
         window.setTimeout(() => {
           window.location.reload();
-        }, 1600);
+        }, stats?.warnings?.length ? 8000 : 1600);
       } else if (!result.cancelled) {
         setMessage(result.error ?? 'Не удалось прочитать бэкап');
       }
@@ -333,7 +333,8 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
           </div>
           <p className="hw-note">
             Один JSON-файл: профиль, друзья, бан-лист, личка, сессии, статистика и
-            настройки. Медиа по умолчанию не включаются. Файл с ключами = ваша
+            настройки. Ник, цвет имени и аватар включаются всегда; фото переписки
+            не переносятся. Файл с ключами = ваша
             личность: включайте его только для переноса на своё устройство.
           </p>
           <label className="hw-check">
@@ -393,9 +394,11 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
             )}
           </div>
           <p className="hw-note">
-            «Слить» не затирает локальное: друзья и сообщения добавляются, настройки —
-            только недостающие ключи. «Заменить» очищает таблицы и переносит файл
-            целиком. После импорта интерфейс перезапустится.
+            «Слить» сохраняет текущий профиль: друзья и сообщения добавляются,
+            настройки — только недостающие. Для переноса ника и аватара выберите
+            «Заменить»: локальные данные будут заменены данными бэкапа.
+            Без ключей в файле ваш ID сохранится; с ключами восстановится ID из бэкапа.
+            После импорта интерфейс перезапустится.
           </p>
           {message ? <p className="hw-note hw-selectable">{message}</p> : null}
         </section>

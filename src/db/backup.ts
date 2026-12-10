@@ -3,8 +3,8 @@
  *
  * Формат: `{format:"heliwatch-backup", schema:1, app, exportedAt, checksum,
  * profile, identity|null, friends, blocklist, dm_messages, sessions,
- * peer_stats, settings, media?}`. Медиа по умолчанию не включается: фото
- * лежат в файловом кэше и в бэкап не попадают (в §5 поле `media` опционально).
+ * peer_stats, settings, profileAvatar?, media?}`. Собственный аватар встроен
+ * в JSON; фото чата лежат в файловом кэше и в бэкап не попадают.
  *
  * Файл выбирается нативным диалогом (SAF на Android возвращает `content://`),
  * а пишет/читает `plugin-fs`: на Android он разрешает content-URI через
@@ -36,6 +36,7 @@ import { isNativeRuntime } from '../native/nativeBridge';
 import { identityFromStored, verifyEnvelopeWithUserId } from '../net/identity';
 import { isEnvelope, type Envelope } from '../net/protocol';
 import { listAllOutbox } from './repo/outbox';
+import { exportProfileAvatar, validateProfileAvatar } from './backupAvatar';
 
 export const BACKUP_APP_VERSION =
   typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
@@ -61,6 +62,8 @@ export interface BackupRestoreStats {
   sessions: number;
   settings: number;
   identity: boolean;
+  profile: boolean;
+  warnings?: string[];
 }
 
 /** Имя файла по §5: `heliwatch-backup-YYYYMMDD-HHmm.json`. */
@@ -117,6 +120,7 @@ export async function buildBackupPayload(
     app: BACKUP_APP_VERSION,
     exportedAt: Date.now(),
     profile,
+    ...(profile?.avatarHash ? { profileAvatar: await exportProfileAvatar(profile.avatarHash) } : {}),
     identity,
     friends: friends.map((friend) => ({
       userId: friend.userId,
@@ -234,7 +238,8 @@ export async function parseBackupText(
 /**
  * Записать бэкап в БД. `merge` не затирает локальные данные (друзья, DM и
  * сессии добавляются, настройки — только недостающие ключи); `replace`
- * заменяет таблицы целиком, включая идентичность, если она есть в файле.
+ * заменяет таблицы и оформление профиля, включая идентичность, если она есть
+ * в файле. Без ключей локальный ID и очередь сохраняются.
  */
 async function validateRestorableIdentity(
   file: BackupFile,
@@ -294,5 +299,6 @@ export async function restoreBackup(
   if (await backupChecksum(payload) !== checksum) throw new Error('Контрольная сумма не совпала: файл повреждён');
   const identity = await validateRestorableIdentity(file);
   const outbox = await validateRestorableOutbox(file, identity);
-  return applyValidatedBackup(file, mode, identity, outbox);
+  const avatarBytes = file.profileAvatar ? await validateProfileAvatar(file.profileAvatar) : null;
+  return applyValidatedBackup(file, mode, identity, outbox, avatarBytes);
 }

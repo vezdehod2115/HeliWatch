@@ -10,11 +10,26 @@ const bridge = vi.hoisted(() => ({
   current: null as DatabaseSync | null,
   invoke: vi.fn(),
   beforeBatch: null as (() => void) | null,
+  files: new Map<string, Uint8Array>(),
+  failFileWrite: false,
 }));
 
 // Mock only Tauri IPC. Repositories, restore SQL, crypto, and networking code are real.
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), save: vi.fn() }));
-vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: vi.fn(), writeTextFile: vi.fn() }));
+vi.mock('@tauri-apps/plugin-fs', () => ({
+  readTextFile: vi.fn(), writeTextFile: vi.fn(),
+  BaseDirectory: { AppData: 1, AppCache: 2 },
+  exists: async () => true, mkdir: async () => {},
+  readFile: async (path: string) => {
+    const bytes = bridge.files.get(path);
+    if (!bytes) throw new Error('file missing');
+    return bytes.slice();
+  },
+  writeFile: async (path: string, bytes: Uint8Array) => {
+    if (bridge.failFileWrite) throw new Error('avatar write failed');
+    bridge.files.set(path, bytes.slice());
+  },
+}));
 vi.mock('../native/nativeBridge', () => ({ isNativeRuntime: () => true }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke }));
 vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: async () => ({
@@ -38,6 +53,9 @@ import { readKeys, saveKeys } from './repo/keys';
 import { importFriend } from './repo/friends';
 import { listAllDmMessages } from './repo/dm';
 import { listAllOutbox, listDueOutbox } from './repo/outbox';
+import { saveAvatar, readAvatarBytes } from './repo/media';
+import { sha256Hex } from '../net/blobs';
+import { base64UrlEncode } from '../net/identity';
 import { flushOutboxToPeer, handleDmEvent, sendDmText, type DmContext, type DmTransportLike } from '../net/dm';
 
 const opened: DatabaseSync[] = [];
@@ -74,6 +92,8 @@ async function persistIdentity(identity: Identity) {
 beforeEach(() => {
   bridge.current = database();
   bridge.beforeBatch = null;
+  bridge.files.clear();
+  bridge.failFileWrite = false;
   bridge.invoke.mockReset();
   bridge.invoke.mockImplementation(async (command: string, args: { statements: SqlStatement[]; identityGuard: IdentityGuard | null }) => {
     expect(command).toBe('db_execute_atomic');
@@ -113,16 +133,96 @@ describe('backup restore with real SQLite', () => {
     expect(result.stats).toBeUndefined();
     expect(snapshot()).toEqual(before);
   });
-  it('preserves local keys, profile and all outbox states when replacing without identity', async () => {
+  it('replaces profile appearance while preserving local ID, keys and all outbox states without identity', async () => {
     await persistIdentity(await createIdentity(1));
     bridge.current!.exec("INSERT INTO outbox VALUES ('local', 'peer', '{}', NULL, 1, 7, 900, 'delivered')");
     const keys = await readKeys();
     const profile = await readProfile();
     const outbox = await listAllOutbox();
-    await restoreBackup(await backup(basePayload()), 'replace');
+    const payload = basePayload();
+    payload.profile!.displayName = 'Перенесённый ник';
+    payload.profile!.nameColor = '#aabbcc';
+    const stats = await restoreBackup(await backup(payload), 'replace');
     expect(await readKeys()).toEqual(keys);
-    expect(await readProfile()).toEqual(profile);
+    expect(await readProfile()).toEqual({ ...profile, display_name: 'Перенесённый ник', name_color: '#aabbcc' });
+    expect(stats).toMatchObject({ profile: true, identity: false });
     expect(await listAllOutbox()).toEqual(outbox);
+  });
+
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII='), (char) => char.charCodeAt(0));
+
+  it.each([true, false])('transfers nickname, color and avatar bytes to another device (includeIdentity=%s)', async (includeIdentity) => {
+    const source = await createIdentity(1);
+    await persistIdentity(source);
+    const hash = await saveAvatar(png, 'image/png');
+    expect(hash).toBe(await sha256Hex(png));
+    await saveProfile({ userId: source.userId, displayName: 'Мой ник 🌙', nameColor: '#aabbcc', avatarHash: hash, createdAt: 1 });
+    const file = JSON.parse(JSON.stringify(await buildBackupFile({ includeIdentity }))) as BackupFile;
+    expect(file.profileAvatar).toEqual({ hash, mime: 'image/png', data: base64UrlEncode(png) });
+    expect(file.identity !== null).toBe(includeIdentity);
+
+    bridge.current = database();
+    bridge.files.clear(); // No source files or indexes on the destination device.
+    const destination = await createIdentity(2);
+    await persistIdentity(destination);
+    const destinationKeys = await readKeys();
+    const stats = await restoreBackup(file, 'replace');
+    expect(stats).toMatchObject({ profile: true, identity: includeIdentity });
+    expect(stats.warnings).toBeUndefined();
+    expect(await readProfile()).toMatchObject({
+      user_id: includeIdentity ? source.userId : destination.userId,
+      display_name: 'Мой ник 🌙', name_color: '#aabbcc', avatar_hash: hash,
+      created_at: includeIdentity ? 1 : 2,
+    });
+    expect(await readAvatarBytes(hash!)).toEqual(png);
+    if (!includeIdentity) expect(await readKeys()).toEqual(destinationKeys);
+  });
+
+  it('merge keeps the current profile and does not stage the imported avatar', async () => {
+    const hash = await sha256Hex(png);
+    await persistIdentity(await createIdentity(1));
+    const before = await readProfile();
+    const file = await backup({ ...basePayload(), profile: { ...basePayload().profile!, avatarHash: hash },
+      profileAvatar: { hash, mime: 'image/png', data: base64UrlEncode(png) } });
+    expect((await restoreBackup(file, 'merge')).profile).toBe(false);
+    expect(await readProfile()).toEqual(before);
+    expect(bridge.files.size).toBe(0);
+  });
+
+  it('restores an older backup nickname and explains that its avatar image was not included', async () => {
+    await persistIdentity(await createIdentity(1));
+    const stats = await restoreBackup(await backup({ ...basePayload(),
+      profile: { ...basePayload().profile!, displayName: 'Старый ник', avatarHash: 'old-hash' } }), 'replace');
+    expect(await readProfile()).toMatchObject({ display_name: 'Старый ник', avatar_hash: 'old-hash' });
+    expect(stats.warnings).toEqual([expect.stringContaining('нет картинки аватара')]);
+  });
+
+  it.each(['bytes', 'mime', 'hash-link', 'encoding', 'file-write', 'sqlite'])('rejects avatar failure %s without changing any database table', async (fault) => {
+    await persistIdentity(await createIdentity(1));
+    const hash = await sha256Hex(png);
+    const payload: BackupPayload = { ...basePayload(), profile: { ...basePayload().profile!, avatarHash: hash },
+      profileAvatar: { hash, mime: 'image/png', data: base64UrlEncode(png) } };
+    if (fault === 'bytes') payload.profileAvatar!.data = base64UrlEncode(new Uint8Array([1, 2, 3]));
+    if (fault === 'mime') payload.profileAvatar!.mime = 'image/jpeg';
+    if (fault === 'hash-link') payload.profileAvatar!.hash = '0'.repeat(64);
+    if (fault === 'encoding') payload.profileAvatar!.data = 'A';
+    if (fault === 'file-write') bridge.failFileWrite = true;
+    if (fault === 'sqlite') bridge.current!.exec("CREATE TRIGGER fail_avatar BEFORE INSERT ON avatars BEGIN SELECT RAISE(ABORT, 'avatar index failed'); END;");
+    const before = snapshot();
+    vi.mocked(open).mockResolvedValue('backup.json');
+    vi.mocked(readTextFile).mockResolvedValue(JSON.stringify(await backup(payload)));
+    const result = await importBackup('replace');
+    expect(result.ok).toBe(false);
+    expect(result.stats).toBeUndefined();
+    expect(snapshot()).toEqual(before);
+    if (fault !== 'sqlite') expect(bridge.invoke).not.toHaveBeenCalled();
+  });
+
+  it('does not silently export a hash when the selected avatar file is missing', async () => {
+    const identity = await createIdentity(1);
+    await persistIdentity(identity);
+    await saveProfile({ userId: identity.userId, displayName: 'Ник', nameColor: '#aabbcc', avatarHash: '0'.repeat(64), createdAt: 1 });
+    await expect(buildBackupFile({ includeIdentity: false })).rejects.toThrow('Не удалось прочитать аватар');
   });
 
   it.each(['replace', 'merge'] as const)('rolls back every table on a late SQLite write failure in %s', async (mode) => {

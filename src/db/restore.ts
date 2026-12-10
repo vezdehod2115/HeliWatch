@@ -4,6 +4,7 @@ import { executeAtomic, type SqlStatement, type IdentityGuard } from './index';
 import { readKeys } from './repo/keys';
 import { readProfile } from './repo/profile';
 import { identityFromStored } from '../net/identity';
+import { stageProfileAvatar } from './backupAvatar';
 
 /** Build every value before opening the transaction. No repository writes here. */
 export async function applyValidatedBackup(
@@ -11,7 +12,11 @@ export async function applyValidatedBackup(
   mode: BackupMode,
   identity: { userId: string; identity: BackupIdentity } | null,
   outbox: NonNullable<BackupFile['outbox']>,
+  avatarBytes: Uint8Array | null,
 ): Promise<BackupRestoreStats> {
+  if (mode === 'replace' && file.profile && !identity && !(await readProfile())) {
+    throw new Error('Для восстановления профиля без ключей нужен локальный профиль. Перезапустите приложение');
+  }
   let identityGuard: IdentityGuard | null = null;
   if (mode === 'merge' && outbox.length) {
     const keys = await readKeys();
@@ -62,12 +67,19 @@ export async function applyValidatedBackup(
     [s.key, JSON.stringify(s.value)],
   );
   const settingsEnd = statements.length;
+  let profileIndex = -1;
   if (mode === 'replace' && identity) {
     add('INSERT INTO keys (id, public_jwk, private_jwk, created_at) VALUES (1, ?, ?, ?)',
       [JSON.stringify(identity.identity.publicJwk), JSON.stringify(identity.identity.privateJwk), identity.identity.createdAt]);
     const p = file.profile!;
+    profileIndex = statements.length;
     add('INSERT INTO profile (id, user_id, display_name, name_color, avatar_hash, created_at) VALUES (1, ?, ?, ?, ?, ?)',
       [identity.userId, p.displayName, p.nameColor, p.avatarHash, p.createdAt]);
+  } else if (mode === 'replace' && file.profile) {
+    const p = file.profile;
+    profileIndex = statements.length;
+    add('UPDATE profile SET display_name = ?, name_color = ?, avatar_hash = ? WHERE id = 1',
+      [p.displayName, p.nameColor, p.avatarHash]);
   }
   for (const e of outbox) {
     // Delivered entries must never be resurrected by an import/merge.
@@ -76,11 +88,18 @@ export async function applyValidatedBackup(
          VALUES (?, ?, ?, ?, ?, ?, 0, 'pending') ON CONFLICT(id) DO NOTHING`,
     [e.id, e.toUserId, e.payloadJson, e.sig, e.createdAt, e.attempts]);
   }
+  if (mode === 'replace' && file.profileAvatar && avatarBytes) {
+    statements.push(await stageProfileAvatar(file.profileAvatar, avatarBytes));
+  }
   const changed = await executeAtomic(statements, identityGuard);
   return {
     friends: file.friends.length, messages: file.dmMessages.length, sessions: file.sessions.length,
     settings: changed.slice(settingsStart, settingsEnd).reduce((a, b) => a + b, 0),
     identity: mode === 'replace' && identity !== null,
+    profile: profileIndex >= 0 && changed[profileIndex]! > 0,
+    ...(mode === 'replace' && file.profile?.avatarHash && !file.profileAvatar ? {
+      warnings: ['В этом бэкапе нет картинки аватара. Для её переноса создайте новый бэкап в актуальной версии на исходном устройстве'],
+    } : {}),
   };
 }
 

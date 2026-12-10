@@ -45,12 +45,23 @@ export interface BackupSetting {
   value: unknown;
 }
 
+/** Собственный аватар, встроенный в JSON; data — base64url без padding. */
+export interface BackupAvatar {
+  hash: string;
+  mime: 'image/jpeg' | 'image/png' | 'image/webp';
+  data: string;
+}
+
+export const BACKUP_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+
 export interface BackupPayload {
   format: string;
   schema: number;
   app: string;
   exportedAt: number;
   profile: BackupProfile | null;
+  /** Отсутствует в старых бэкапах. Фото чата сюда не входят. */
+  profileAvatar?: BackupAvatar;
   identity: BackupIdentity | null;
   friends: BackupFriend[];
   blocklist: BlockEntry[];
@@ -233,6 +244,14 @@ export function isBackupFile(value: unknown): value is BackupFile {
   }
   if (value.profile !== null && !isProfile(value.profile)) {
     return false;
+  }
+  if (value.profileAvatar !== undefined) {
+    const avatar = value.profileAvatar;
+    if (!isRecord(avatar) || typeof avatar.hash !== 'string' || !/^[0-9a-f]{64}$/.test(avatar.hash) ||
+        !isProfile(value.profile) || avatar.hash !== value.profile.avatarHash ||
+        !['image/jpeg', 'image/png', 'image/webp'].includes(avatar.mime as string) ||
+        typeof avatar.data !== 'string' || avatar.data.length > Math.ceil(BACKUP_AVATAR_MAX_BYTES * 4 / 3) ||
+        !/^[A-Za-z0-9_-]+$/.test(avatar.data)) return false;
   }
   if (value.identity !== null && !isIdentity(value.identity)) {
     return false;
