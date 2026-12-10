@@ -10,21 +10,64 @@ import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewFeature
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.io.ByteArrayInputStream
+import java.util.Collections
 
 /** Uses an actual Chromium WebView, with the Android microphone permission already granted. */
 @RunWith(AndroidJUnit4::class)
 class SiteWebViewDeviceTest {
   private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+  @Test fun frameHookRunsBeforeScriptsInDynamicAndNestedCrossOriginPlayers() {
+    assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+    for (search in listOf(false, true)) {
+      val activity = launchActivity()
+      val result = FrameHookResult()
+      var webView: WebView? = null
+      try {
+        instrumentation.runOnMainSync {
+          HeliWatchBridge.setHookSource("window.frameHookAtStart=String(window.__heliwatchSearch);")
+          val view = SiteWebViewFactory.create(activity, NativeBridge { }, search)
+          webView = view
+          activity.setContentView(view)
+          view.addJavascriptInterface(result, "FrameHookResult")
+          view.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+              val html = when (request.url.host) {
+                "film.example" -> """<script>setTimeout(function(){var f=document.createElement('iframe');
+                  f.src='https://player.example/outer';document.body.appendChild(f);},100);</script>"""
+                "player.example" -> """<script>FrameHookResult.done('outer:'+window.frameHookAtStart);</script>
+                  <iframe src="https://cdn.example/inner"></iframe>"""
+                else -> "<script>FrameHookResult.done('inner:'+window.frameHookAtStart);</script>"
+              }
+              return WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html.toByteArray()))
+            }
+          }
+          view.loadUrl("https://film.example/watch")
+        }
+        assertTrue("document-start in nested frames search=$search", result.finished.await(20, TimeUnit.SECONDS))
+        assertEquals(setOf("outer:$search", "inner:$search"), result.values.toSet())
+      } finally {
+        instrumentation.runOnMainSync {
+          webView?.let { HeliWatchBridge.removeFrameHook(it); it.destroy() }
+          activity.finish()
+        }
+      }
+    }
+  }
 
   @Test fun getUserMediaIsDeniedInPlayerAndSearchWithAndroidPermissionGranted() {
     instrumentation.uiAutomation.grantRuntimePermission(
@@ -197,6 +240,12 @@ class SiteWebViewDeviceTest {
     val finished = CountDownLatch(1)
     @Volatile var value: String? = null
     @JavascriptInterface fun done(result: String) { value = result; finished.countDown() }
+  }
+
+  class FrameHookResult {
+    val finished = CountDownLatch(2)
+    val values = Collections.synchronizedList(mutableListOf<String>())
+    @JavascriptInterface fun done(value: String) { values.add(value); finished.countDown() }
   }
 }
 

@@ -1,0 +1,253 @@
+/* Each document owns its DOM. Messages travel through direct iframe parents so
+ * cross-origin players keep their page, cookies and Referer during room playback. */
+(function () {
+  'use strict';
+  if (window.__heliwatchFrames) return;
+  window.__heliwatchFrames = function (options) {
+    var nested = window.parent && window.parent !== window;
+    var id = String(Date.now()) + ':' + Math.random();
+    var children = [];
+    var active = null;
+    var pending = null;
+    var settings = {};
+    var channel = 'heliwatch-frame-v1';
+    var preferred = Array.isArray(window.__heliwatchPlayer) ? window.__heliwatchPlayer : null;
+    var preferredFrame = null;
+
+    function frameAddress(frame) {
+      try {
+        var value = frame.src;
+        if (!value || value === 'about:blank') value = frame.getAttribute && frame.getAttribute('data-src');
+        if (!value) return null;
+        var url = new URL(value, location.href);
+        return /^https?:$/.test(url.protocol) ? url.origin + url.pathname : null;
+      } catch (_) { return null; }
+    }
+
+    function describe(frame) {
+      var url = frameAddress(frame);
+      var frames = document.querySelectorAll('iframe');
+      var index = 0;
+      for (var i = 0; i < frames.length; i += 1) {
+        if (frames[i] === frame) return { url: url, index: index };
+        if (frameAddress(frames[i]) === url) index += 1;
+      }
+      return null;
+    }
+
+    function findPreferred() {
+      if (!preferred || !preferred.length) return null;
+      var frames = document.querySelectorAll('iframe');
+      var index = 0;
+      for (var i = 0; i < frames.length; i += 1) {
+        var frame = frames[i];
+        if (frameAddress(frame) !== preferred[0].url) continue;
+        if (index++ !== preferred[0].index) continue;
+        // Lazy player tabs expose their fresh URL here; never reuse another device's signed query token.
+        if ((!frame.src || frame.src === 'about:blank') && frame.getAttribute) {
+          var lazy = frame.getAttribute('data-src');
+          if (lazy) frame.src = new URL(lazy, location.href).href;
+        }
+        return frame;
+      }
+      return null;
+    }
+
+    function restore() {
+      var frame = findPreferred();
+      if (preferredFrame !== frame) { preferredFrame = frame; options.render(); }
+      if (!frame) return;
+      children.forEach(function (child) {
+        if (child.frame !== frame || !current(child)) return;
+        var rest = preferred.slice(1);
+        var key = JSON.stringify(rest);
+        if (child.preference === key) return;
+        child.preference = key;
+        command(child, { cmd: 'selectPlayer', player: rest });
+      });
+    }
+
+    function relay(child, payload) {
+      var choice = describe(child.frame);
+      var player = choice && choice.url ? [choice].concat(payload.player || []) : payload.player || [];
+      publish(Object.assign({}, payload, { player: player }));
+    }
+
+    function send(target, data) {
+      target.postMessage({ channel: channel, id: id, data: data }, '*');
+    }
+
+    function current(child) {
+      return child.frame.isConnected && child.source === child.frame.contentWindow &&
+        child.src === child.frame.src && Date.now() - child.at < 5000;
+    }
+
+    function area(child) {
+      return current(child) ? options.area(child.frame) : 0;
+    }
+
+    function command(child, cmd) {
+      if (child && current(child)) send(child.source, { command: cmd, target: child.id });
+    }
+
+    function sync(child) {
+      Object.keys(settings).forEach(function (key) { command(child, settings[key]); });
+    }
+
+    function activate(child) {
+      if (active === child) return;
+      active = child;
+      options.render();
+      if (child) sync(child);
+    }
+
+    function loseActive() {
+      if (!active) return;
+      activate(null);
+      publish({ t: 'video', event: 'lost', found: false, playing: false });
+    }
+
+    function publish(payload) {
+      if (nested) send(window.parent, { event: payload });
+      else options.send(payload);
+    }
+
+    function best(requireSelection) {
+      var result = null;
+      var score = 0;
+      children = children.filter(current);
+      children.forEach(function (child) {
+        if (requireSelection ? !child.selection || !child.selection.selectable : !child.video || !child.video.found) return;
+        if (requireSelection && !frameAddress(child.frame)) return;
+        if (!requireSelection && preferred !== null && (!preferred.length || child.frame !== findPreferred() ||
+          JSON.stringify(child.video.player || []) !== JSON.stringify(preferred.slice(1)))) return;
+        var value = requireSelection ? area(child) : preferred !== null ? 1 : options.playbackArea(child.frame);
+        if (value > score) { result = child; score = value; }
+      });
+      return result;
+    }
+
+    window.addEventListener('message', function (event) {
+      var packet = event.data;
+      if (!packet || packet.channel !== channel || !packet.data) return;
+      var data = packet.data;
+      if (nested && event.source === window.parent) {
+        if (data.target !== id || !data.command || !window.__heliwatch) return;
+        var cmd = data.command;
+        if (cmd.method) {
+          var method = window.__heliwatch[cmd.method];
+          if (typeof method === 'function') method.apply(null, cmd.args || []);
+        } else window.__heliwatch.apply(cmd);
+        return;
+      }
+      var frames = document.querySelectorAll('iframe');
+      var frame = null;
+      for (var i = 0; i < frames.length; i += 1) {
+        if (frames[i].contentWindow === event.source && frames[i].isConnected) { frame = frames[i]; break; }
+      }
+      if (!frame || !data.event) return;
+      var child = children.find(function (item) { return item.frame === frame; });
+      if (!child || child.id !== packet.id || child.src !== frame.src) {
+        if (child) {
+          children.splice(children.indexOf(child), 1);
+          if (active === child) loseActive();
+          if (pending && pending.child === child) pending = null;
+        }
+        child = { frame: frame, source: event.source, src: frame.src, id: packet.id };
+        children.push(child);
+      }
+      child.at = Date.now();
+      restore();
+      var payload = data.event;
+      if (payload.t === 'selection') {
+        child.selection = payload;
+        options.refresh();
+      } else if (payload.t === 'video') {
+        child.video = payload;
+        if (payload.event === 'selected') {
+          var request = pending;
+          pending = null;
+          if (!request || request.child !== child || request.key !== payload.key ||
+            request.href !== location.href || Date.now() > request.until || !area(child) ||
+            !child.selection || !child.selection.selectable || child.selection.key !== request.key) return;
+          relay(child, Object.assign({}, payload, { href: location.href, key: request.parentKey }));
+          return;
+        }
+        if (!options.search && ((preferred && preferred.length) || !options.localPlayable())) {
+          var chosen = preferred === null && active && current(active) && active.video && active.video.found ? active : best(false);
+          if (!chosen) loseActive();
+          activate(chosen);
+          if (active === child) relay(child, payload);
+        }
+      } else if (active === child && (payload.t === 'frame' || payload.t === 'note' || payload.t === 'quality')) {
+        publish(payload);
+      }
+    });
+
+    // A main-document load callback does not run for newly added or navigated frames.
+    // Periodic samples also let a parent installed later discover an already playing video.
+    setInterval(function () {
+      restore();
+      if (active && !current(active)) {
+        loseActive();
+      }
+      if (pending && Date.now() > pending.until) pending = null;
+      if (nested && window.__heliwatch) {
+        options.refresh(true);
+        window.__heliwatch.samplePlayback();
+      } else options.refresh();
+    }, 1000);
+
+    return {
+      count: function () { return active && current(active) && active.video ? active.video.count || 0 : 0; },
+      ownsLocal: function () { return !(preferred && preferred.length); },
+      post: function (payload) {
+        if (payload.t === 'video') {
+          if (preferred && preferred.length) return;
+          if (payload.found && options.localPlayable() && active) activate(null);
+          if (active) return;
+          payload.player = [];
+        }
+        if (active && payload.t === 'frame') return;
+        publish(payload);
+      },
+      pick: function (local) {
+        if (local) return local;
+        var child = best(true);
+        return child ? { video: child.frame, src: child.id + ':' + child.selection.key, remote: child } : null;
+      },
+      confirm: function (selection, key) {
+        var child = selection.remote;
+        if (!area(child) || !child.selection || !child.selection.selectable) return false;
+        pending = { child: child, key: child.selection.key, parentKey: key, href: location.href, until: Date.now() + 1800 };
+        command(child, { cmd: 'confirmSelection', href: child.selection.href, key: child.selection.key });
+        return true;
+      },
+      frame: function () { return active && current(active) ? active.frame : findPreferred(); },
+      select: function (player) {
+        if (!Array.isArray(player) || player.length > 4) return false;
+        if (JSON.stringify(player) === JSON.stringify(preferred)) return true;
+        command(active, { cmd: 'pause' });
+        loseActive();
+        preferred = player;
+        children.forEach(function (child) { child.preference = null; });
+        restore();
+        options.render();
+        return true;
+      },
+      apply: function (cmd) {
+        if (cmd.cmd === 'setWindow' || cmd.cmd === 'setPip' || cmd.cmd === 'setVolume') {
+          settings[cmd.cmd] = cmd.cmd === 'setWindow' ? Object.assign({}, cmd, { fill: true }) : cmd;
+        }
+        if (!active || !current(active)) return !!(preferred && preferred.length);
+        command(active, settings[cmd.cmd] || cmd);
+        return true;
+      },
+      call: function (method, args) {
+        if (!active || !current(active)) return false;
+        command(active, { method: method, args: args });
+        return true;
+      },
+    };
+  };
+})();

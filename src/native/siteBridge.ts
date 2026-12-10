@@ -1,9 +1,11 @@
 import pipPlaybackSource from './inject/pip-playback.js?raw';
 import qualitySource from './inject/site-quality.js?raw';
 import hookSource from './inject/site-hook.js?raw';
+import framesSource from './inject/site-frames.js?raw';
 import type { NavAction, SiteEvent } from '../features/site/types';
 import { callPlugin, isNativeRuntime, onSiteEvent } from './nativeBridge';
 import type { RegionPayload } from './regions';
+import type { SitePlayer } from '../net/protocol';
 
 /** Локальная тестовая страница лежит в assets APK (см. apply-android-patches.mjs). */
 export const TEST_PAGE_URL = 'file:///android_asset/test-page.html';
@@ -17,13 +19,13 @@ export const YOUTUBE_URL = 'https://m.youtube.com/';
 export type SiteUnlisten = () => void;
 
 /** Первый старт: отдаём Kotlin исходник инжекта. Вызывается один раз за сессию. */
-export async function initSite(hook: string = `${pipPlaybackSource}\n${qualitySource}\n${hookSource}`): Promise<boolean> {
+export async function initSite(hook: string = `${pipPlaybackSource}\n${qualitySource}\n${framesSource}\n${hookSource}`): Promise<boolean> {
   const result = await callPlugin<{ ok?: boolean }>('site_init', { hook });
   return result?.ok === true;
 }
 
-export async function openSite(url: string): Promise<void> {
-  await callPlugin('site_load', { url });
+export async function openSite(url: string, player?: SitePlayer): Promise<void> {
+  await callPlugin('site_load', { url, player });
 }
 
 export async function navigateSite(action: NavAction): Promise<void> {

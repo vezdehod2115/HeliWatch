@@ -13,7 +13,7 @@ import {
   subscribeSiteEvents,
 } from '../../native/siteBridge';
 import { isNativeRuntime } from '../../native/nativeBridge';
-import type { PlaybackAction } from '../../net/protocol';
+import type { PlaybackAction, SitePlayer } from '../../net/protocol';
 import { applySiteEvent } from './applySiteEvent';
 import { EMPTY_STATUS, type NavAction, type SiteEvent, type SiteStatus } from './types';
 
@@ -25,7 +25,7 @@ const notice = (text: string) => ({
 export interface SiteController {
   status: SiteStatus;
   open: (input: string) => Promise<boolean>;
-  openUrl: (url: string) => Promise<boolean>;
+  openUrl: (url: string, player?: SitePlayer) => Promise<boolean>;
   nav: (action: NavAction) => void;
   reload: () => void;
   applyPlayback: (action: PlaybackAction) => void;
@@ -113,12 +113,12 @@ export function useSiteController(): SiteController {
     };
   }, []);
 
-  const openUrl = useCallback(async (url: string): Promise<boolean> => {
+  const openUrl = useCallback(async (url: string, player?: SitePlayer): Promise<boolean> => {
     if (!url) {
       return false;
     }
     setStatus((current) => ({ ...current, video: EMPTY_STATUS.video, loading: true }));
-    await openSite(url);
+    await openSite(url, player);
     return true;
   }, []);
 

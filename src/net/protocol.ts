@@ -68,6 +68,7 @@ export interface PlaybackSource {
   mode: RoomMode;
   /** URL сайта для режима A. */
   url?: string;
+  player?: SitePlayer;
   /** Имя файла для режима B (у хоста) или C — только для интерфейса. */
   fileName?: string;
   size?: number;
@@ -503,6 +504,24 @@ export interface SiteUrlData {
   url: string;
 }
 
+/** Path through iframe players. URLs identify the player; per-device query tokens stay local. */
+export type SitePlayer = { url: string; index: number }[];
+
+export function normalizeSitePlayer(value: unknown): SitePlayer | null {
+  if (!Array.isArray(value) || value.length > 4) return null;
+  const path: SitePlayer = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string' || entry.url.length > 512 ||
+      !Number.isInteger(entry.index) || entry.index < 0 || entry.index > 127) return null;
+    try {
+      const url = new URL(entry.url);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+      path.push({ url: url.origin + url.pathname, index: entry.index });
+    } catch { return null; }
+  }
+  return path;
+}
+
 /**
  * Очередь видео комнаты (этап 8): список ссылок и текущий индекс.
  *
@@ -515,6 +534,7 @@ export const QUEUE_TITLE_MAX = 120;
 export interface QueueItem {
   url: string;
   title: string;
+  player?: SitePlayer;
 }
 
 export interface QueueData {
@@ -544,7 +564,9 @@ export function normalizeQueueItem(value: unknown): QueueItem | null {
     typeof data.title === 'string' && data.title.trim().length > 0
       ? data.title.trim().slice(0, QUEUE_TITLE_MAX)
       : data.url.replace(/^https?:\/\//, '').slice(0, QUEUE_TITLE_MAX);
-  return { url: data.url, title };
+  const player = data.player === undefined ? undefined : normalizeSitePlayer(data.player);
+  if (player === null) return null;
+  return { url: data.url, title, ...(player !== undefined ? { player } : {}) };
 }
 
 /** Очередь из сообщения: не больше QUEUE_MAX элементов, индекс в границах. */
@@ -1497,6 +1519,7 @@ export function isValidState(value: unknown, from: string): value is StateData {
     return false;
   }
   const source = src as Record<string, unknown>;
+  if (source.player !== undefined && normalizeSitePlayer(source.player) === null) return false;
   if (source.mode !== 'site' && source.mode !== 'local' && source.mode !== 'stream') {
     return false;
   }

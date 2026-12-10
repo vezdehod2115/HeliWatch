@@ -16,6 +16,7 @@ import {
   generateRoomCode,
   normalizeQueueData,
   normalizeQueueItem,
+  normalizeSitePlayer,
   type Envelope,
   type QueueItem,
   type RoomMode,
@@ -56,6 +57,30 @@ describe('Очередь видео (этап 8)', () => {
     expect(normalizeQueueData({ items: [], index: -3 })?.index).toBe(0);
     expect(normalizeQueueData({ items: [{ url: 'ftp://x' }] })).toBeNull();
     expect(normalizeQueueData({ items: 'nope' })).toBeNull();
+  });
+
+  it('сохраняет выбор плеера без подписанных параметров URL и отклоняет повреждённый путь', () => {
+    const player = [{ url: 'https://player.example/embed?token=other-device#fragment', index: 0 }];
+    expect(normalizeQueueItem({ url: 'https://film.example/123', player })?.player)
+      .toEqual([{ url: 'https://player.example/embed', index: 0 }]);
+    expect(normalizeSitePlayer([])).toEqual([]);
+    for (const invalid of [[{ url: 'javascript:alert(1)', index: 0 }], [{ url: 'https://player.example/', index: -1 }],
+      [{ url: 'https://user:password@player.example/', index: 0 }], Array(5).fill(player[0]), 'player2']) {
+      expect(normalizeQueueItem({ url: 'https://film.example/123', player: invalid })).toBeNull();
+    }
+    const intent: BrowseQueueIntent = { href: 'https://film.example/123', action: 'watch', expiresAt: 2000 };
+    expect(confirmedBrowseItem(intent, { event: 'selected', found: true, href: intent.href, player }, 'Фильм', 1)?.player)
+      .toEqual([{ url: 'https://player.example/embed', index: 0 }]);
+  });
+
+  it('различает два плеера одной страницы в очереди и при переходе к следующему', () => {
+    const first = { url: 'https://film.example/123', title: 'Фильм', player: [] };
+    const second = { ...first, player: [{ url: 'https://player.example/embed', index: 0 }] };
+    expect(appendSiteQueueItem([first], second)).toEqual({ status: 'added', items: [first, second] });
+    expect(appendSiteQueueItem([first, second], second)).toEqual({ status: 'duplicate' });
+    expect(siteQueueIndex([first, second], first.url, second.player)).toBe(1);
+    expect(nextSiteQueueIndex([first, second], first.url, first.player)).toBe(1);
+    expect(nextSiteQueueIndex([first, second], first.url, second.player)).toBe(-1);
   });
 });
 
@@ -187,6 +212,25 @@ describe('Очередь сайта: порядок и подтверждени�
 });
 
 describe('RoomClient: синхронизация очереди сайта', () => {
+  it('передаёт выбор обоих плееров при том же URL, включая поздний вход и смену очереди', async () => {
+    const host = await participant('host', 'host');
+    const player = [{ url: 'https://player.example/embed', index: 0 }];
+    const first = { url: 'https://film.example/123', title: 'Первый плеер', player: [] };
+    const second = { ...first, title: 'Второй плеер', player };
+    host.client.publishQueue([first, second], 1);
+    host.client.selectQueueItem(1);
+    const guest = await participant('guest', 'guest');
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(guest.client.playback.src.player).toEqual(player));
+    expect(queueEvents(guest.events).at(-1)).toEqual(queueEvent([first, second], 1));
+    host.client.selectQueueItem(0);
+    await vi.waitFor(() => expect(guest.client.playback.src.player).toEqual([]));
+    expect(guest.client.playback.src.url).toBe(first.url);
+    host.client.selectQueueItem(1);
+    await vi.waitFor(() => expect(guest.client.playback.src.player).toEqual(player));
+    await host.client.stop();
+    await guest.client.stop();
+  });
   it('при смене страницы не наследует время, скорость и длительность предыдущего ролика', async () => {
     const host = await participant('host', 'host');
     host.client.publishSource({ mode: 'site', url: FIRST.url, duration: 300 }, VIDEO_SAMPLE);

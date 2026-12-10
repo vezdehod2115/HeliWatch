@@ -685,14 +685,14 @@ export class RoomClient {
     if (!queue || !item) {
       return null;
     }
-    this.sendSiteUrl(item.url);
+    this.sendSiteUrl(item.url, undefined, item.player);
     this.publishQueue(queue.items, index);
     return item;
   }
 
-  private sendSiteUrl(url: string, sample?: PlaybackSample): void {
+  private sendSiteUrl(url: string, sample?: PlaybackSample, player?: PlaybackSource['player']): void {
     this.setLocalPlayback(
-      { mode: 'site', url, duration: sample?.duration ?? 0 },
+      { mode: 'site', url, duration: sample?.duration ?? 0, ...(player !== undefined ? { player } : {}) },
       sample ?? { playing: false, time: 0, rate: 1, duration: 0 },
     );
     if (!sample) this.lastLocal = null;
@@ -2258,7 +2258,8 @@ export class RoomClient {
     const fromHost = envelope.from === this.hostUserId;
     if (next.src.mode !== this.meta.mode || (next.src.mode === 'stream' && !fromHost) ||
         (next.src.mode === 'site' && ((next.src.url !== undefined && !validUrl(next.src.url)) ||
-          (!fromHost && next.src.url !== this.stateValue.src.url)))) {
+          (!fromHost && (next.src.url !== this.stateValue.src.url ||
+            JSON.stringify(next.src.player ?? null) !== JSON.stringify(this.stateValue.src.player ?? null)))))) {
       return;
     }
     const refresh = isStateRefresh(this.version, { seq: next.seq, by: next.by });

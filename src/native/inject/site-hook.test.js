@@ -2,6 +2,7 @@ import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import pipSource from './pip-playback.js?raw';
 import source from './site-hook.js?raw';
+import framesSource from './site-frames.js?raw';
 
 class Target {
   listeners = new Map();
@@ -75,7 +76,7 @@ function video(properties = {}) {
 
 // Исполняем тот же raw-скрипт, который Kotlin загружает в WebView, а команды
 // и события проверяем через публичный API и HeliNative, не через внутренние функции.
-function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], viewport, dpr, search = false, configureWindow } = {}) {
+function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], frames = [], viewport, dpr, search = false, configureWindow } = {}) {
   const messages = [];
   const location = new URL(href);
   const document = Object.assign(new Target(), {
@@ -84,7 +85,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     documentElement: element(),
     body: element(),
     head: element(),
-    querySelectorAll: (selector) => selector === 'video' || selector === 'video,audio' ? videos : [],
+    querySelectorAll: (selector) => selector === 'iframe' ? frames : selector === 'video' || selector === 'video,audio' ? videos : [],
     createElement: () => element({ getContext: () => null }),
   });
   document.head.parentElement = document.body.parentElement = document.documentElement;
@@ -124,11 +125,12 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     clearTimeout,
   });
   configureWindow?.(window);
-  runInNewContext(`${pipSource}\n${source}`, {
+  runInNewContext(`${pipSource}\n${framesSource}\n${source}`, {
     document,
     window,
     location,
     Date,
+    URL,
     setTimeout,
     clearTimeout,
     setInterval,
@@ -151,6 +153,208 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+function embedded(parent, frames, options = {}) {
+  let child;
+  let childWindow;
+  function dispatch(page, sourceWindow, data) {
+    setTimeout(() => {
+      for (const { listener } of page.window.listeners.get('message') ?? []) listener({ source: sourceWindow, data });
+    }, 0);
+  }
+  const parentWindow = { postMessage: (data) => dispatch(parent, childWindow, data) };
+  child = load({
+    href: 'https://player.other-domain.example/embed/film',
+    search: true,
+    ...options,
+    configureWindow(window) {
+      childWindow = window;
+      window.parent = parentWindow;
+      window.postMessage = (data) => dispatch(child, parentWindow, data);
+    },
+  });
+  const frame = element({
+    src: child.location.href, contentWindow: child.window, isConnected: true,
+    getBoundingClientRect() { return this.rect; }, rect: rect(0, 90, 400, 300),
+  });
+  frames.push(frame);
+  return { child, frame };
+}
+
+describe('cross-origin embedded players', () => {
+  it('selects a playing iframe while keeping the film page URL and requiring explicit confirmation', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames, search: true });
+    const { child } = embedded(page, frames);
+    vi.advanceTimersByTime(300);
+    expect(page.availability()).toMatchObject({ selectable: true, href: page.location.href });
+    expect(page.selected()).toEqual([]);
+    expect(page.confirm()).toBe(true);
+    vi.advanceTimersByTime(30);
+    expect(page.selected()).toEqual([expect.objectContaining({
+      found: true, href: page.location.href, src: 'https://cdn.example/clip.mp4', width: 1280,
+    })]);
+    expect(child.messages).toEqual([]); // Only the root document talks to the native bridge.
+  });
+
+  it('rejects a hidden, removed or changed player and an old page confirmation', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames, search: true });
+    const { child, frame } = embedded(page, frames);
+    vi.advanceTimersByTime(300);
+    frame.computedStyle = { visibility: 'hidden' };
+    expect(page.confirm()).toBe(false);
+    frame.computedStyle = {};
+    child.hook.probe();
+    vi.advanceTimersByTime(1100);
+    expect(page.availability()?.selectable).toBe(true);
+    expect(page.confirm()).toBe(true);
+    frame.src = 'https://different.example/embed';
+    vi.advanceTimersByTime(30);
+    expect(page.selected()).toEqual([]);
+    frame.isConnected = false;
+    vi.advanceTimersByTime(1100);
+    expect(page.availability()?.selectable).toBe(false);
+    expect(page.confirm('https://films.example/old')).toBe(false);
+  });
+
+  it('confirms through multiple iframe levels without leaking the embedded URL into navigation', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames, search: true });
+    const innerFrames = [];
+    const { child: middle } = embedded(page, frames, { videos: [], frames: innerFrames });
+    embedded(middle, innerFrames);
+    vi.advanceTimersByTime(1500);
+    expect(page.availability()?.selectable).toBe(true);
+    expect(page.confirm()).toBe(true);
+    vi.advanceTimersByTime(50);
+    expect(page.selected()).toHaveLength(1);
+    expect(page.selected()[0].href).toBe(page.location.href);
+    expect(page.messages.filter(({ t }) => t === 'hook-ready').every(({ href }) => href === page.location.href)).toBe(true);
+  });
+
+  it('frames the iframe and routes pause, seek, volume and PiP to its own video', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames });
+    const clip = video({ pause: vi.fn(), play: vi.fn(() => Promise.resolve()) });
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 12, y: 200, w: 360, h: 203, dpr: 1 });
+    const { child, frame } = embedded(page, frames, { search: false, videos: [clip] });
+    vi.advanceTimersByTime(300);
+    expect(frame.classList.contains('hw-frame-video')).toBe(true);
+    expect(child.document.documentElement.style.getPropertyValue('--hw-vw')).toBe('100vw');
+    expect(page.hook.apply({ cmd: 'pause' })).toBe(true);
+    expect(page.hook.apply({ cmd: 'seek', t: 17 })).toBe(true);
+    expect(page.hook.apply({ cmd: 'setVolume', volume: 0.4 })).toBe(true);
+    page.hook.setPip(true);
+    vi.advanceTimersByTime(30);
+    expect(clip.pause).toHaveBeenCalledTimes(1);
+    expect(clip.currentTime).toBe(17);
+    expect(clip.volume).toBe(0.4);
+    expect(child.document.documentElement.classList.contains('hw-pip')).toBe(true);
+    expect(page.messages.filter(({ t }) => t === 'video').at(-1)).toMatchObject({ found: true, width: 1280 });
+    frame.isConnected = false;
+    vi.advanceTimersByTime(1100);
+    expect(page.messages.filter(({ t }) => t === 'video').at(-1)).toMatchObject({ found: false, playing: false });
+  });
+
+  it('uses the visible embedded player when another player tab retains a hidden video', () => {
+    const frames = [];
+    const hidden = video({ rect: rect(0, 0, 0, 0), paused: true });
+    const page = load({ href: 'https://films.example/film/123', videos: [hidden], frames });
+    const clip = video({ pause: vi.fn() });
+    embedded(page, frames, { search: false, videos: [clip] });
+    vi.advanceTimersByTime(300);
+    expect(page.hook.apply({ cmd: 'pause' })).toBe(true);
+    vi.advanceTimersByTime(30);
+    expect(clip.pause).toHaveBeenCalledOnce();
+  });
+
+  it('rejects confirmation if the nested source changes before the command reaches it', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames, search: true });
+    const clip = video();
+    embedded(page, frames, { videos: [clip] });
+    vi.advanceTimersByTime(300);
+    expect(page.confirm()).toBe(true);
+    clip.currentSrc = 'https://cdn.example/replacement.mp4';
+    vi.advanceTimersByTime(30);
+    expect(page.selected()).toEqual([]);
+    expect(page.confirm()).toBe(true);
+    vi.advanceTimersByTime(30);
+    expect(page.selected()).toHaveLength(1);
+    expect(page.selected()[0].src).toBe(clip.currentSrc);
+  });
+
+  it('ignores messages from windows outside the document iframe tree', () => {
+    const page = load({ href: 'https://films.example/film/123', videos: [], search: true });
+    const event = { source: {}, data: { channel: 'heliwatch-frame-v1', id: 'foreign', data: {
+      event: { t: 'selection', selectable: true, key: 1, href: 'https://unrelated.example/' },
+    } } };
+    for (const { listener } of page.window.listeners.get('message')) listener(event);
+    vi.advanceTimersByTime(300);
+    expect(page.availability()?.selectable).toBe(false);
+    expect(page.confirm()).toBe(false);
+    expect(page.selected()).toEqual([]);
+  });
+
+  it('restores the chosen lazy iframe with its fresh token and pauses the default local player', () => {
+    const frames = [];
+    const main = video({ currentSrc: 'https://cdn.example/player-1.mp4', pause: vi.fn(function () { this.paused = true; }) });
+    const path = [{ url: 'https://player.other-domain.example/embed/film', index: 0 }];
+    const page = load({ href: 'https://films.example/film/123', videos: [main], frames,
+      configureWindow(window) { window.__heliwatchPlayer = path; } });
+    const clip = video({ currentSrc: 'https://cdn.example/player-2.mp4', pause: vi.fn() });
+    const { frame } = embedded(page, frames, { search: false, videos: [clip] });
+    frame.src = '';
+    frame.getAttribute = (name) => name === 'data-src' ? 'https://player.other-domain.example/embed/film?token=fresh-on-this-device' : null;
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    vi.advanceTimersByTime(1200);
+    expect(frame.src).toContain('token=fresh-on-this-device');
+    expect(main.pause).toHaveBeenCalledOnce();
+    expect(frame.classList.contains('hw-frame-video')).toBe(true);
+    expect(page.messages.filter(({ t, found }) => t === 'video' && found).every(({ src }) => src === clip.currentSrc)).toBe(true);
+    expect(page.messages.filter(({ t }) => t === 'video').at(-1)?.player).toEqual(path);
+    page.hook.probe();
+    expect(page.messages.filter(({ t }) => t === 'hook-ready').at(-1)?.videoCount).toBe(2);
+    page.hook.apply({ cmd: 'seek', t: 13 });
+    vi.advanceTimersByTime(30);
+    expect(clip.currentTime).toBe(13);
+    expect(main.currentTime).toBe(0);
+  });
+
+  it('restores a nested choice without reporting the default player from an intermediate document', () => {
+    const frames = [];
+    const choice = { url: 'https://player.other-domain.example/embed/film', index: 0 };
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames,
+      configureWindow(window) { window.__heliwatchPlayer = [choice, choice]; } });
+    const innerFrames = [];
+    const defaultClip = video({ currentSrc: 'https://cdn.example/default.mp4', pause: vi.fn(function () { this.paused = true; }) });
+    const { child: middle } = embedded(page, frames, { search: false, videos: [defaultClip], frames: innerFrames });
+    const chosen = video({ currentSrc: 'https://cdn.example/chosen.mp4', pause: vi.fn() });
+    embedded(middle, innerFrames, { search: false, videos: [chosen] });
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 0, y: 100, w: 360, h: 203 });
+    vi.advanceTimersByTime(1500);
+    const samples = page.messages.filter(({ t, found }) => t === 'video' && found);
+    expect(samples.length).toBeGreaterThan(0);
+    expect(samples.every(({ src }) => src === chosen.currentSrc)).toBe(true);
+    expect(samples.at(-1).player).toEqual([choice, choice]);
+    expect(defaultClip.pause).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an explicitly selected main-document player instead of switching to an iframe', () => {
+    const frames = [];
+    const main = video({ currentSrc: 'https://cdn.example/player-1.mp4', readyState: 0, videoWidth: 0 });
+    const page = load({ href: 'https://films.example/film/123', videos: [main], frames,
+      configureWindow(window) { window.__heliwatchPlayer = []; } });
+    embedded(page, frames, { search: false });
+    vi.advanceTimersByTime(1200);
+    expect(page.messages.some(({ t, found }) => t === 'video' && found)).toBe(false);
+    main.readyState = 4;
+    main.videoWidth = 1280;
+    page.hook.samplePlayback();
+    expect(page.messages.filter(({ t }) => t === 'video').at(-1)).toMatchObject({ found: true, src: main.currentSrc, player: [] });
+  });
+});
 
 describe('authoritative site playback samples', () => {
   it('publishes a fresh full sample for an initially paused video without media events', () => {

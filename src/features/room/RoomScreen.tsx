@@ -64,6 +64,7 @@ import {
   type PlaybackAction,
   type PlaybackSample,
   type PlaybackState,
+  type SitePlayer,
   type QueueData,
   type QueueItem,
   type RoomMetaPayload,
@@ -480,14 +481,18 @@ export function RoomScreen({
     client.publishAction(action, sample);
   }, [applyRemote, clearRateCorrection]);
 
-  const loadSiteOnce = useCallback((url: string, realign = false) => {
+  const loadedPlayer = useRef('null');
+  const loadSiteOnce = useCallback((url: string, realign = false, player?: SitePlayer) => {
     if (!url) return;
-    const sameTarget = sameSiteQueueUrl(url, lastLoadedUrl.current);
+    const playerKey = JSON.stringify(player ?? null);
+    const playerChanged = loadedPlayer.current !== playerKey;
+    const sameTarget = sameSiteQueueUrl(url, lastLoadedUrl.current) && !playerChanged;
     if (sameTarget && !realign) return;
     clearRateCorrection();
     lastLoadedUrl.current = url;
+    loadedPlayer.current = playerKey;
     guestSiteSyncUrl.current = url;
-    if (!sameSiteQueueUrl(url, siteRef.current.status.url)) void siteRef.current.openUrl(url);
+    if (playerChanged || !sameSiteQueueUrl(url, siteRef.current.status.url)) void siteRef.current.openUrl(url, player);
   }, [clearRateCorrection]);
 
   const stopRoomMedia = useCallback(() => {
@@ -1103,7 +1108,7 @@ export function RoomScreen({
             if (event.state.src.url) {
               lastPublishedUrl.current = event.state.src.url;
               if (!client.selfIsHost) {
-                loadSiteOnce(event.state.src.url, true);
+                loadSiteOnce(event.state.src.url, true, event.state.src.player);
               }
             }
           } else if (role === 'guest' || localFileRef.current) {
@@ -1124,7 +1129,7 @@ export function RoomScreen({
             event.state.src.mode === 'site' &&
             event.state.src.url
           ) {
-            loadSiteOnce(event.state.src.url);
+            loadSiteOnce(event.state.src.url, false, event.state.src.player);
           }
           break;
         }
@@ -1139,7 +1144,7 @@ export function RoomScreen({
           break;
         case 'site-url':
           if (!client.selfIsHost) {
-            loadSiteOnce(event.url);
+            loadSiteOnce(event.url, false, client.playback.src.player);
           }
           break;
         case 'queue': {
@@ -1520,9 +1525,8 @@ export function RoomScreen({
           } else if (selection?.action === 'watch') {
             const item = selection.item;
             exitBrowse();
-            if (siteRef.current.status.video.found && sameSiteQueueUrl(item.url, urlRef.current)) return;
             // Только здесь подтверждённый адрес становится источником комнаты.
-            client.publishSource({ mode: 'site', url: item.url, duration: 0 }, {
+            client.publishSource({ mode: 'site', url: item.url, player: item.player, duration: 0 }, {
               playing: false, time: 0, rate: 1, duration: 0,
             });
             beginSiteLaunch(item);
@@ -2203,13 +2207,13 @@ export function RoomScreen({
   // ---------- Этап 8: видео-окно, полноэкранный поиск и очередь ----------
 
   const publishQueueState = (items: QueueItem[]): boolean => {
-    const index = Math.max(0, siteQueueIndex(items, lastPublishedUrl.current));
+    const index = Math.max(0, siteQueueIndex(items, lastPublishedUrl.current, clientRef.current?.playback.src.player ?? null));
     return clientRef.current?.publishQueue(items, index) === true;
   };
 
   const syncQueueIndex = (url: string): void => {
     const { items, index } = queueRef.current;
-    const active = Math.max(0, siteQueueIndex(items, url));
+    const active = Math.max(0, siteQueueIndex(items, url, clientRef.current?.playback.src.player ?? null));
     if (active !== index) clientRef.current?.publishQueue(items, active);
   };
 
@@ -2233,7 +2237,7 @@ export function RoomScreen({
       notifyRef.current('Сначала откройте видео на сайте');
       return;
     }
-    addQueueItem({ url, title });
+    addQueueItem({ url, title, player: clientRef.current?.playback.src.player });
   };
 
   const beginSiteLaunch = (item: QueueItem): void => {
@@ -2246,7 +2250,7 @@ export function RoomScreen({
     lastPublishedUrl.current = item.url;
     setQueueOpen(false);
     // Источник уже передан участникам до запуска в WebView плеера.
-    void siteRef.current.openUrl(item.url);
+    void siteRef.current.openUrl(item.url, item.player);
     notifyRef.current(`Открываем: ${item.title}`);
   };
 
@@ -2258,7 +2262,8 @@ export function RoomScreen({
 
   nextQueueRef.current = () => {
     if (!clientRef.current?.selfIsHost || queueLaunch.current) return;
-    const next = nextSiteQueueIndex(queueRef.current.items, lastPublishedUrl.current || urlRef.current);
+    const next = nextSiteQueueIndex(queueRef.current.items, lastPublishedUrl.current || urlRef.current,
+      clientRef.current?.playback.src.player ?? null);
     if (next >= 0) playQueueIndex(next);
   };
 
@@ -2691,7 +2696,7 @@ export function RoomScreen({
           items={queue}
           activeIndex={siteQueueIndex(queue, selfHost
             ? (queueLaunch.current ? lastPublishedUrl.current : site.status.url)
-            : (lastLoadedUrl.current || clientRef.current?.playback.src.url || ''))}
+            : (lastLoadedUrl.current || clientRef.current?.playback.src.url || ''), snapshot.playback?.src.player ?? null)}
           canEdit={selfHost}
           canAddCurrent={siteVideo.found && !site.status.loading && !queueLaunch.current}
           onClose={() => setQueueOpen(false)}

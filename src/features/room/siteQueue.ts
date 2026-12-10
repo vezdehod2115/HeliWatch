@@ -1,4 +1,4 @@
-import { QUEUE_MAX, normalizeQueueItem, type QueueItem } from '../../net/protocol';
+import { QUEUE_MAX, normalizeQueueItem, type QueueItem, type SitePlayer } from '../../net/protocol';
 
 /** Сравниваем страницы, не подменяя ими исходную ссылку на ролик. */
 function queueUrlKey(url: string): string {
@@ -25,14 +25,15 @@ export function sameSiteQueueUrl(left: string, right: string): boolean {
   return left === right || queueUrlKey(left) === queueUrlKey(right);
 }
 
-export function siteQueueIndex(items: readonly QueueItem[], currentUrl: string): number {
+export function siteQueueIndex(items: readonly QueueItem[], currentUrl: string, player?: SitePlayer | null): number {
   const key = queueUrlKey(currentUrl);
-  return items.findIndex((item) => queueUrlKey(item.url) === key);
+  return items.findIndex((item) => queueUrlKey(item.url) === key &&
+    (player === undefined || JSON.stringify(item.player ?? []) === JSON.stringify(player ?? [])));
 }
 
 /** Если текущее видео вне очереди, начинаем с первого, а не со второго. */
-export function nextSiteQueueIndex(items: readonly QueueItem[], currentUrl: string): number {
-  const next = siteQueueIndex(items, currentUrl) + 1;
+export function nextSiteQueueIndex(items: readonly QueueItem[], currentUrl: string, player?: SitePlayer | null): number {
+  const next = siteQueueIndex(items, currentUrl, player) + 1;
   return next < items.length ? next : -1;
 }
 
@@ -41,7 +42,7 @@ export function appendSiteQueueItem(items: QueueItem[], rawItem: QueueItem):
   | { status: 'invalid' | 'duplicate' | 'full' } {
   const item = normalizeQueueItem(rawItem);
   if (!item) return { status: 'invalid' };
-  if (siteQueueIndex(items, item.url) >= 0) return { status: 'duplicate' };
+  if (siteQueueIndex(items, item.url, item.player ?? null) >= 0) return { status: 'duplicate' };
   if (items.length >= QUEUE_MAX) return { status: 'full' };
   return { status: 'added', items: [...items, item] };
 }
@@ -64,5 +65,5 @@ export function confirmedBrowseItem(
     data.event !== 'selected' || data.found !== true || data.href !== intent.href ||
     !/^https?:\/\//i.test(intent.href)
   ) return null;
-  return normalizeQueueItem({ url: intent.href, title });
+  return normalizeQueueItem({ url: intent.href, title, player: data.player });
 }

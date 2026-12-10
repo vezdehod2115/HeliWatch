@@ -50,6 +50,7 @@ object SiteWebViewFactory {
     webView.addJavascriptInterface(bridge, "HeliNative")
     webView.webViewClient = SiteWebViewClient(search)
     webView.webChromeClient = SiteChromeClient(search)
+    HeliWatchBridge.installFrameHook(webView, search)
 
     return webView
   }

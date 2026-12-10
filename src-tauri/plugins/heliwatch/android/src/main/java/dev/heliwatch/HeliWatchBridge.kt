@@ -30,8 +30,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.ceil
 import kotlin.math.floor
 import androidx.lifecycle.Lifecycle
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import app.tauri.plugin.JSObject
 import org.json.JSONObject
+import org.json.JSONArray
 import java.lang.ref.WeakReference
 
 /**
@@ -63,6 +67,8 @@ object HeliWatchBridge {
   private var pipRef: PiPController? = null
 
   private var hookSource: String? = null
+  private val frameHooks = mutableMapOf<WebView, ScriptHandler>()
+  private var sitePlayer: JSONArray? = null
   private var fileLauncher: ActivityResultLauncher<Intent>? = null
   private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
   private var backCallback: OnBackPressedCallback? = null
@@ -197,12 +203,30 @@ object HeliWatchBridge {
       return
     }
     hookSource = source
+    siteRef?.let { installFrameHook(it, false) }
+    browsePage?.view?.let { installFrameHook(it, true) }
     siteRef?.let { injectHook(it) }
     browsePage?.view?.let { injectHook(it) }
     flushPending()
   }
 
-  fun loadUrl(rawUrl: String, browseId: String?, startBrowse: Boolean): Boolean {
+  /** Document-start scripts also run inside cross-origin and dynamically added iframes. */
+  fun installFrameHook(view: WebView, search: Boolean) {
+    val source = hookSource ?: return
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    frameHooks.remove(view)?.remove()
+    frameHooks[view] = WebViewCompat.addDocumentStartJavaScript(
+      view,
+      "if(window!==window.top){window.__heliwatchSearch=$search;\n$source\n}",
+      setOf("*"),
+    )
+  }
+
+  fun removeFrameHook(view: WebView) {
+    frameHooks.remove(view)?.remove()
+  }
+
+  fun loadUrl(rawUrl: String, browseId: String?, startBrowse: Boolean, player: JSONArray? = null): Boolean {
     val url = rawUrl.trim()
     val scheme = Uri.parse(url).scheme?.lowercase()
     if (browseId != null) {
@@ -217,6 +241,13 @@ object HeliWatchBridge {
       return false
     }
     val site = siteRef ?: return false
+    if (player != null && (player.length() > 4 || (0 until player.length()).any { index ->
+      val entry = player.optJSONObject(index)
+      val frameUrl = entry?.optString("url").orEmpty()
+      entry == null || frameUrl.length > 512 || Uri.parse(frameUrl).scheme !in setOf("http", "https") ||
+        entry.optInt("index", -1) !in 0..127
+    })) return false
+    sitePlayer = player
     siteQuiescent = url == BLANK_SITE_URL
     resetSitePlayback()
     site.loadUrl(url)
@@ -233,6 +264,7 @@ object HeliWatchBridge {
       if (browsePage?.id == id) onPageMessage(message, id)
     }, search = true)
     if (!container.showBrowse(view, statusBarHeight())) {
+      removeFrameHook(view)
       view.destroy()
       return false
     }
@@ -248,12 +280,14 @@ object HeliWatchBridge {
     containerRef?.hideBrowse(page.view)
     page.view.stopLoading()
     page.view.removeJavascriptInterface("HeliNative")
+    removeFrameHook(page.view)
     page.view.destroy()
     refreshArtwork()
   }
 
   /** The lower WebView survives React routes, so hiding it does not stop its media. */
   private fun closeSitePage() {
+    sitePlayer = null
     resetSitePlayback()
     siteFrames.reset()
     val site = siteRef ?: return
@@ -632,7 +666,7 @@ object HeliWatchBridge {
   fun onActivityResume() {
     TimerGuard.setForeground(true)
     val endBackground = "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.endBackground();"
-    siteRef?.evaluateJavascript(endBackground, null)
+    siteRef?.evaluateJavascript("window.__heliwatch && window.__heliwatch.endBackgroundPlayback();", null)
     tauriRef?.evaluateJavascript(endBackground, null)
     refreshArtwork()
     siteRef?.onResume()
@@ -734,7 +768,7 @@ object HeliWatchBridge {
 
   private fun resetPipPlayback(reportPause: Boolean) {
     val script = "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.reset($reportPause);"
-    siteRef?.evaluateJavascript(script, null)
+    siteRef?.evaluateJavascript("window.__heliwatch && window.__heliwatch.resetPipPlayback($reportPause);", null)
     tauriRef?.evaluateJavascript(script, null)
   }
 
@@ -757,7 +791,9 @@ object HeliWatchBridge {
     mainHandler.post { refreshArtwork() }
     if (inPip) {
       val webView = if (siteMode) siteRef else tauriRef
-      webView?.evaluateJavascript("window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.enter();", null)
+      val script = if (siteMode) "window.__heliwatch && window.__heliwatch.enterPipPlayback();"
+        else "window.__heliwatchPipPlayback && window.__heliwatchPipPlayback.enter();"
+      webView?.evaluateJavascript(script, null)
     } else {
       resetPipPlayback(reportPause = true)
       updateFullscreenUi()
@@ -1021,6 +1057,8 @@ object HeliWatchBridge {
     previousOrientation = null
     pipRef?.release()
     pipRef = null
+    frameHooks.values.forEach { it.remove() }
+    frameHooks.clear()
     siteRef?.destroy()
     siteRef = null
     containerRef = null
@@ -1094,7 +1132,8 @@ object HeliWatchBridge {
     if (!isCurrentSite(webView)) return
     val search = webView === browsePage?.view
     val document = siteFrames.document
-    val hook = PageHook.wrap("window.__heliwatchDocument = $document; window.__heliwatchSearch = $search;\n$source")
+    val player = if (search) "null" else sitePlayer?.toString() ?: "null"
+    val hook = PageHook.wrap("window.__heliwatchDocument = $document; window.__heliwatchSearch = $search; window.__heliwatchPlayer = $player;\n$source")
     val script = if (search) hook else
       "(function(){var result=$hook;" +
         "if((result==='ok'||result==='already')&&!(window.__heliwatchFrameDocument>$document))" +

@@ -81,6 +81,15 @@
   };
   var siteQuality = !window.__heliwatchSearch && window.__heliwatchSiteQuality &&
     window.__heliwatchSiteQuality(qualityScope, post);
+  var selectionKey = 0;
+  var frameRouter = window.__heliwatchFrames && window.__heliwatchFrames({
+    search: searchPage, send: send, area: visibleVideoArea, playbackArea: videoArea,
+    localPlayable: function () {
+      return state.video && state.video.readyState >= 1 && videoArea(state.video) > 0 &&
+        window.getComputedStyle(state.video).visibility !== 'hidden';
+    },
+    refresh: function (force) { refreshSelection(!!force); }, render: renderFrame,
+  });
 
   function qualityScope() {
     var video = state.video;
@@ -96,6 +105,11 @@
 
   /** Отправка в Kotlin. Ошибки глотаем: в обычном браузере моста нет. */
   function post(payload) {
+    if (frameRouter) frameRouter.post(payload);
+    else send(payload);
+  }
+
+  function send(payload) {
     try {
       payload.v = VERSION;
       payload.document = hookDocument;
@@ -119,7 +133,7 @@
     // До смены страницы/источника продолжаем управлять подтверждённым роликом.
     var confirmed = state.confirmed;
     if (
-      confirmed && confirmed.href === location.href && confirmed.video.isConnected &&
+      confirmed && !confirmed.remote && confirmed.href === location.href && confirmed.video.isConnected &&
       videoSource(confirmed.video) === confirmed.src
     ) {
       return confirmed.video;
@@ -249,7 +263,7 @@
         best = { video: video, src: src };
       }
     }
-    return best;
+    return frameRouter ? frameRouter.pick(best) : best;
   }
 
   /** Звук комнаты: снять mute, который сайт ставит автоплею. */
@@ -276,14 +290,17 @@
       href: location.href,
       video: candidate ? candidate.video : null,
       src: candidate ? candidate.src : '',
+      remote: candidate && candidate.remote,
     };
     var previous = state.selection;
     if (!force && previous &&
       previous.href === next.href && previous.video === next.video && previous.src === next.src) {
       return previous;
     }
+    next.key = previous && previous.href === next.href && previous.video === next.video && previous.src === next.src
+      ? previous.key : ++selectionKey;
     state.selection = next;
-    post({ t: 'selection', selectable: !!next.video, href: next.href });
+    post({ t: 'selection', selectable: !!next.video, href: next.href, key: next.key });
     return next;
   }
 
@@ -317,6 +334,7 @@
     var previous = state.selection;
     var current = refreshSelection(false);
     if (!current || !current.video || (typeof cmd.href === 'string' && cmd.href !== current.href) ||
+      (cmd.key !== undefined && cmd.key !== current.key) ||
       !previous || previous.href !== current.href ||
       previous.video !== current.video || previous.src !== current.src) {
       if (current && current === previous) {
@@ -324,10 +342,11 @@
       }
       return false;
     }
+    if (current.remote) return frameRouter.confirm(current, current.key);
     state.confirmed = current;
     ensureSound(current.video);
     attachVideo(current.video);
-    post(snapshot({ event: 'selected', href: current.href, src: current.src.slice(0, 2048) }));
+    post(snapshot({ event: 'selected', href: current.href, key: current.key, src: current.src.slice(0, 2048) }));
     return true;
   }
 
@@ -437,7 +456,13 @@
 
   function scan() {
     reportNavigation();
-    attachVideo(pickVideo());
+    if (frameRouter && !frameRouter.ownsLocal()) {
+      var media = document.querySelectorAll('video,audio');
+      for (var i = 0; i < media.length; i += 1) {
+        if (!media[i].paused) media[i].pause();
+      }
+      attachVideo(null);
+    } else attachVideo(pickVideo());
     queueSelectionScan();
   }
 
@@ -455,7 +480,7 @@
       t: 'hook-ready',
       href: location.href,
       title: document.title,
-      videoCount: countVideos(),
+      videoCount: countVideos() + (frameRouter ? frameRouter.count() : 0),
     });
   }
 
@@ -473,7 +498,8 @@
     'html.hw-framed.hw-pip{background:#000 !important;}' +
     'html.hw-framed body{background:transparent !important;}' +
     'html.hw-framed body *:not(.hw-frame-video){visibility:hidden !important;}' +
-    'html.hw-framed body video.hw-frame-video{visibility:visible !important;position:fixed !important;' +
+    'html.hw-framed body .hw-frame-video{visibility:visible !important;position:fixed !important;' +
+    'display:block !important;' +
     'inset:var(--hw-vy) auto auto var(--hw-vx) !important;' +
     'width:var(--hw-vw) !important;height:var(--hw-vh) !important;' +
     'min-width:0 !important;min-height:0 !important;max-width:none !important;max-height:none !important;' +
@@ -484,6 +510,7 @@
     'border-radius:var(--hw-vr) !important;z-index:2147483647 !important;}' +
     'html.hw-framed video.hw-frame-video::-webkit-media-controls{display:none !important;}' +
     'html.hw-framed.hw-frame-plain,html.hw-framed .hw-frame-plain{' +
+    'display:block !important;' +
     'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
     'filter:none !important;backdrop-filter:none !important;perspective:none !important;contain:none !important;' +
     'container-type:normal !important;content-visibility:visible !important;will-change:auto !important;' +
@@ -500,6 +527,7 @@
   }
 
   function frameVideo() {
+    if (frameRouter && frameRouter.frame()) return frameRouter.frame();
     return state.video && state.video.isConnected ? state.video : null;
   }
 
@@ -671,7 +699,7 @@
     var left = viewport ? viewport.offsetLeft : 0;
     var top = viewport ? viewport.offsetTop : 0;
     var values;
-    if (state.pipMode) {
+    if (state.pipMode || (frame && frame.fill)) {
       values = [left + 'px', top + 'px', viewport ? viewport.width + 'px' : '100vw',
         viewport ? viewport.height + 'px' : '100vh', '0px'];
     } else {
@@ -692,6 +720,7 @@
 
   function setPipMode(on) {
     try {
+      if (frameRouter) frameRouter.apply({ cmd: 'setPip', on: !!on });
       state.pipMode = !!on;
       // В маленьком окне не крутим тяжёлые наблюдатели за DOM.
       if (on) {
@@ -724,12 +753,13 @@
         if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) {
           return false;
         }
-        state.frame = { x: x, y: y, w: w, h: h, r: Number(cmd.radius) || 0,
+        state.frame = { x: x, y: y, w: w, h: h, fill: cmd.fill === true, r: Number(cmd.radius) || 0,
           dpr: Number(cmd.dpr) || window.devicePixelRatio || 1 };
       }
+      if (frameRouter) frameRouter.apply(cmd);
       renderFrame();
       // В окне комнаты звук не должен остаться выключенным страницей.
-      if (on) {
+      if (on && (!frameRouter || frameRouter.ownsLocal())) {
         var framed = state.video || pickVideo();
         if (framed) {
           ensureSound(framed);
@@ -806,7 +836,7 @@
 
   function sampleFrame() {
     // Поиск не задаёт палитру комнаты; в PiP тоже экономим CPU и батарею.
-    if (searchPage || state.pipMode) {
+    if (searchPage || state.pipMode || (frameRouter && !frameRouter.ownsLocal())) {
       return;
     }
     var video = state.video || pickVideo();
@@ -933,6 +963,10 @@
 
   function boot() {
     try {
+      document.addEventListener('play', function (event) {
+        if (frameRouter && !frameRouter.ownsLocal() && event.target &&
+          /^(VIDEO|AUDIO)$/i.test(event.target.tagName)) event.target.pause();
+      }, true);
       if (searchPage) {
         // Запасной вариант для WebView без системного выключателя звука.
         var mutePreview = function (event) {
@@ -1010,10 +1044,24 @@
     },
     setPip: setPipMode,
     prepareBackgroundPlayback: function () {
+      if (frameRouter && frameRouter.call('prepareBackgroundPlayback', [])) return;
       if (pipPlayback && !state.browsing) pipPlayback.prepareBackground(state.video);
     },
     preparePipPlayback: function () {
+      if (frameRouter && frameRouter.call('preparePipPlayback', [])) return;
       if (pipPlayback && !state.browsing) pipPlayback.prepare(state.video);
+    },
+    enterPipPlayback: function () {
+      if (frameRouter && frameRouter.call('enterPipPlayback', [])) return;
+      if (pipPlayback) pipPlayback.enter();
+    },
+    endBackgroundPlayback: function () {
+      if (frameRouter && frameRouter.call('endBackgroundPlayback', [])) return;
+      if (pipPlayback) pipPlayback.endBackground();
+    },
+    resetPipPlayback: function (reportPause) {
+      if (frameRouter && frameRouter.call('resetPipPlayback', [reportPause])) return;
+      if (pipPlayback) pipPlayback.reset(reportPause);
     },
     apply: function (cmd) {
       try {
@@ -1021,7 +1069,14 @@
           return false;
         }
         var name = String(cmd.cmd || '');
+        if (name === 'selectPlayer') {
+          if (!frameRouter || !frameRouter.select(cmd.player)) return false;
+          scan();
+          emitVideo('sample');
+          return true;
+        }
         if (name === 'probeQuality' || name === 'setQuality' || name === 'closeQuality') {
+          if (frameRouter && frameRouter.apply(cmd)) return true;
           return !!(siteQuality && siteQuality.apply(cmd));
         }
         if (name === 'setAgeGate') {
@@ -1046,10 +1101,12 @@
         if (name === 'setPip') {
           return setPipMode(!!cmd.on);
         }
-        var video = state.video || pickVideo();
+        if (name !== 'setVolume' && frameRouter && frameRouter.apply(cmd)) return true;
+        var video = frameRouter && !frameRouter.ownsLocal() ? null : state.video || pickVideo();
         if (name === 'setVolume') {
           if (!isFinite(Number(cmd.volume))) return false;
           state.volume = Math.min(1, Math.max(0, Number(cmd.volume)));
+          if (frameRouter) frameRouter.apply(cmd);
           if (video && !state.browsing) ensureSound(video);
           return true;
         }
