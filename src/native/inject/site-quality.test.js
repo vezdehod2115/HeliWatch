@@ -109,6 +109,115 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('качество через реальный page-hook', () => {
+  function vkPage({ noop = false, competing = false } = {}) {
+    const video = clip({ currentSrc: 'blob:https://vkvideo.ru/clip' });
+    let stage = 0;
+    let selected = 'auto';
+    const settings = { disabled: false, click: vi.fn(() => { stage = stage ? 0 : 1; }) };
+    const summary = { click: vi.fn(() => { stage = 2; }) };
+    const more = { click: vi.fn(() => { stage = 3; }) };
+    const items = ['auto', '720p', '480p'].map(value => ({
+      getAttribute: name => name === 'data-value' ? value : null,
+      querySelector: () => selected === value ? {} : null,
+      click: vi.fn(() => {
+        if (!noop) selected = value;
+        stage = 0;
+      }),
+    }));
+    const root = {
+      host: { isConnected: true },
+      contains: node => node === video || items.includes(node),
+      querySelector: selector => {
+        if (selector.includes('settings-btn')) return settings;
+        if (selector.includes('quality-settings')) return stage ? summary : null;
+        if (selector.includes('quality-other-settings')) return stage === 2 ? more : null;
+        return null;
+      },
+      querySelectorAll: selector => selector === 'video' ? [video, clip({ readyState: competing ? 4 : 0 })] : stage === 3 ? items : [],
+    };
+    video.getRootNode = () => root;
+    // Use the quality factory directly: hook shadow discovery has its own tests.
+    const scope = { video, source: video.currentSrc, href: 'https://vkvideo.ru/video-1_2', host: 'vkvideo.ru' };
+    const window = {};
+    const messages = [];
+    runInNewContext(qualitySource, { window, document: {}, Date, setTimeout, clearTimeout });
+    const controller = window.__heliwatchSiteQuality(() => scope, m => messages.push(m));
+    return { root, scope, settings, items, video, messages,
+      probe: () => controller.apply({ cmd: 'probeQuality', sessionId: 1, href: scope.href }),
+      select: id => controller.apply({ cmd: 'setQuality', sessionId: 1, requestId: 2, id }),
+      close: () => controller.apply({ cmd: 'closeQuality', sessionId: 1 }),
+      last: () => messages.at(-1),
+    };
+  }
+
+  it('читает настоящее меню VK после асинхронного открытия и подтверждает выбор без подмены URL', () => {
+    const page = vkPage();
+    page.probe();
+    expect(page.messages).toEqual([]);
+    vi.advanceTimersByTime(650);
+    expect(page.last()).toMatchObject({ status: 'ready', provider: 'vk', selected: 'auto' });
+    expect(page.last().options.map(o => o.id)).toEqual(['auto', '720p', '480p']);
+    expect(page.select('480p')).toBe(true);
+    vi.advanceTimersByTime(650);
+    expect(page.messages.find(m => m.result)).toMatchObject({ selected: '480p', result: { outcome: 'selected' } });
+    expect(page.video.currentSrc).toBe('blob:https://vkvideo.ru/clip');
+    expect(page.video.play).not.toHaveBeenCalled();
+    expect(page.video.pause).not.toHaveBeenCalled();
+    page.close();
+    expect(page.settings.click).toHaveBeenCalledTimes(3);
+  });
+
+  it('не подтверждает no-op VK и не управляет неоднозначным shadow-плеером', () => {
+    const page = vkPage({ noop: true });
+    page.probe();
+    vi.advanceTimersByTime(650);
+    page.select('720p');
+    vi.advanceTimersByTime(3600);
+    expect(page.messages.find(m => m.result)?.result.outcome).toBe('unconfirmed');
+    const competing = vkPage({ competing: true });
+    competing.probe();
+    expect(competing.last().status).toBe('unsupported');
+    expect(competing.settings.click).not.toHaveBeenCalled();
+    page.root.host.isConnected = false;
+    vi.advanceTimersByTime(800);
+    expect(page.last().status).toBe('unsupported');
+  });
+
+  it('читает RuTube в контейнере выбранного video, проверяет пункт и закрывает своё меню', () => {
+    const video = clip();
+    let opened = false;
+    let inQuality = false;
+    let selected = 'auto';
+    const settings = { getAttribute: () => String(opened), click: vi.fn(() => { opened = true; }) };
+    const quality = { click: () => { inQuality = true; } };
+    const close = { click: vi.fn(() => { opened = false; }) };
+    const items = ['auto', '1080p', '720p'].map(id => ({
+      getAttribute: name => name === 'aria-label' ? `${id === 'auto' ? 'Автоматически' : id} + ${selected === id ? 'Выбрано' : 'Выбрать'}` : null,
+      click: vi.fn(() => { selected = id; opened = false; inQuality = false; }),
+    }));
+    const panel = {
+      querySelector: selector => selector.includes('qualityButton"') && !inQuality ? quality : selector.includes('menu-header-close') ? close : null,
+      querySelectorAll: () => inQuality ? items : [],
+    };
+    const root = {
+      contains: node => node === video || items.includes(node),
+      querySelectorAll: () => [video],
+      querySelector: selector => selector.includes('settingsButton') ? settings : selector === '#raichuSettingsPanel' && opened ? panel : selector.includes('menu-header-close') ? close : null,
+    };
+    video.closest = () => root;
+    const page = load({ href: 'https://rutube.ru/video/123/', video });
+    page.probe();
+    vi.advanceTimersByTime(450);
+    expect(page.last()).toMatchObject({ status: 'ready', provider: 'rutube', selected: 'auto' });
+    expect(page.select('720p')).toBe(true);
+    vi.advanceTimersByTime(450);
+    expect(page.result()).toMatchObject({ outcome: 'selected' });
+    page.close();
+    expect(close.click).toHaveBeenCalledOnce();
+    expect(video.currentTime).toBe(125.5);
+    expect(video.play).not.toHaveBeenCalled();
+  });
+
   it('читает HLS из открытого Playerjs API и сохраняет привязку к выбранному video', () => {
     const video = clip();
     const hls = new HlsStub(video);

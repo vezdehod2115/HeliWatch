@@ -589,6 +589,7 @@
     'html.hw-framed.hw-frame-plain,html.hw-framed .hw-frame-plain{' +
     'display:block !important;' +
     'transform:none !important;translate:none !important;rotate:none !important;scale:none !important;' +
+    'zoom:1 !important;' +
     'filter:none !important;backdrop-filter:none !important;perspective:none !important;contain:none !important;' +
     'container-type:normal !important;content-visibility:visible !important;will-change:auto !important;' +
     'clip:auto !important;clip-path:none !important;mask:none !important;opacity:1 !important;}' +

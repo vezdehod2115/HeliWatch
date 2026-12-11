@@ -187,6 +187,7 @@ describe('video in open shadow DOM (VK Video)', () => {
     expect(innerHost.classList.contains('hw-frame-plain')).toBe(true);
     const sheet = inner.appendChild.mock.calls.at(-1)[0];
     expect(sheet.textContent).toContain(':host-context(html.hw-framed) .hw-frame-video');
+    expect(sheet.textContent).toContain('zoom:1 !important;');
     sheet.remove();
     page.mutate({ type: 'childList', target: inner });
     vi.advanceTimersByTime(40);

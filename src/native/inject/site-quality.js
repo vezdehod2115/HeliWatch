@@ -1,4 +1,4 @@
-/* Operate the actual page player's quality API; never assign media URLs or seek. */
+/* Operate the actual player's quality API or controls; never assign media URLs or seek. */
 (function () {
   'use strict';
   // Search documents can become the room's playback document without reloading.
@@ -133,15 +133,135 @@
     return null;
   }
 
-  function read(scope) {
+  function read(scope, menu) {
+    if (menu) menu.waiting = false;
     var isYoutube = /(^|\.)youtube\.com$/i.test(scope.host);
     try {
       // Do not try unrelated APIs on YouTube when the in-page player is inaccessible.
-      return isYoutube ? youtube(scope.video) : allplay(scope.video) || hls(scope.video) || jwplayer(scope.video);
+      if (isYoutube) return youtube(scope.video);
+      if (/(^|\.)(vkvideo\.ru|vk\.com|ok\.ru)$/i.test(scope.host)) return vk(scope.video, menu);
+      if (/(^|\.)rutube\.ru$/i.test(scope.host)) return rutube(scope.video, menu);
+      return allplay(scope.video) || hls(scope.video) || jwplayer(scope.video);
     } catch (_) {
       return null;
     }
   }
+
+  function closePlayerMenu(menu) {
+    if (!menu || !menu.opened) return;
+    menu.opened = false;
+    try {
+      if (menu.provider === 'rutube') {
+        var close = menu.root.querySelector('[data-testid="menu-header-close"]');
+        if (close) close.click();
+        return;
+      }
+      if (menu.root.querySelector('[data-testid="quality-settings"]')) {
+        menu.root.querySelector('[data-testid="settings-btn"]').click();
+      }
+    } catch (_) {}
+  }
+
+  function vk(video, menu) {
+    // VK's new SDK owns the media inside an open shadow root. Its old global
+    // VideoPlayerService/videoview objects can exist without owning this player.
+    if (menu) menu.waiting = false;
+    var root = video.getRootNode && video.getRootNode();
+    if (!menu || !root || !root.host || !root.host.isConnected || !root.contains(video)) return null;
+    var videos = root.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i += 1) {
+      if (videos[i] !== video && videos[i].readyState > 0) return null;
+    }
+    var settings = root.querySelector('[data-testid="settings-btn"]');
+    if (!settings || settings.disabled) return null;
+    if (menu.root !== root) { closePlayerMenu(menu); menu.root = root; }
+    menu.provider = 'vk';
+    // Menus render asynchronously. Advance only controls belonging to this
+    // shadow player and read the live options on a later sample if necessary.
+    var summary = root.querySelector('[data-testid="quality-settings"]');
+    if (!summary) {
+      if (!menu.clickedAt || Date.now() - menu.clickedAt >= 750) {
+        settings.click(); menu.opened = true; menu.clickedAt = Date.now();
+      }
+      menu.waiting = true;
+      return null;
+    }
+    var more = root.querySelector('[data-testid="quality-other-settings"]');
+    if (more) { more.click(); menu.waiting = true; return null; }
+    var items = root.querySelectorAll('[role="menuitem"][data-value]');
+    if (!items.length) {
+      summary.click();
+      menu.waiting = true;
+      return null;
+    }
+    var entries = [];
+    var selected = null;
+    for (var j = 0; j < items.length && entries.length < MAX_OPTIONS; j += 1) {
+      var item = items[j];
+      var value = item.getAttribute('data-value');
+      var match = /^(\d{2,4})p$/.exec(value);
+      if ((value !== 'auto' && !match) || item.getAttribute('aria-disabled') === 'true') continue;
+      var option = { id: value, label: value === 'auto' ? 'Авто' : value, node: item };
+      if (match) option.height = Number(match[1]);
+      if (entries.some(function (entry) { return entry.id === option.id; })) continue;
+      entries.push(option);
+      if (item.querySelector('[data-selected="true"]')) selected = value;
+    }
+    if (entries.filter(function (entry) { return entry.height; }).length < 2) return null;
+    return {
+      target: root, provider: 'vk', clip: '', options: entries,
+      current: null, selected: selected,
+      set: function (option) {
+        if (!root.contains(video) || !root.contains(option.node)) return false;
+        option.node.click();
+        menu.clickedAt = 0;
+      },
+    };
+  }
+
+  function rutube(video, menu) {
+    if (!menu) return null;
+    menu.waiting = false;
+    var root = video.closest && video.closest('.video-player');
+    if (!root || root.querySelectorAll('video').length !== 1 || !video.isConnected) return null;
+    if (menu.root !== root) { closePlayerMenu(menu); menu.root = root; }
+    menu.provider = 'rutube';
+    var settings = root.querySelector('[data-testid="settingsButton"]');
+    if (settings.getAttribute('aria-expanded') !== 'true') {
+      if (!menu.clickedAt || Date.now() - menu.clickedAt >= 750) {
+        settings.click(); menu.opened = true; menu.clickedAt = Date.now();
+      }
+      menu.waiting = true;
+      return null;
+    }
+    var panel = root.querySelector('#raichuSettingsPanel');
+    if (!panel) { menu.waiting = true; return null; }
+    var quality = panel.querySelector('[data-testid="qualityButton"]');
+    if (quality) { quality.click(); menu.waiting = true; return null; }
+    var items = panel.querySelectorAll('[data-testid="qualityButtonOption"]');
+    var entries = [];
+    var selected = null;
+    for (var i = 0; i < items.length && entries.length < MAX_OPTIONS; i += 1) {
+      var node = items[i];
+      var label = node.getAttribute('aria-label') || '';
+      var match = /^(\d{2,4})p\b/.exec(label);
+      var auto = label.indexOf('Автоматически +') === 0;
+      if ((!match && !auto) || node.disabled || node.getAttribute('aria-disabled') === 'true') continue;
+      var option = { id: auto ? 'auto' : match[1] + 'p', label: auto ? 'Авто' : match[1] + 'p', node: node };
+      if (match) option.height = Number(match[1]);
+      entries.push(option);
+      if (label.indexOf('+ Выбрано') >= 0) selected = option.id;
+    }
+    if (entries.filter(function (option) { return option.height; }).length < 2) return null;
+    return {
+      target: root, clip: '', provider: 'rutube', options: entries, current: null, selected: selected,
+      set: function (option) {
+        if (!root.contains(video) || !root.contains(option.node)) return false;
+        option.node.click(); menu.clickedAt = 0;
+      },
+    };
+  }
+
 
   function allplay(video) {
     // Allplay replaces the media element when assigning a source. The new video
@@ -239,10 +359,12 @@
   window.__heliwatchSiteQuality = function (getScope, post) {
     var session = null;
     var echo = null;
+    var menu = { root: null, opened: false };
 
     function stop() {
       if (session) clearTimeout(session.timer);
       session = null;
+      closePlayerMenu(menu);
     }
 
     function publish(item, status, adapter, result) {
@@ -273,7 +395,12 @@
         return;
       }
       item.scope = scope;
-      var adapter = read(item.scope);
+      var adapter = read(item.scope, menu);
+      if (!adapter && menu.waiting && Date.now() < (item.pending ? item.pending.until : item.discoverUntil)) {
+        // Do not clear a room's outstanding request while VK mounts its menus.
+        item.timer = setTimeout(function () { sample(item); }, VERIFY_INTERVAL_MS);
+        return;
+      }
       if (adapter && item.owner && !samePlayer(item.owner, adapter)) {
         stop();
         publish(item, 'stale', null);
@@ -312,6 +439,7 @@
           }
           session = {
             id: cmd.sessionId, scope: scope, pending: null, adapter: null,
+            discoverUntil: Date.now() + 2400,
             provider: /(^|\.)youtube\.com$/i.test(scope.host) ? 'youtube' : null,
           };
           sample(session);
@@ -328,7 +456,7 @@
           sample(item);
           return false;
         }
-        var adapter = read(scope);
+        var adapter = read(scope, menu);
         var option = samePlayer(item.adapter, adapter) && item.adapter.options.some(function (candidate) {
           return candidate.id === cmd.id;
         }) && adapter.options.find(function (candidate) { return candidate.id === cmd.id; });
