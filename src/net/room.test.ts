@@ -1436,6 +1436,45 @@ describe('RoomClient: открытые/закрытые комнаты и пар
 });
 
 describe('RoomClient: очередь видео (этап 8)', () => {
+  it('распространяет качество хоста, сохраняет при перемотке и входе, сбрасывает при смене видео', async () => {
+    const { host, guest, hostChannel, guestChannel } = await createPair();
+    host.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false });
+    expect(host.publishSiteQuality(720)).toBe(true);
+    await settle(host, guest);
+    expect(guest.playback.src.quality).toBe(720);
+    expect(guest.playback).toMatchObject({ playing: false, t: 12, rate: 1 });
+    expect(guest.publishSiteQuality(1080)).toBe(false);
+    guest.publishAction({ kind: 'seek', t: 42 }, { ...SAMPLE, playing: false, time: 42 });
+    await settle(host, guest);
+    expect(host.playback.src.quality).toBe(720);
+    const late = await addStage6Guest(host, hostChannel, 'Поздний');
+    guestChannel.link(late.channel);
+    await settle(host, guest, late.guest);
+    expect(late.guest.playback.src.quality).toBe(720);
+    host.publishSiteQuality('auto');
+    await settle(host, guest, late.guest);
+    expect([host, guest, late.guest].map((client) => client.playback.src.quality)).toEqual(['auto', 'auto', 'auto']);
+    host.publishSiteUrl('https://example.com/new-video');
+    await settle(host, guest, late.guest);
+    expect([host, guest, late.guest].map((client) => client.playback.src.quality)).toEqual([undefined, undefined, undefined]);
+    await Promise.all([host.stop(), guest.stop(), late.guest.stop()]);
+  });
+
+  it('отклоняет поддельное качество гостя и не принимает некорректные значения', async () => {
+    const { host, guest, guestChannel } = await createPair();
+    host.publishSiteQuality(720);
+    await settle(host, guest);
+    guestChannel.send(createEnvelope('state',
+      { ...guest.playback, seq: guest.playback.seq + 1, by: guest.selfUserId,
+        src: { ...guest.playback.src, quality: 1080 } }, guest.selfUserId, host.code));
+    await settle(host, guest);
+    expect(host.playback.src.quality).toBe(720);
+    expect(host.publishSiteQuality(Number.NaN)).toBe(false);
+    expect(host.publishSiteQuality(-1)).toBe(false);
+    expect(host.publishSiteQuality(99999)).toBe(false);
+    await Promise.all([host.stop(), guest.stop()]);
+  });
+
   it('хост публикует очередь, гость видит её и не может менять', async () => {
     const { host, guest, hostEvents, guestEvents } = await createPair();
     host.publishQueue(

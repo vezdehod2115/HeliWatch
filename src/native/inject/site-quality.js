@@ -83,7 +83,12 @@
   function hls(video) {
     // hls.js does not have a global registry. Use a site-exposed instance only when it
     // is attached to this very video, not an Hls constructor, another player, or a URL.
-    var candidates = [video.hls, window.hls];
+    var exposed = window.player;
+    var playerjsHls = null;
+    try { if (exposed && typeof exposed.api === 'function') playerjsHls = exposed.api('hls'); } catch (_) {}
+    var candidates = [video.hls, window.hls, playerjsHls,
+      video.allplay && video.allplay.hls, video.plyr && video.plyr.hls,
+      window.player && window.player.hls];
     for (var i = 0; i < candidates.length; i += 1) {
       var player = candidates[i];
       if (!player || player.media !== video || !Array.isArray(player.levels) ||
@@ -132,10 +137,67 @@
     var isYoutube = /(^|\.)youtube\.com$/i.test(scope.host);
     try {
       // Do not try unrelated APIs on YouTube when the in-page player is inaccessible.
-      return isYoutube ? youtube(scope.video) : hls(scope.video);
+      return isYoutube ? youtube(scope.video) : hls(scope.video) || allplay(scope.video) || jwplayer(scope.video);
     } catch (_) {
       return null;
     }
+  }
+
+  function allplay(video) {
+    // Allplay (including embedded players) exposes its instance on the media element.
+    // options alone can be configuration defaults; the media setter is installed only
+    // after the player has connected its actual quality implementation.
+    var player = video.allplay || video.plyr;
+    if (!player || player.media !== video || !hasSetter(video, 'quality') ||
+      !hasSetter(player, 'quality') || !player.options || !Array.isArray(player.options.quality)) return null;
+    var heights = player.options.quality.filter(function (height, index, values) {
+      return Number.isInteger(height) && height > 0 && height <= 16384 && values.indexOf(height) === index;
+    }).sort(function (a, b) { return b - a; }).slice(0, MAX_OPTIONS);
+    if (heights.length < 2 || heights.indexOf(video.quality) < 0) return null;
+    var selected = heights.indexOf(video.quality) >= 0 ? 'height:' + video.quality : null;
+    var current = heights.indexOf(video.videoHeight) >= 0 ? 'height:' + video.videoHeight : null;
+    return {
+      target: player, provider: 'allplay', clip: '',
+      options: heights.map(function (height) { return { id: 'height:' + height, height: height, label: height + 'p' }; }),
+      current: current, selected: selected,
+      set: function (option) { player.quality = option.height; },
+    };
+  }
+
+  function jwplayer(video) {
+    if (typeof window.jwplayer !== 'function') return null;
+    // Resolve only an existing registered container containing the selected video.
+    // Calling jwplayer() without an id can target another video on a multi-player page.
+    var container = video.closest && video.closest('.jwplayer[id]');
+    if (!container || container.querySelectorAll('video').length !== 1) return null;
+    var player = window.jwplayer(container.id);
+    if (!player || call(player, 'getContainer') !== container ||
+      typeof player.setCurrentQuality !== 'function' || typeof player.getCurrentQuality !== 'function' ||
+      call(player, 'getAdState')) return null;
+    var levels = call(player, 'getQualityLevels');
+    if (!Array.isArray(levels)) return null;
+    var entries = [];
+    levels.slice(0, 128).forEach(function (level, index) {
+      if (!level || typeof level.label !== 'string') return;
+      if (/^auto$/i.test(level.label.trim())) {
+        entries.push({ id: 'auto', index: index, label: 'Авто' });
+        return;
+      }
+      var match = /^(\d{2,5})p\b/i.exec(level.label.trim());
+      var height = Number.isInteger(level.height) ? level.height : match ? Number(match[1]) : 0;
+      if (height <= 0 || height > 16384) return;
+      entries.push({ id: 'jw:' + index + ':' + height, index: index, height: height, label: height + 'p' });
+    });
+    if (entries.filter(function (option) { return option.id !== 'auto'; }).length < 2) return null;
+    entries = entries.slice(0, MAX_OPTIONS);
+    var selected = entries.find(function (option) { return option.index === player.getCurrentQuality(); });
+    var visual = call(player, 'getVisualQuality');
+    var current = visual && visual.level && entries.find(function (option) { return option.id !== 'auto' && option.index === visual.level.index; });
+    return {
+      target: player, provider: 'jwplayer', clip: (call(player, 'getPlaylistItem') || {}).mediaid || '',
+      options: entries, current: current ? current.id : null, selected: selected ? selected.id : null,
+      set: function (option) { player.setCurrentQuality(option.index); },
+    };
   }
 
   function sameScope(a, b) {

@@ -58,15 +58,17 @@ export function SiteQualityOptions({ controller }: { controller: SiteQualityCont
   const current = state.options.find(({ id }) => id === state.current)?.label;
   const retryable = state.status === 'stale' || state.status === 'unsupported' || state.status === 'timeout';
   return <>
-    <p className="hw-quality-note">Только на вашем устройстве. Выбор не меняет качество у других участников.</p>
+    <p className="hw-quality-note">{controller.shared
+      ? controller.canSelect === false ? 'Общее качество выбирает хост комнаты.' : 'Выбор применяется у всех участников комнаты, если их плеер поддерживает этот режим.'
+      : 'Только на вашем устройстве. Выбор не меняет качество у других участников.'}</p>
     {current && <p className="hw-quality-current">Сейчас в плеере: <strong>{current}</strong></p>}
     {state.status === 'ready' && (
       <ul className="hw-quality-options" aria-label="Доступное качество видео">
         {state.options.map(({ id, label }) => (
           <li key={id}>
             <button type="button" className="hw-quality-option"
-              aria-pressed={state.selected === id} aria-disabled={state.pending !== null}
-              onClick={() => { if (!state.pending) select(id); }}>
+              aria-pressed={state.selected === id} aria-disabled={state.pending !== null || controller.canSelect === false}
+              onClick={() => { if (!state.pending && controller.canSelect !== false) select(id); }}>
               <span>{label}</span>
               {state.selected === id && <span className="hw-quality-tag">Выбрано</span>}
             </button>

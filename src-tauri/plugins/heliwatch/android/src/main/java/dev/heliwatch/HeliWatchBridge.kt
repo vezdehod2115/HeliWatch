@@ -387,6 +387,9 @@ object HeliWatchBridge {
   fun navigate(action: String, browseId: String?) {
     if (browseId != null) {
       if (action == "browse-close") closeBrowsePage(browseId)
+      else if (action == "back") browsePage?.takeIf { it.id == browseId }?.view?.let {
+        if (it.canGoBack()) it.goBack()
+      }
       return
     }
     if (action == "video-fullscreen-on" || action == "video-fullscreen-off") {
@@ -1194,7 +1197,12 @@ object HeliWatchBridge {
           hideFullscreen()
           return
         }
-        if (backCaptured || roomFullscreen || browsePage != null) {
+        browsePage?.view?.let { search ->
+          // Свайп остаётся в поиске даже на первой странице; выход — кнопкой «Отмена».
+          if (search.canGoBack()) search.goBack()
+          return
+        }
+        if (backCaptured || roomFullscreen) {
           // Панель React открыта: отдаём back ей, историю сайта не трогаем.
           emitEvent(JSObject().apply {
             put("t", "back-overlay")

@@ -69,6 +69,10 @@ export async function closeBrowseSite(browseId: string): Promise<void> {
   await callPlugin('site_nav', { action: 'browse-close', browseId });
 }
 
+export async function goBackBrowseSite(browseId: string): Promise<void> {
+  await callPlugin('site_nav', { action: 'back', browseId });
+}
+
 export async function confirmBrowseSite(browseId: string, href: string): Promise<void> {
   await callPlugin('site_cmd', { browseId, cmd: { cmd: 'confirmSelection', href } });
 }

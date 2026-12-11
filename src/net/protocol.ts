@@ -69,10 +69,19 @@ export interface PlaybackSource {
   /** URL сайта для режима A. */
   url?: string;
   player?: SitePlayer;
+  /** Host's shared quality preference; rendition indices differ across devices. */
+  quality?: SiteQualityPreference;
   /** Имя файла для режима B (у хоста) или C — только для интерфейса. */
   fileName?: string;
   size?: number;
   duration: number;
+}
+
+export type SiteQualityPreference = 'auto' | 'max' | number;
+
+export function isSiteQualityPreference(value: unknown): value is SiteQualityPreference {
+  return value === 'auto' || value === 'max' ||
+    (typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 16384);
 }
 
 /**
@@ -1519,6 +1528,7 @@ export function isValidState(value: unknown, from: string): value is StateData {
     return false;
   }
   const source = src as Record<string, unknown>;
+  if (source.quality !== undefined && (source.mode !== 'site' || !isSiteQualityPreference(source.quality))) return false;
   if (source.player !== undefined && normalizeSitePlayer(source.player) === null) return false;
   if (source.mode !== 'site' && source.mode !== 'local' && source.mode !== 'stream') {
     return false;

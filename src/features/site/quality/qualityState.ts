@@ -15,7 +15,7 @@ export interface QualityDialogState {
   sessionId: number;
   pageUrl: string;
   status: 'checking' | 'ready' | 'unsupported' | 'stale' | 'timeout';
-  provider: 'youtube' | 'hls' | null;
+  provider: 'youtube' | 'hls' | 'allplay' | 'jwplayer' | null;
   options: QualityOption[];
   /** Current decoded rendition, distinct from a confirmed quality policy. */
   current: string | null;
@@ -41,7 +41,7 @@ export function applyQualityEvent(state: QualityDialogState, event: SiteEvent): 
   const status = data.status;
   if (status !== 'ready' && status !== 'unsupported' && status !== 'stale') return state;
 
-  const provider = data.provider === 'youtube' || data.provider === 'hls' ? data.provider : null;
+  const provider = data.provider === 'youtube' || data.provider === 'hls' || data.provider === 'allplay' || data.provider === 'jwplayer' ? data.provider : null;
   const options: QualityOption[] = [];
   if (status === 'ready') {
     if (!Array.isArray(data.options)) return state;

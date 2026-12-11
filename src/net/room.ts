@@ -52,6 +52,7 @@ import {
   isStreamStopData,
   isTypingPayload,
   isValidState,
+  isSiteQualityPreference,
   normalizeChatText,
   normalizePassword,
   normalizeQueueData,
@@ -659,6 +660,18 @@ export class RoomClient {
       return;
     }
     this.sendSiteUrl(url, sample);
+  }
+
+  /** Quality shares the source lifecycle and welcome/resync without reloading it. */
+  publishSiteQuality(quality: PlaybackSource['quality']): boolean {
+    if (!this.selfIsHost || this.meta.mode !== 'site' || !this.canPublish() ||
+      !isSiteQualityPreference(quality)) return false;
+    if (this.stateValue.src.quality === quality) return true;
+    const sample = sampleFromState(this.stateValue, this.stateReceivedAt, this.now());
+    this.setLocalPlayback({ ...this.stateValue.src, quality }, sample);
+    this.sendState();
+    this.emit({ type: 'state', state: this.stateValue, receivedAt: this.stateReceivedAt, drift: null });
+    return true;
   }
 
   /** Хост обновил очередь видео: гости видят те же названия и индекс. */
@@ -2274,7 +2287,8 @@ export class RoomClient {
     if (next.src.mode !== this.meta.mode || (next.src.mode === 'stream' && !fromHost) ||
         (next.src.mode === 'site' && ((next.src.url !== undefined && !validUrl(next.src.url)) ||
           (!fromHost && (next.src.url !== this.stateValue.src.url ||
-            JSON.stringify(next.src.player ?? null) !== JSON.stringify(this.stateValue.src.player ?? null)))))) {
+            JSON.stringify(next.src.player ?? null) !== JSON.stringify(this.stateValue.src.player ?? null) ||
+            next.src.quality !== this.stateValue.src.quality))))) {
       return;
     }
     const refresh = isStateRefresh(this.version, { seq: next.seq, by: next.by });

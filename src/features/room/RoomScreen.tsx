@@ -51,6 +51,7 @@ import {
   YOUTUBE_URL,
   closeBrowseSite,
   confirmBrowseSite,
+  goBackBrowseSite,
   normalizeUrl,
   openBrowseSite,
   sendSiteCommand,
@@ -1533,7 +1534,16 @@ export function RoomScreen({
     enabled: snapshot.mode === 'site' && snapshot.phase === 'joined' && !browse && !pipActive &&
       !site.status.fullscreen && site.status.video.found && !site.status.loading,
     pageUrl: site.status.url,
+    syncEnabled: snapshot.mode === 'site' && snapshot.phase === 'joined' &&
+      site.status.video.found && !site.status.loading,
+    sourceKey: site.status.video.src,
     onEvent: site.onEvent,
+    shared: true,
+    canSelect: selfHost,
+    preference: snapshot.playback?.src.url && sameSiteQueueUrl(snapshot.playback.src.url, site.status.url)
+      ? snapshot.playback.src.quality : undefined,
+    onSelect: (preference) => { clientRef.current?.publishSiteQuality(preference); },
+    onNotice: (message) => notifyRef.current(message),
   });
   const dismissQuality = quality.dismiss;
   const qualityBusy = quality.state?.status === 'checking' || quality.state?.pending != null;
@@ -1627,7 +1637,7 @@ export function RoomScreen({
             return;
           }
           if (browseRef.current) {
-            exitBrowse();
+            void goBackBrowseSite(browseRef.current.id);
             return;
           }
           if (fullscreenRef.current) {

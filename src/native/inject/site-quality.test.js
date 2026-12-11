@@ -37,7 +37,7 @@ function clip(extra = {}) {
   }, extra);
 }
 
-function load({ video = clip(), search = false, href = 'https://m.youtube.com/watch?v=a', player, hls } = {}) {
+function load({ video = clip(), search = false, href = 'https://m.youtube.com/watch?v=a', player, hls, jwplayer, exposed } = {}) {
   const location = new URL(href);
   const messages = [];
   const findPlayer = vi.fn(() => player);
@@ -54,6 +54,8 @@ function load({ video = clip(), search = false, href = 'https://m.youtube.com/wa
   const window = Object.assign(element(), {
     __heliwatchSearch: search,
     hls,
+    jwplayer,
+    player: exposed,
     innerWidth: 408,
     innerHeight: 800,
     HeliNative: { post: (json) => messages.push(JSON.parse(json)) },
@@ -107,6 +109,51 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('качество через реальный page-hook', () => {
+  it('читает HLS из открытого Playerjs API и сохраняет привязку к выбранному video', () => {
+    const video = clip();
+    const hls = new HlsStub(video);
+    const api = vi.fn((name) => name === 'hls' ? hls : undefined);
+    const page = load({ href: 'https://player.example/', video, exposed: { api } });
+    page.probe();
+    expect(page.last()).toMatchObject({ status: 'ready', provider: 'hls' });
+    expect(api).toHaveBeenCalledWith('hls');
+    page.select(page.last().options[1].id);
+    expect(hls.manualLevel).toBe(1);
+    hls.media = clip();
+    vi.advanceTimersByTime(800);
+    expect(page.last().status).toBe('unsupported');
+  });
+
+  it('использует зарегистрированный JW Player, подтверждает режим и исключает рекламу/другой контейнер', () => {
+    const video = clip();
+    const container = { id: 'jw-main', querySelectorAll: () => [video] };
+    video.closest = vi.fn(() => container);
+    let selected = 0;
+    const player = {
+      getContainer: () => container,
+      getQualityLevels: () => [{ label: 'Auto' }, { label: 'HD', height: 1080 }, { label: '720p' }],
+      getCurrentQuality: () => selected,
+      getVisualQuality: () => ({ level: { index: 2 } }),
+      getAdState: vi.fn(() => ''),
+      setCurrentQuality: vi.fn((index) => { selected = index; }),
+    };
+    const registry = vi.fn(() => player);
+    const page = load({ href: 'https://player.example/', video, jwplayer: registry });
+    page.probe();
+    expect(registry).toHaveBeenCalledWith('jw-main');
+    expect(page.last()).toMatchObject({ provider: 'jwplayer', current: 'jw:2:720', selected: 'auto' });
+    expect(page.select('jw:1:1080')).toBe(true);
+    expect(player.setCurrentQuality).toHaveBeenCalledWith(1);
+    expect(page.result()).toEqual({ requestId: 2, outcome: 'selected' });
+    player.getAdState.mockReturnValue('playing');
+    vi.advanceTimersByTime(800);
+    expect(page.last().status).toBe('unsupported');
+    player.getAdState.mockReturnValue('');
+    player.getContainer = () => ({});
+    vi.advanceTimersByTime(800);
+    expect(page.last().status).toBe('unsupported');
+    for (const method of ['load', 'play', 'pause']) expect(video[method]).not.toHaveBeenCalled();
+  });
   it('использует #movie_player в YouTube Mobile, ждёт показания API и не трогает кадр, звук или время', () => {
     const video = clip();
     const player = youtube(video);
@@ -308,6 +355,40 @@ describe('качество через реальный page-hook', () => {
     page.findPlayer.mockClear();
     vi.advanceTimersByTime(1800);
     expect(page.findPlayer).not.toHaveBeenCalled();
+  });
+
+  it('получает hls.js у встроенного Allplay, только если экземпляр привязан к выбранному видео', () => {
+    const video = clip();
+    const hls = new HlsStub(video);
+    video.allplay = { media: video, hls };
+    const page = load({ href: 'https://player.example/embed', video });
+    page.probe();
+    expect(page.last()).toMatchObject({ status: 'ready', provider: 'hls' });
+    expect(page.select(page.last().options[1].id)).toBe(true);
+    expect(hls.levelsSet).toEqual([1]);
+    hls.media = clip();
+    vi.advanceTimersByTime(800);
+    expect(page.last()).toMatchObject({ status: 'unsupported' });
+  });
+
+  it('меняет качество Allplay через API плеера и не выдаёт конфигурацию по умолчанию за доступные потоки', () => {
+    const video = clip();
+    let selected = 360;
+    const player = { media: video, options: { quality: [360, 720, 1080, 720] } };
+    Object.defineProperty(player, 'quality', { set(value) { video.quality = value; } });
+    video.allplay = player;
+    const page = load({ href: 'https://player.example/embed', video });
+    page.probe();
+    expect(page.last()).toMatchObject({ status: 'unsupported' });
+    Object.defineProperty(video, 'quality', { get: () => selected, set(value) { selected = value; } });
+    vi.advanceTimersByTime(800);
+    expect(page.last()).toMatchObject({ status: 'ready', provider: 'allplay', current: 'height:360', selected: 'height:360' });
+    expect(page.last().options.map(({ label }) => label)).toEqual(['1080p', '720p', '360p']);
+    expect(page.select('height:720')).toBe(true);
+    expect(selected).toBe(720);
+    expect(page.result()).toEqual({ requestId: 2, outcome: 'selected' });
+    expect(video.currentTime).toBe(125.5);
+    for (const method of ['load', 'play', 'pause']) expect(video[method]).not.toHaveBeenCalled();
   });
 
   it('получает и меняет качество после переноса YouTube из поиска в комнату без перезагрузки', () => {
