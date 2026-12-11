@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import pipSource from './pip-playback.js?raw';
 import source from './site-hook.js?raw';
 import framesSource from './site-frames.js?raw';
+import qualitySource from './site-quality.js?raw';
 import { applySiteEvent } from '../../features/site/applySiteEvent';
 import { EMPTY_STATUS } from '../../features/site/types';
 import { canStartSitePlayback, planSiteAlignment } from '../../features/room/sitePlayback';
@@ -128,7 +129,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     clearTimeout,
   });
   configureWindow?.(window);
-  runInNewContext(`${pipSource}\n${framesSource}\n${source}`, {
+  runInNewContext(`${pipSource}\n${qualitySource}\n${framesSource}\n${source}`, {
     document,
     window,
     location,
@@ -202,6 +203,56 @@ function embedded(parent, frames, options = {}) {
 }
 
 describe('cross-origin embedded players', () => {
+  it.each([1, 2])('получает качество из перенесённого плеера через %s iframe без подмены адреса страницы', (depth) => {
+    const main = video();
+    const hls = {
+      media: main,
+      levels: [{ width: 640, height: 360, bitrate: 500000 }, { width: 1280, height: 720, bitrate: 1500000 }],
+      currentLevel: 0,
+      manualLevel: -1,
+      get autoLevelEnabled() { return this.manualLevel === -1; },
+      get loadLevel() { return this.manualLevel; },
+      set loadLevel(value) { this.manualLevel = value; },
+    };
+    main.hls = hls;
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames, search: true });
+    let leaf = page;
+    let children = frames;
+    for (let i = 0; i < depth; i++) {
+      const next = [];
+      leaf = embedded(leaf, children, { videos: i === depth - 1 ? [main] : [], frames: next }).child;
+      children = next;
+    }
+    vi.advanceTimersByTime(1300);
+    expect(page.confirm()).toBe(true);
+    vi.advanceTimersByTime(80);
+    const choice = page.selected().at(-1);
+    expect(page.hook.apply({ cmd: 'probeQuality', sessionId: 1, href: page.location.href })).toBe(false);
+    expect(page.messages.filter(({ t }) => t === 'quality')).toEqual([]);
+    expect(page.hook.apply({ cmd: 'adoptPlayback', document: 42, player: choice.player })).toBe(true);
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    vi.advanceTimersByTime(1200);
+    expect(page.hook.apply({ cmd: 'probeQuality', sessionId: 2, href: page.location.href })).toBe(true);
+    vi.advanceTimersByTime(80);
+    const result = page.messages.filter(({ t }) => t === 'quality').at(-1);
+    expect(result).toMatchObject({ document: 42, sessionId: 2, status: 'ready', provider: 'hls' });
+    const hd = result.options.find(({ label }) => label === '720p');
+    expect(hd).toBeDefined();
+    expect(page.hook.apply({ cmd: 'setQuality', sessionId: 2, requestId: 3, id: hd.id })).toBe(true);
+    vi.advanceTimersByTime(80);
+    expect(hls.manualLevel).toBe(1);
+    expect(page.messages.filter(({ t }) => t === 'quality').at(-1))
+      .toMatchObject({ selected: hd.id, result: { requestId: 3, outcome: 'selected' } });
+    expect(page.hook.apply({ cmd: 'closeQuality', sessionId: 2 })).toBe(true);
+    vi.advanceTimersByTime(80);
+    const count = page.messages.filter(({ t }) => t === 'quality').length;
+    vi.advanceTimersByTime(1500);
+    expect(page.messages.filter(({ t }) => t === 'quality')).toHaveLength(count);
+    expect(page.hook.apply({ cmd: 'probeQuality', sessionId: 4, href: 'https://films.example/old-page' })).toBe(false);
+    expect(hls.manualLevel).toBe(1);
+  });
+
   it.each([0, 1, 2])('adopts the confirmed search document without replacing its video (%s iframe levels)', (depth) => {
     const url = 'https://films.example/film/123';
     const main = video({ tagName: 'VIDEO', paused: true, pause: vi.fn(),

@@ -21,6 +21,7 @@ interface PlaybackControlsProps extends Pick<PlaybackView, 'time' | 'duration' |
   children: ReactNode;
   onToggleControls?: () => void;
   menu?: ReactNode;
+  leadingMenu?: ReactNode;
   onOpenQuality?: () => void;
   qualityNote?: string;
   qualityLabel?: string;
@@ -32,7 +33,7 @@ interface PlaybackControlsProps extends Pick<PlaybackView, 'time' | 'duration' |
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 
 /** Одинаковое управление сайтом и файлом: перемотка вокруг play, настройки отдельно. */
-export function PlaybackControls({ time, duration, rate, actions, children, onToggleControls, menu, onOpenQuality, qualityNote, qualityLabel, qualityOpen = false, qualityContent, onCloseQuality }: PlaybackControlsProps) {
+export function PlaybackControls({ time, duration, rate, actions, children, onToggleControls, menu, leadingMenu, onOpenQuality, qualityNote, qualityLabel, qualityOpen = false, qualityContent, onCloseQuality }: PlaybackControlsProps) {
   const [dragValue, setDragValue] = useState<number | null>(null);
   const [localSettingsOpen, setLocalSettingsOpen] = useState(false);
   const settingsOpen = actions.settingsOpen ?? localSettingsOpen;
@@ -134,6 +135,7 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
         />
         <div className="hw-playback-toolbar">
           <span className="hw-playback-time">{formatTime(shownTime)} <span>/ {maxDuration > 0 ? formatTime(maxDuration) : 'Эфир'}</span></span>
+          {leadingMenu}
           <button
             type="button"
             className="hw-playback-tool"

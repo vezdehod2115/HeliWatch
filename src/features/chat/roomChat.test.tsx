@@ -41,7 +41,7 @@ it('сохраняет панель эмодзи и быстрые реакци�
 });
 
 it.each([
-  { active: false, muted: false, status: 'Нажмите на микрофон, чтобы говорить', label: 'Включить голос' },
+  { active: false, muted: false, status: 'Голосовой чат', label: 'Включить голос' },
   { active: true, muted: false, status: 'Вас слышат участники', label: 'Выключить микрофон' },
   { active: true, muted: true, status: 'Микрофон выключен', label: 'Включить микрофон' },
 ])('показывает состояние голоса: $status', ({ active, muted, status, label }) => {

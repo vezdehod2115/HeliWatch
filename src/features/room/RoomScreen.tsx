@@ -1516,6 +1516,7 @@ export function RoomScreen({
     onEvent: site.onEvent,
   });
   const dismissQuality = quality.dismiss;
+  const qualityBusy = quality.state?.status === 'checking' || quality.state?.pending != null;
 
   // События страницы: действия пользователя на сайте уходят в комнату.
   useEffect(
@@ -2416,6 +2417,13 @@ export function RoomScreen({
       setWindowControls(false);
     }), [dismissQuality]);
 
+  useEffect(() => {
+    if (!windowControls || !quality.open) return;
+    // Let a probe or selection finish before counting idle time in its menu.
+    if (qualityBusy) holdWindowControls();
+    else restartWindowControls();
+  }, [windowControls, quality.open, qualityBusy, holdWindowControls, restartWindowControls]);
+
   const toggleWindowControls = (): void => {
     if (!found) return;
     holdWindowControls();
@@ -2433,7 +2441,7 @@ export function RoomScreen({
     onRate: (rate) => applyAndReport({ kind: 'rate', rate }),
     onSyncToMe: snapshot.phase === 'joined' && found && !streamViewer ? syncToMe : undefined,
     onHold: holdWindowControls,
-    onInteract: restartWindowControls,
+    onInteract: qualityBusy ? holdWindowControls : restartWindowControls,
   };
 
   // PiP: панелей нет — не гоняем зоны касания в Kotlin каждую секунду.

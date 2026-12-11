@@ -18,7 +18,7 @@ interface ChatDockProps {
   onToggleMic: () => void;
 }
 
-/** Состояние голоса и крупная кнопка микрофона под чатом. */
+/** Однострочное состояние голоса и кнопка микрофона под чатом. */
 export function ChatDock({ voice, onToggleMic }: ChatDockProps) {
   const micLabel = voice.unavailableReason ?? (voice.active
     ? voice.muted
@@ -37,7 +37,7 @@ export function ChatDock({ voice, onToggleMic }: ChatDockProps) {
           ? 'Вас слышат участники'
           : voice.active
             ? 'Микрофон выключен'
-            : 'Нажмите на микрофон, чтобы говорить';
+            : 'Голосовой чат';
 
   return (
     <div className={`hw-chatdock${micOn ? ' is-live' : ''}`} data-hw-region="chatdock">
@@ -61,9 +61,8 @@ export function ChatDock({ voice, onToggleMic }: ChatDockProps) {
       <div className="hw-voice-copy" role="status">
         <strong className={speaker.length > 0 ? 'hw-speakline' : undefined}>
           {speaker.length > 0 && <span className="hw-speaking-dot" aria-hidden="true" />}
-          <span>{speaker.length === 1 ? `Говорит ${speaker[0]}` : speaker.length > 1 ? `Говорят: ${speaker.join(', ')}` : 'Голосовой чат'}</span>
+          <span>{speaker.length === 1 ? `Говорит ${speaker[0]}` : speaker.length > 1 ? `Говорят: ${speaker.join(', ')}` : status}</span>
         </strong>
-        <small>{status}</small>
       </div>
     </div>
   );

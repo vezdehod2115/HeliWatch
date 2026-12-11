@@ -54,7 +54,7 @@ describe('элементы управления локальным качест�
     const html = renderToStaticMarkup(<VideoWindow {...windowProps} controlsOpen isHost viewOnly={false} fullscreen={fullscreen} />);
     const toolbar = html.split('class="hw-playback-toolbar"')[1] ?? '';
     const labels = [...toolbar.matchAll(/<button\b[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
-    expect(labels).toEqual(['Настройки воспроизведения', 'Очередь видео: 0', fullscreen ? 'Выйти из полного экрана' : 'На весь экран']);
+    expect(labels).toEqual(['Очередь видео: 0', 'Настройки воспроизведения', fullscreen ? 'Выйти из полного экрана' : 'На весь экран']);
   });
 
   it.each([false, true])('название, настройки и полный экран видны только вместе с панелью (fullscreen=%s)', (fullscreen) => {

@@ -172,6 +172,9 @@
       adoptChild(child);
       restore();
       var payload = data.event;
+      if ((payload.t === 'hook-ready' || payload.t === 'selection') && typeof payload.href === 'string') {
+        child.href = payload.href;
+      }
       if (payload.t === 'selection') {
         child.selection = payload;
         options.refresh();
@@ -260,6 +263,11 @@
           settings[cmd.cmd] = cmd.cmd === 'setWindow' ? Object.assign({}, cmd, { fill: true }) : cmd;
         }
         if (!active || !current(active)) return !!(preferred && preferred.length);
+        if (cmd.cmd === 'probeQuality') {
+          // Each iframe owns its page URL. Preserve the stale-page check at every hop.
+          if (cmd.href !== location.href || typeof active.href !== 'string') return false;
+          cmd = Object.assign({}, cmd, { href: active.href });
+        }
         command(active, settings[cmd.cmd] || cmd);
         return true;
       },

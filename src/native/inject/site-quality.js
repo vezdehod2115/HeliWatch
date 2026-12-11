@@ -1,7 +1,9 @@
 /* Discover and operate the actual page player; never replace a source or seek. */
 (function () {
   'use strict';
-  if (window.__heliwatchSearch || window.__heliwatchSiteQuality) return;
+  // Search documents can become the room's playback document without reloading.
+  // Install the factory now; apply() still rejects commands until that handoff.
+  if (window.__heliwatchSiteQuality) return;
 
   var READ_INTERVAL_MS = 750;
   var VERIFY_INTERVAL_MS = 200;

@@ -309,4 +309,22 @@ describe('качество через реальный page-hook', () => {
     vi.advanceTimersByTime(1800);
     expect(page.findPlayer).not.toHaveBeenCalled();
   });
+
+  it('получает и меняет качество после переноса YouTube из поиска в комнату без перезагрузки', () => {
+    const video = clip();
+    const player = youtube(video);
+    const page = load({ video, player, search: true });
+    expect(page.probe()).toBe(false);
+    expect(page.last()).toBeUndefined();
+    expect(page.hook.apply({ cmd: 'adoptPlayback', document: 42, player: [] })).toBe(true);
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 5, y: 40, w: 400, h: 230 });
+    expect(page.probe()).toBe(true);
+    expect(page.last()).toMatchObject({ document: 42, status: 'ready', provider: 'youtube' });
+    expect(page.last().options.map(({ id }) => id)).toContain('hd720');
+    expect(page.select('hd720')).toBe(true);
+    expect(player.setPlaybackQualityRange).toHaveBeenCalledWith('hd720', 'hd720');
+    player.getPlaybackQuality.mockReturnValue('hd720');
+    vi.advanceTimersByTime(400);
+    expect(page.last()).toMatchObject({ current: 'hd720', result: { outcome: 'playing' } });
+  });
 });

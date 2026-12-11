@@ -86,7 +86,7 @@
 }
 
 .hw-app--room .hw-chatpanel {
-  --hw-room-composer-height: 64px;
+  --hw-room-composer-height: 54px;
   --hw-room-reactions-height: 41px;
   min-height: 0;
   margin: 8px calc(var(--hw-safe-right) + 10px) 0 calc(var(--hw-safe-left) + 10px);
@@ -181,14 +181,15 @@
 .hw-app--room .hw-chatpanel .hw-composer {
   min-height: var(--hw-room-composer-height);
   height: auto;
-  padding: 8px;
-  gap: 2px;
+  padding: 4px 6px;
+  gap: 4px;
   align-items: center;
 }
 
 .hw-app--room .hw-chatinput {
-  min-height: 44px;
-  padding: 11px 12px;
+  height: 36px;
+  min-height: 36px;
+  padding: 7px 10px;
   font-size: 16px;
   line-height: 20px;
 }
@@ -197,6 +198,7 @@
   width: 44px;
   height: 44px;
   border-radius: 16px;
+  margin-inline-start: 6px;
 }
 
 /* Эмодзи раскрываются над полем, не выталкивая его с низкого экрана. */
@@ -211,11 +213,11 @@
 }
 
 .hw-app--room .hw-chatdock {
-  margin: 8px calc(var(--hw-safe-right) + 10px) calc(var(--hw-safe-bottom) + 8px)
+  margin: 4px calc(var(--hw-safe-right) + 10px) calc(var(--hw-safe-bottom) + 4px)
     calc(var(--hw-safe-left) + 10px);
-  padding: 6px 10px 6px 6px;
-  gap: 10px;
-  border-radius: 20px;
+  padding: 3px 10px 3px 4px;
+  gap: 8px;
+  border-radius: 16px;
   box-shadow: none;
 }
 
@@ -224,21 +226,19 @@
 }
 
 .hw-app--room .hw-mic {
-  width: 44px;
-  height: 44px;
-  border-radius: 15px;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
 }
 
 .hw-voice-copy {
   flex: 1;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
 }
 
 .hw-voice-copy strong,
-.hw-voice-copy small,
 .hw-voice-copy .hw-speakline > span:last-child {
   min-width: 0;
   overflow: hidden;
@@ -249,11 +249,6 @@
 .hw-voice-copy strong {
   font-size: 13px;
   font-weight: 650;
-}
-
-.hw-voice-copy small {
-  font-size: 11px;
-  color: var(--color-hw-muted);
 }
 
 .hw-app--room .hw-modal[data-hw-region='moderation'],
@@ -705,7 +700,7 @@
   }
 
   .hw-app--room .hw-chatpanel {
-    --hw-room-composer-height: 56px;
+    --hw-room-composer-height: 54px;
     margin-top: 6px;
     margin-left: 6px;
     border-radius: 18px;
@@ -725,7 +720,7 @@
   }
 
   .hw-app--room .hw-chatdock {
-    margin-top: 6px;
+    margin-top: 4px;
     padding-block: 3px;
   }
 
@@ -768,7 +763,7 @@
   .hw-app--room .hw-chatpanel {
     flex: 1 1 0;
     margin-left: calc(var(--hw-safe-left) + 10px);
-    --hw-room-composer-height: 56px;
+    --hw-room-composer-height: 54px;
   }
 
   .hw-app--room .hw-chathead {

@@ -158,10 +158,10 @@ export function VideoWindow({
               onCloseQuality={quality?.dismiss}
               qualityContent={quality && <SiteQualityOptions controller={quality} />}
               onToggleControls={onToggleControls}
-              menu={<>
-                <button type="button" className="hw-playback-tool" onClick={onQueue} aria-label={`Очередь видео: ${queueCount}`}>
+              leadingMenu={<button type="button" className="hw-playback-tool" onClick={onQueue} aria-label={`Очередь видео: ${queueCount}`}>
                   <Icon name="list" size={20} />{queueCount > 0 && <span>{queueCount}</span>}
-                </button>
+                </button>}
+              menu={<>
                 {onToggleFullscreen && <button type="button" className="hw-playback-tool" onClick={onToggleFullscreen}
                   aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}>
                   <Icon name={fullscreen ? 'minimize' : 'maximize'} size={20} />
