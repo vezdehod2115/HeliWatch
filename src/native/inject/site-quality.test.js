@@ -408,4 +408,34 @@ describe('качество через реальный page-hook', () => {
     vi.advanceTimersByTime(400);
     expect(page.last()).toMatchObject({ current: 'hd720', result: { outcome: 'playing' } });
   });
+
+  it('keeps Allplay quality and echo suppression across a manifest blob replacement, but stops on another episode', () => {
+    const video = clip();
+    let quality = 360;
+    const source = { quality: { 360: 'https://cdn.example/sd.m3u8', 720: 'https://cdn.example/hd.m3u8' } };
+    const player = { media: video, isHls: true, currentSource: source, options: { quality: [1080, 720, 360] }, hls: new HlsStub(video) };
+    Object.defineProperty(video, 'quality', { get: () => quality, set: value => { quality = value; } });
+    Object.defineProperty(player, 'quality', { set(value) {
+      video.quality = value;
+      video.currentSrc = 'blob:https://player.example/new-media-source';
+      for (const type of ['pause', 'seeked', 'ratechange', 'playing']) video.emit(type);
+    } });
+    video.allplay = player;
+    const page = load({ href: 'https://player.example/embed', video });
+    page.probe();
+    expect(page.last()).toMatchObject({ provider: 'allplay', selected: 'height:360' });
+    expect(page.last().options.map(({ label }) => label)).toEqual(['720p', '360p']);
+    page.messages.length = 0;
+    expect(page.select('height:720')).toBe(true);
+    expect(page.result()).toEqual({ requestId: 2, outcome: 'selected' });
+    expect(page.messages.filter(({ t, event }) => t === 'video' && ['play', 'pause', 'seeked', 'ratechange'].includes(event))).toEqual([]);
+    vi.advanceTimersByTime(1600);
+    expect(page.last()).toMatchObject({ status: 'ready', selected: 'height:720' });
+    expect(page.select('height:360', 3)).toBe(true);
+    expect(quality).toBe(360);
+    player.currentSource = { quality: source.quality };
+    vi.advanceTimersByTime(800);
+    expect(page.last()).toMatchObject({ status: 'stale', options: [] });
+    for (const method of ['load', 'play', 'pause']) expect(video[method]).not.toHaveBeenCalled();
+  });
 });

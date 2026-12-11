@@ -203,6 +203,27 @@ function embedded(parent, frames, options = {}) {
 }
 
 describe('cross-origin embedded players', () => {
+  it.each([false, true])('waits for the selected iframe before probing quality (cancel=%s)', (cancel) => {
+    const main = video();
+    main.hls = {
+      media: main, levels: [{ height: 360 }, { height: 720 }], currentLevel: 0, manualLevel: -1,
+      get autoLevelEnabled() { return this.manualLevel === -1; },
+      set loadLevel(value) { this.manualLevel = value; },
+    };
+    const frames = [];
+    const choice = [{ url: 'https://player.other-domain.example/embed/film', index: 0 }];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames,
+      configureWindow(window) { window.__heliwatchPlayer = choice; } });
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    expect(page.hook.apply({ cmd: 'probeQuality', sessionId: 9, href: page.location.href })).toBe(true);
+    if (cancel) page.hook.apply({ cmd: 'closeQuality', sessionId: 9 });
+    embedded(page, frames, { search: false, videos: [main] });
+    vi.advanceTimersByTime(1300);
+    const results = page.messages.filter(({ t }) => t === 'quality');
+    if (cancel) expect(results).toEqual([]);
+    else expect(results.at(-1)).toMatchObject({ sessionId: 9, provider: 'hls', status: 'ready' });
+  });
+
   it.each([1, 2])('получает качество из перенесённого плеера через %s iframe без подмены адреса страницы', (depth) => {
     const main = video();
     const hls = {

@@ -14,6 +14,8 @@ interface VideoWindowProps {
   time: number;
   duration: number;
   rate: number;
+  videoWidth?: number;
+  videoHeight?: number;
   title: string;
   isHost: boolean;
   /** Управление доступно (гость в режиме B смотрит без кнопок). */
@@ -47,6 +49,8 @@ export function VideoWindow({
   time,
   duration,
   rate,
+  videoWidth = 0,
+  videoHeight = 0,
   title,
   isHost,
   viewOnly,
@@ -78,6 +82,8 @@ export function VideoWindow({
         controlsVisible ? ' has-controls' : ''
       }${fullscreen ? ' is-fullscreen' : ''}`}
       data-hw-region="videowindow"
+      style={!fullscreen && found && Number.isFinite(videoWidth) && Number.isFinite(videoHeight) &&
+        videoWidth > 0 && videoHeight > 0 ? { aspectRatio: `${videoWidth} / ${videoHeight}` } : undefined}
       onClick={() => {
         if (!found) {
           if (browserAvailable) {

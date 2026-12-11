@@ -1,4 +1,4 @@
-/* Discover and operate the actual page player; never replace a source or seek. */
+/* Operate the actual page player's quality API; never assign media URLs or seek. */
 (function () {
   'use strict';
   // Search documents can become the room's playback document without reloading.
@@ -137,7 +137,7 @@
     var isYoutube = /(^|\.)youtube\.com$/i.test(scope.host);
     try {
       // Do not try unrelated APIs on YouTube when the in-page player is inaccessible.
-      return isYoutube ? youtube(scope.video) : hls(scope.video) || allplay(scope.video) || jwplayer(scope.video);
+      return isYoutube ? youtube(scope.video) : allplay(scope.video) || hls(scope.video) || jwplayer(scope.video);
     } catch (_) {
       return null;
     }
@@ -153,11 +153,19 @@
     var heights = player.options.quality.filter(function (height, index, values) {
       return Number.isInteger(height) && height > 0 && height <= 16384 && values.indexOf(height) === index;
     }).sort(function (a, b) { return b - a; }).slice(0, MAX_OPTIONS);
-    if (heights.length < 2 || heights.indexOf(video.quality) < 0) return null;
-    var selected = heights.indexOf(video.quality) >= 0 ? 'height:' + video.quality : null;
+    // Allplay can switch between separate manifests instead of levels in one manifest.
+    // This live source object identifies the episode across the resulting blob replacement.
+    var source = player.isHls && player.currentSource;
+    var variants = source && source.quality;
+    if (variants && typeof variants === 'object') heights = heights.filter(function (height) {
+      return typeof variants[height] === 'string' && variants[height].trim().length > 0;
+    });
+    var quality = Number(video.quality);
+    if (heights.length < 2 || heights.indexOf(quality) < 0) return null;
+    var selected = 'height:' + quality;
     var current = heights.indexOf(video.videoHeight) >= 0 ? 'height:' + video.videoHeight : null;
     return {
-      target: player, provider: 'allplay', clip: '',
+      target: player, provider: 'allplay', clip: variants ? source : '', switchesSource: !!variants,
       options: heights.map(function (height) { return { id: 'height:' + height, height: height, label: height + 'p' }; }),
       current: current, selected: selected,
       set: function (option) { player.quality = option.height; },
@@ -208,6 +216,13 @@
     return a && b && a.target === b.target && a.clip === b.clip;
   }
 
+  function samePlaybackScope(a, b, owner) {
+    if (sameScope(a, b)) return true;
+    // Only a player with an explicit episode identity may replace its media URL.
+    return !!(b && a.video === b.video && a.href === b.href && owner && owner.switchesSource &&
+      samePlayer(owner, read(b)));
+  }
+
   function validId(id) {
     return Number.isSafeInteger(id) && id > 0;
   }
@@ -241,19 +256,21 @@
     function sample(item, result) {
       if (session !== item) return;
       clearTimeout(item.timer);
-      if (!sameScope(item.scope, getScope())) {
+      var scope = getScope();
+      if (!samePlaybackScope(item.scope, scope, item.owner)) {
         stop();
         // A search WebView must never emit any quality event, including stale evidence.
         if (!window.__heliwatchSearch) publish(item, 'stale', null);
         return;
       }
+      item.scope = scope;
       var adapter = read(item.scope);
       if (adapter && item.owner && !samePlayer(item.owner, adapter)) {
         stop();
         publish(item, 'stale', null);
         return;
       }
-      if (adapter && !item.owner) item.owner = { target: adapter.target, clip: adapter.clip };
+      if (adapter && !item.owner) item.owner = { target: adapter.target, clip: adapter.clip, switchesSource: adapter.switchesSource };
       var pending = item.pending;
       if (pending && !result) {
         var outcome = null;
@@ -298,7 +315,7 @@
           return true;
         }
         if (cmd.cmd !== 'setQuality' || !validId(cmd.requestId) || typeof cmd.id !== 'string' || item.pending) return false;
-        if (!sameScope(item.scope, scope)) {
+        if (!samePlaybackScope(item.scope, scope, item.owner)) {
           sample(item);
           return false;
         }
@@ -313,7 +330,7 @@
         }
         // Do not publish player-induced play/pause/seek effects as room actions.
         var until = Date.now() + VERIFY_MS;
-        echo = { scope: scope, until: until };
+        echo = { scope: scope, owner: item.owner, until: until };
         var pending = { option: option.id, requestId: cmd.requestId, previous: adapter.current, until: until, awaitingAck: false };
         item.pending = pending;
         try {
@@ -340,7 +357,8 @@
         return true;
       },
       suppressEcho: function (video) {
-        return !!echo && echo.scope.video === video && Date.now() < echo.until && sameScope(echo.scope, getScope());
+        return !!echo && echo.scope.video === video && Date.now() < echo.until &&
+          samePlaybackScope(echo.scope, getScope(), echo.owner);
       },
     };
   };

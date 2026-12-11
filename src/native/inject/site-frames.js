@@ -17,6 +17,15 @@
     var preferred = playerPath(window.__heliwatchPlayer);
     var preferredFrame = null;
     var playbackDocument = null;
+    var qualityProbe = null;
+
+    function probeQuality(child) {
+      if (!qualityProbe || qualityProbe.href !== location.href || !child || !current(child) ||
+        typeof child.href !== 'string') return false;
+      command(child, Object.assign({}, qualityProbe, { href: child.href }));
+      qualityProbe = null;
+      return true;
+    }
 
     function adoptChild(child) {
       if (playbackDocument === null || child.playbackDocument === playbackDocument) return;
@@ -110,6 +119,7 @@
       active = child;
       options.render();
       if (child) sync(child);
+      if (child) probeQuality(child);
     }
 
     function loseActive() {
@@ -173,7 +183,9 @@
       restore();
       var payload = data.event;
       if ((payload.t === 'hook-ready' || payload.t === 'selection') && typeof payload.href === 'string') {
+        var discovered = typeof child.href !== 'string';
         child.href = payload.href;
+        if (discovered && active === child) probeQuality(child);
       }
       if (payload.t === 'selection') {
         child.selection = payload;
@@ -251,6 +263,7 @@
         if (!Array.isArray(player) || player.length > 4) return false;
         if (JSON.stringify(player) === JSON.stringify(preferred)) return true;
         command(active, { cmd: 'pause' });
+        qualityProbe = null;
         loseActive();
         preferred = playerPath(player);
         children.forEach(function (child) { child.preference = null; });
@@ -262,12 +275,17 @@
         if (cmd.cmd === 'setWindow' || cmd.cmd === 'setPip' || cmd.cmd === 'setVolume') {
           settings[cmd.cmd] = cmd.cmd === 'setWindow' ? Object.assign({}, cmd, { fill: true }) : cmd;
         }
-        if (!active || !current(active)) return !!(preferred && preferred.length);
         if (cmd.cmd === 'probeQuality') {
           // Each iframe owns its page URL. Preserve the stale-page check at every hop.
-          if (cmd.href !== location.href || typeof active.href !== 'string') return false;
-          cmd = Object.assign({}, cmd, { href: active.href });
+          if (options.search || cmd.href !== location.href) return false;
+          qualityProbe = cmd;
+          if (active && current(active)) { probeQuality(active); return true; }
+          if (!(preferred && preferred.length)) qualityProbe = null;
+        } else if (cmd.cmd === 'closeQuality' && qualityProbe && qualityProbe.sessionId === cmd.sessionId) {
+          qualityProbe = null;
         }
+        if (!active || !current(active)) return !!(preferred && preferred.length);
+        if (cmd.cmd === 'probeQuality') return true;
         command(active, settings[cmd.cmd] || cmd);
         return true;
       },
