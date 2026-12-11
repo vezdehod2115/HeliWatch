@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './icons';
+import { RangeInput } from './RangeInput';
 import { formatTime, type PlaybackView } from './playback';
 
 export interface PlaybackControlActions {
@@ -9,7 +10,9 @@ export interface PlaybackControlActions {
   onSeekBy: (seconds: number) => void;
   onRate: (rate: number) => void;
   onSyncToMe?: () => void;
-  /** Не даём панели исчезнуть, пока пользователь тянет ползунок или выбирает скорость. */
+  /** Приостанавливаем скрытие на время удержания ползунка. */
+  onHold?: () => void;
+  /** Продлеваем показ панели после взаимодействия с управлением. */
   onInteract: () => void;
 }
 
@@ -38,6 +41,10 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
   interactRef.current = actions.onInteract;
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const pointerHeld = useRef(false);
+  const interact = () => {
+    if (!pointerHeld.current) actions.onInteract();
+  };
   const maxDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const shownTime = dragValue ?? (Number.isFinite(time) ? time : 0);
   const seekValue = Math.max(0, Math.min(maxDuration, shownTime));
@@ -46,6 +53,20 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
     if (dragValue !== null && maxDuration > 0) actions.onSeekTo(seekValue);
     setDragValue(null);
   };
+
+  useEffect(() => {
+    const release = () => {
+      if (!pointerHeld.current) return;
+      pointerHeld.current = false;
+      interactRef.current();
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+    };
+  }, []);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -73,10 +94,18 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
       className="hw-videowindow-controls"
       onClick={(event) => {
         event.stopPropagation();
-        if (event.target === event.currentTarget) onToggleControls?.();
+        if (event.target instanceof Element && !event.target.closest('button, input, select, label, [role="dialog"]')) {
+          closeSettings();
+          onToggleControls?.();
+        }
       }}
-      onPointerDownCapture={actions.onInteract}
-      onFocusCapture={actions.onInteract}
+      onPointerDownCapture={() => {
+        pointerHeld.current = true;
+        actions.onHold?.();
+      }}
+      onFocusCapture={interact}
+      onKeyDownCapture={interact}
+      onChangeCapture={interact}
     >
       <div className="hw-playback-main">
         <button type="button" className="hw-playback-skip" onClick={() => actions.onSeekBy(-10)} aria-label="Назад на 10 секунд">
@@ -88,8 +117,7 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
         </button>
       </div>
       <div className="hw-playback-bottom">
-        <input
-          type="range"
+        <RangeInput
           className="hw-seek"
           min={0}
           max={maxDuration}
@@ -103,11 +131,9 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
           onBlur={commitSeek}
           aria-label="Перемотка видео"
           aria-valuetext={`${formatTime(shownTime)} из ${maxDuration > 0 ? formatTime(maxDuration) : 'неизвестной длительности'}`}
-          style={{ '--hw-seek-progress': `${maxDuration > 0 ? (seekValue / maxDuration) * 100 : 0}%` } as CSSProperties}
         />
         <div className="hw-playback-toolbar">
           <span className="hw-playback-time">{formatTime(shownTime)} <span>/ {maxDuration > 0 ? formatTime(maxDuration) : 'Эфир'}</span></span>
-          {menu}
           <button
             type="button"
             className="hw-playback-tool"
@@ -120,6 +146,7 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
             {currentRate !== 1 && <span>{currentRate}×</span>}
             <Icon name="settings" size={19} />
           </button>
+          {menu}
         </div>
       </div>
       {settingsOpen && (
@@ -132,7 +159,10 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
           data-hw-block
           onClick={(event) => {
             event.stopPropagation();
-            if (event.target === event.currentTarget) closeSettings();
+            if (event.target === event.currentTarget) {
+              closeSettings();
+              onToggleControls?.();
+            }
           }}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {

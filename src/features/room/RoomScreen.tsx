@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEV_TOOLS } from '../../app/flags';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
+import { createPlaybackControlsTimer } from '../../app/playbackControlsTimer';
 import { TopBar } from '../site/TopBar';
 import { isSiteStandby, sitePageLabel } from '../site/sitePresentation';
 import { RoomBar } from './RoomBar';
@@ -311,7 +312,6 @@ export function RoomScreen({
   const fullscreenRef = useRef(false);
   const urlRef = useRef('');
   const lastWindowSig = useRef('');
-  const controlsTimer = useRef<number | null>(null);
   const queueRef = useRef<QueueData>({ items: [], index: 0 });
   const queueLaunch = useRef<{
     url: string;
@@ -2409,23 +2409,20 @@ export function RoomScreen({
     void sendSiteCommand({ cmd: 'setWindow', on: true, ...frame, radius });
   }, []);
 
-  const holdWindowControls = useCallback((): void => {
-    if (controlsTimer.current !== null) {
-      window.clearTimeout(controlsTimer.current);
-      controlsTimer.current = null;
-    }
-  }, []);
+  const { cancel: holdWindowControls, restart: restartWindowControls } = useMemo(() =>
+    createPlaybackControlsTimer(() => {
+      dismissQuality();
+      setPlaybackSettingsOpen(false);
+      setWindowControls(false);
+    }), [dismissQuality]);
 
   const toggleWindowControls = (): void => {
     if (!found) return;
     holdWindowControls();
+    dismissQuality();
+    setPlaybackSettingsOpen(false);
     setWindowControls(!windowControls);
-    if (!windowControls) {
-      controlsTimer.current = window.setTimeout(() => {
-        controlsTimer.current = null;
-        setWindowControls(false);
-      }, 4200);
-    }
+    if (!windowControls) restartWindowControls();
   };
 
   const playbackActions: PlaybackControlActions = {
@@ -2435,7 +2432,8 @@ export function RoomScreen({
     onSeekBy: seekBy,
     onRate: (rate) => applyAndReport({ kind: 'rate', rate }),
     onSyncToMe: snapshot.phase === 'joined' && found && !streamViewer ? syncToMe : undefined,
-    onInteract: holdWindowControls,
+    onHold: holdWindowControls,
+    onInteract: restartWindowControls,
   };
 
   // PiP: панелей нет — не гоняем зоны касания в Kotlin каждую секунду.
@@ -2451,6 +2449,13 @@ export function RoomScreen({
   }, [fullscreen, browse]);
 
   useEffect(() => holdWindowControls, [holdWindowControls]);
+
+  useEffect(() => {
+    if (windowControls) return;
+    holdWindowControls();
+    dismissQuality();
+    setPlaybackSettingsOpen(false);
+  }, [windowControls, holdWindowControls, dismissQuality]);
 
   const showRoomPanels = !pipActive && !browse && !fullscreen;
   const connected = snapshot.phase === 'joined';

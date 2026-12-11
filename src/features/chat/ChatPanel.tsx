@@ -64,7 +64,7 @@ function MessageBubble({
   const mine = message.self === true;
   return (
     <div className={`hw-msg${mine ? ' is-self' : ''}`}>
-      <Avatar {...avatar} size={28} />
+      <Avatar {...avatar} size={32} />
       <div className="hw-msg-main">
         {!mine && (
           <span className="hw-msg-author" style={{ color: message.color }} dir="auto">

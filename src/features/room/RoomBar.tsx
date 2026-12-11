@@ -63,7 +63,7 @@ export function RoomBar({
           className={`hw-roomcode${isRelayRoomCode(code) ? ' hw-roomcode--relay' : ''}`}
           onClick={onCopy}
           aria-label={`Скопировать ссылку на комнату, код ${code}`}
-          title="Скопировать ссылку на комнату"
+          title={`Скопировать ссылку на комнату: ${code}`}
         >
           <strong>{code}</strong>
           <Icon name="copy" size={13} />

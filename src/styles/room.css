@@ -21,7 +21,7 @@
 .hw-app--room .hw-roombar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 4px;
+  gap: 2px;
   margin-inline: calc(var(--hw-safe-left) + 10px) calc(var(--hw-safe-right) + 10px);
   padding: 4px;
   border-radius: 20px;
@@ -30,6 +30,7 @@
 
 .hw-app--room .hw-roombar-invite {
   min-width: 0;
+  gap: 2px;
 }
 
 .hw-app--room .hw-roombar-actions {
@@ -38,8 +39,15 @@
 
 .hw-app--room .hw-roombar .hw-roomcode {
   min-width: 0;
+  flex: 0 1 auto;
   padding-inline: 4px;
-  font-size: clamp(10px, 3.15vw, 14px);
+  font-size: clamp(10px, 3.2vw, 13px);
+}
+
+.hw-app--room .hw-roomcode strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hw-app--room .hw-roombar-summary {
@@ -47,9 +55,18 @@
   padding: 0 8px 4px;
 }
 
-.hw-app--room .hw-roombar-members {
+.hw-app--room .hw-roombar .hw-roombar-members {
+  width: auto;
+  min-width: 56px;
+  padding-inline: 6px;
+  gap: 4px;
   border-radius: 14px;
-  background: var(--hw-glass);
+  background: transparent;
+}
+
+.hw-app--room .hw-roombar-count {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .hw-app--room .hw-topbar.is-compact {
@@ -70,6 +87,7 @@
 
 .hw-app--room .hw-chatpanel {
   --hw-room-composer-height: 64px;
+  --hw-room-reactions-height: 41px;
   min-height: 0;
   margin: 8px calc(var(--hw-safe-right) + 10px) 0 calc(var(--hw-safe-left) + 10px);
   padding: 0;
@@ -83,7 +101,7 @@
 }
 
 .hw-app--room .hw-chathead strong {
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .hw-app--room .hw-chatpanel .hw-iconbtn {
@@ -93,22 +111,27 @@
 }
 
 .hw-app--room .hw-chatmessages {
-  padding: 12px;
-  gap: 10px;
+  padding: 14px;
+  gap: 12px;
+}
+
+.hw-app--room .hw-msg {
+  gap: 8px;
+  max-width: 95%;
 }
 
 .hw-app--room .hw-bubble {
-  padding: 9px 12px 7px;
-  font-size: 14px;
-  line-height: 1.45;
+  padding: 10px 14px 8px;
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 .hw-app--room .hw-msg-author {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .hw-app--room .hw-msg-time {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .hw-app--room .hw-chatempty {
@@ -148,9 +171,11 @@
 }
 
 .hw-app--room .hw-reactionbtn {
-  flex: 0 0 44px;
-  height: 44px;
-  border-radius: 14px;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 20px;
 }
 
 .hw-app--room .hw-chatpanel .hw-composer {
@@ -164,7 +189,7 @@
 .hw-app--room .hw-chatinput {
   min-height: 44px;
   padding: 11px 12px;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 20px;
 }
 
@@ -179,8 +204,8 @@
   position: absolute;
   z-index: 2;
   inset-inline: 0;
-  bottom: calc(var(--hw-room-composer-height) + 49px);
-  max-height: calc(100% - var(--hw-room-composer-height) - 49px);
+  bottom: calc(var(--hw-room-composer-height) + var(--hw-room-reactions-height));
+  max-height: calc(100% - var(--hw-room-composer-height) - var(--hw-room-reactions-height));
   width: 100%;
   box-shadow: 0 -12px 24px rgb(0 0 0 / 0.12);
 }

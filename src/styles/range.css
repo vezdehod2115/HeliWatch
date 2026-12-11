@@ -1,0 +1,66 @@
+/* Прозрачная область касания, тонкая дорожка без системной серой подложки. */
+.hw-range {
+  --hw-range-rest: color-mix(in srgb, var(--color-hw-accent) 22%, transparent);
+  --hw-range-track: linear-gradient(to right,
+    var(--color-hw-accent) var(--hw-range-progress, 0%),
+    var(--hw-range-rest) var(--hw-range-progress, 0%));
+  display: block;
+  min-width: 0;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.hw-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hw-range-track);
+}
+
+.hw-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-hw-accent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+}
+
+.hw-range::-moz-range-track {
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hw-range-track);
+}
+
+.hw-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-hw-accent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+}
+
+.hw-range:focus-visible {
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.hw-range:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

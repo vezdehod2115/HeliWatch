@@ -10,6 +10,7 @@
 import { useEffect, useState } from 'react';
 import { PageHeader } from '../../app/PageHeader';
 import { Icon } from '../../app/icons';
+import { RangeInput } from '../../app/RangeInput';
 import { clearMediaCache, mediaCacheSize } from '../../db/repo/media';
 import { backupFileName, exportBackup, importBackup } from '../../db/backup';
 import { useSettingsStore } from '../../stores/settings';
@@ -156,8 +157,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
               <strong>Прозрачность панели чата</strong>
               <small>{Math.round(settings.chatOpacity * 100)}%</small>
             </span>
-            <input
-              type="range"
+            <RangeInput
               min={55}
               max={100}
               step={1}
@@ -180,8 +180,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
               <strong>Громкость собеседников</strong>
               <small>{Math.round(settings.voiceVolume * 100)}%</small>
             </span>
-            <input
-              type="range"
+            <RangeInput
               min={0}
               max={100}
               step={5}
