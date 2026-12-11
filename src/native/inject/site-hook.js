@@ -26,6 +26,7 @@
   var FRAME_PROPERTIES = ['--hw-vx', '--hw-vy', '--hw-vw', '--hw-vh', '--hw-vr'];
   var MIN_SELECTION_AREA = 0.16;
   var lastHref = location.href;
+  var searchResultStyle = null;
   /* Динамический акцент (§2.5): кадр 16×16 раз в ~1.3 с. */
   var FRAME_SIZE = 16;
   var FRAME_INTERVAL_MS = 1300;
@@ -462,6 +463,7 @@
 
   function scan() {
     reportNavigation();
+    repairSearchLinks();
     if (frameRouter && !frameRouter.ownsLocal()) {
       var media = document.querySelectorAll('video,audio');
       for (var i = 0; i < media.length; i += 1) {
@@ -470,6 +472,33 @@
       attachVideo(null);
     } else attachVideo(pickVideo());
     queueSelectionScan();
+  }
+
+  /** Google uses multiline inline links: the gap between their lines is not clickable.
+   * Give result headings one continuous hit area, preserving href, handlers and history.
+   */
+  function repairSearchLinks() {
+    if (!searchPage || (window.top && window !== window.top)) return;
+    var root = document.documentElement;
+    if (!root) return;
+    var results = /(^|\.)google\.(com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/i.test(location.hostname) &&
+      location.pathname === '/search';
+    if (results) root.classList.add('hw-search-results');
+    else root.classList.remove('hw-search-results');
+    if (!results) return;
+    var links = document.querySelectorAll('a[href]');
+    for (var i = 0; i < links.length; i += 1) {
+      var link = links[i];
+      if (!link.classList.contains('hw-search-result') && link.querySelector('h3,[role="heading"]')) {
+        link.classList.add('hw-search-result');
+      }
+    }
+    if (!searchResultStyle) {
+      searchResultStyle = document.createElement('style');
+      searchResultStyle.id = '__heliwatch_search_results';
+      searchResultStyle.textContent = 'html.hw-search-results a.hw-search-result{display:block !important;}';
+    }
+    if (searchResultStyle.parentNode !== root) root.appendChild(searchResultStyle);
   }
 
   function reportNavigation() {

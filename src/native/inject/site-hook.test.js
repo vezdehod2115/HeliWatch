@@ -80,7 +80,7 @@ function video(properties = {}) {
 
 // Исполняем тот же raw-скрипт, который Kotlin загружает в WebView, а команды
 // и события проверяем через публичный API и HeliNative, не через внутренние функции.
-function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], frames = [], viewport, dpr, search = false, configureWindow } = {}) {
+function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()], frames = [], viewport, dpr, search = false, configureWindow, configureDocument } = {}) {
   const messages = [];
   const location = new URL(href);
   const document = Object.assign(new Target(), {
@@ -93,6 +93,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     createElement: () => element({ getContext: () => null }),
   });
   document.head.parentElement = document.body.parentElement = document.documentElement;
+  configureDocument?.(document);
   const observers = [];
   class Observer {
     targets = new Map();
@@ -157,6 +158,52 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe('Google result links in search', () => {
+  const href = 'https://www.google.com/search?q=film';
+  function result(heading = true) {
+    return element({ querySelector: () => heading ? element() : null });
+  }
+  function searchPage(options = {}) {
+    const links = [result(), result(false)];
+    const page = load({ href, search: true, videos: [], ...options, configureDocument(document) {
+      const query = document.querySelectorAll;
+      document.querySelectorAll = (selector) => selector === 'a[href]' ? links : query(selector);
+    } });
+    return { ...page, links };
+  }
+
+  it('makes heading links continuous without changing their address or adding click interception', () => {
+    const page = searchPage();
+    const [link, menu] = page.links;
+    expect(link.classList.contains('hw-search-result')).toBe(true);
+    expect(menu.classList.contains('hw-search-result')).toBe(false);
+    expect(page.document.documentElement.classList.contains('hw-search-results')).toBe(true);
+    const style = page.document.documentElement.appendChild.mock.calls.map(([node]) => node)
+      .find(node => node.id === '__heliwatch_search_results');
+    expect(style.textContent).toContain('display:block !important');
+    expect(page.document.listeners.has('click')).toBe(false);
+    const next = result();
+    page.links.push(next);
+    page.mutate({ type: 'childList', target: page.document.body });
+    expect(next.classList.contains('hw-search-result')).toBe(true);
+    expect(page.document.documentElement.appendChild.mock.calls.filter(([node]) => node === style)).toHaveLength(1);
+    page.location.pathname = '/preferences';
+    page.mutate({ type: 'childList', target: page.document.body });
+    expect(page.document.documentElement.classList.contains('hw-search-results')).toBe(false);
+  });
+
+  it.each([
+    { search: false }, { href: 'https://www.google.com/' },
+    { href: 'https://www.google.com.other.example/search?q=film' },
+    { href: 'https://film.example/search?q=film' },
+    { configureWindow(window) { window.top = {}; } },
+  ])('leaves other pages, playback and embedded frames unchanged (%j)', (options) => {
+    const page = searchPage(options);
+    expect(page.links.some(link => link.classList.contains('hw-search-result'))).toBe(false);
+    expect(page.document.documentElement.appendChild.mock.calls.some(([node]) => node.id === '__heliwatch_search_results')).toBe(false);
+  });
+});
 
 it('sends spatial frame colours on pause and reports unreadable canvas', () => {
   const clip = video({ paused: true });
