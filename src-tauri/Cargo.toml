@@ -1,6 +1,6 @@
 [package]
 name = "heliwatch"
-version = "1.0.18"
+version = "1.0.19"
 description = "HeliWatch — совместный просмотр видео с голосом и чатом (Android, Tauri v2)"
 authors = ["HeliWatch"]
 license = "MIT"

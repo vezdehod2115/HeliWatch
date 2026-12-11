@@ -2612,7 +2612,6 @@ export function RoomScreen({
                   isHost={selfHost}
                   viewOnly={false}
                   controlsOpen={windowControls}
-                  queueCount={queue.length}
                   browserAvailable={selfHost}
                   fullscreen={fullscreen}
                   onRect={handleWindowRect}
@@ -2621,7 +2620,6 @@ export function RoomScreen({
                   onTogglePlay={togglePlay}
                   playbackActions={playbackActions}
                   onSearch={enterBrowse}
-                  onQueue={() => setQueueOpen(true)}
                   quality={quality}
                   onToggleFullscreen={() => setFullscreen((value) => !value)}
                 />

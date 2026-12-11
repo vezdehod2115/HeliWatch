@@ -11,9 +11,9 @@ const playbackView = { found: true, playing: true, time: 2, duration: 20, rate: 
 const playbackActions = { onSeekTo: noop, onSeekBy: noop, onRate: noop, onInteract: noop };
 const windowProps = {
   ...playbackView, title: 'Тестовый ролик', playbackActions,
-  controlsOpen: false, queueCount: 0, browserAvailable: false,
+  controlsOpen: false, browserAvailable: false,
   onRect: noop, onTap: noop, onToggleControls: noop, onTogglePlay: noop,
-  onSearch: noop, onQueue: noop, onAddToQueue: noop, onToggleFullscreen: noop,
+  onSearch: noop, onToggleFullscreen: noop,
 };
 const initial = createQualityDialog(1, 'https://m.youtube.com/watch?v=a');
 const ready = {
@@ -54,7 +54,7 @@ describe('элементы управления локальным качест�
     const html = renderToStaticMarkup(<VideoWindow {...windowProps} controlsOpen isHost viewOnly={false} fullscreen={fullscreen} />);
     const toolbar = html.split('class="hw-playback-toolbar"')[1] ?? '';
     const labels = [...toolbar.matchAll(/<button\b[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
-    expect(labels).toEqual(['Очередь видео: 0', 'Настройки воспроизведения', fullscreen ? 'Выйти из полного экрана' : 'На весь экран']);
+    expect(labels).toEqual(['Настройки воспроизведения', fullscreen ? 'Выйти из полного экрана' : 'На весь экран']);
   });
 
   it.each([false, true])('название, настройки и полный экран видны только вместе с панелью (fullscreen=%s)', (fullscreen) => {

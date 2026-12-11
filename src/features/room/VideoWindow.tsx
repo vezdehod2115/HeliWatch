@@ -19,7 +19,6 @@ interface VideoWindowProps {
   /** Управление доступно (гость в режиме B смотрит без кнопок). */
   viewOnly: boolean;
   controlsOpen: boolean;
-  queueCount: number;
   browserAvailable: boolean;
   /** Полноэкранный просмотр: окно занимает весь экран комнаты. */
   fullscreen?: boolean;
@@ -30,7 +29,6 @@ interface VideoWindowProps {
   onTogglePlay: () => void;
   playbackActions: PlaybackControlActions;
   onSearch: () => void;
-  onQueue: () => void;
   onToggleFullscreen?: () => void;
   quality?: SiteQualityController;
 }
@@ -53,7 +51,6 @@ export function VideoWindow({
   isHost,
   viewOnly,
   controlsOpen,
-  queueCount,
   browserAvailable,
   fullscreen = false,
   onRect,
@@ -62,7 +59,6 @@ export function VideoWindow({
   onTogglePlay,
   playbackActions,
   onSearch,
-  onQueue,
   onToggleFullscreen,
   quality,
 }: VideoWindowProps) {
@@ -158,9 +154,6 @@ export function VideoWindow({
               onCloseQuality={quality?.dismiss}
               qualityContent={quality && <SiteQualityOptions controller={quality} />}
               onToggleControls={onToggleControls}
-              leadingMenu={<button type="button" className="hw-playback-tool" onClick={onQueue} aria-label={`Очередь видео: ${queueCount}`}>
-                  <Icon name="list" size={20} />{queueCount > 0 && <span>{queueCount}</span>}
-                </button>}
               menu={<>
                 {onToggleFullscreen && <button type="button" className="hw-playback-tool" onClick={onToggleFullscreen}
                   aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}>
