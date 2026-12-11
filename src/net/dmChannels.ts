@@ -60,12 +60,18 @@ export interface DmChannelsOptions {
 
 /** Все открытые каналы: Shell закрывает их по событию «приложение в фоне». */
 const active = new Set<DmChannels>();
+let foreground = true;
 
 /** Закрыть парные и инвайт-комнаты во всех экранах (уход в фон, §4.8). */
 export function closeAllDmChannels(): void {
+  setDmChannelsActive(false);
+}
+
+export function setDmChannelsActive(value: boolean): void {
+  foreground = value;
   for (const channels of active) {
-    channels.stopPair();
-    channels.stopInvite();
+    if (value) channels.resume();
+    else channels.suspend();
   }
 }
 
@@ -110,6 +116,12 @@ export class DmChannels {
   private invitePhaseValue: PairRoomPhase | 'idle' = 'idle';
   private pairUserId: string | null = null;
   private disposed = false;
+  private pairGeneration = 0;
+  private inviteGeneration = 0;
+  private pairStarting: Promise<void> | null = null;
+  private inviteStarting: Promise<void> | null = null;
+  private desiredPair: string | null = null;
+  private desiredInvite: string | null = null;
 
   constructor(options: DmChannelsOptions) {
     this.options = options;
@@ -152,17 +164,31 @@ export class DmChannels {
     return null;
   }
 
-  async startPair(friendUserId: string): Promise<void> {
+  startPair(friendUserId: string): Promise<void> {
     if (this.disposed) {
-      return;
+      return Promise.resolve();
     }
+    this.desiredPair = friendUserId;
+    if (!foreground) return Promise.resolve();
+    if (this.pairUserId === friendUserId && this.pairStarting) return this.pairStarting;
     if (this.pairUserId === friendUserId && this.pair && this.pairPhaseValue !== 'error') {
-      return;
+      return Promise.resolve();
     }
     this.stopPair();
+    this.desiredPair = friendUserId;
     this.pairUserId = friendUserId;
+    const generation = this.pairGeneration;
+    const starting = this.openPair(friendUserId, generation);
+    this.pairStarting = starting;
+    void starting.finally(() => {
+      if (generation === this.pairGeneration) this.pairStarting = null;
+    }).catch(() => undefined);
+    return starting;
+  }
+
+  private async openPair(friendUserId: string, generation: number): Promise<void> {
     const roomId = await pairRoomId(this.selfUserId, friendUserId);
-    if (this.disposed) {
+    if (this.disposed || generation !== this.pairGeneration || !foreground) {
       return;
     }
     const room = new PairRoom({
@@ -177,7 +203,9 @@ export class DmChannels {
       connect: (strategy, id) => connectTrystero(strategy, id),
       allowedUsers: [friendUserId],
       isBlocked: this.options.isBlocked,
-      onEvent: (event) => this.onPairEvent(event, 'pair'),
+      onEvent: (event) => {
+        if (generation === this.pairGeneration) this.onPairEvent(event, 'pair');
+      },
     });
     this.pair = room;
     this.setPhase('pair', 'connecting');
@@ -185,6 +213,9 @@ export class DmChannels {
   }
 
   stopPair(): void {
+    ++this.pairGeneration;
+    this.pairStarting = null;
+    this.desiredPair = null;
     const room = this.pair;
     this.pair = null;
     this.pairUserId = null;
@@ -194,26 +225,36 @@ export class DmChannels {
     this.setPhase('pair', 'idle');
   }
 
-  async startInvite(): Promise<void> {
-    if (this.disposed || this.invite) {
-      return;
-    }
-    const roomId = await inviteRoomId(this.selfUserId);
-    await this.openInvite(roomId, []);
+  startInvite(): Promise<void> {
+    return this.connectInvite(this.selfUserId);
   }
 
   /**
    * Подключиться к комнате приглашения пригласившего: ссылка знает только его
    * userId, поэтому комната производна от него.
    */
-  async joinInvite(inviterUserId: string): Promise<void> {
-    this.stopInvite();
-    const roomId = await inviteRoomId(inviterUserId);
-    await this.openInvite(roomId, [inviterUserId]);
+  joinInvite(inviterUserId: string): Promise<void> {
+    return this.connectInvite(inviterUserId);
   }
 
-  private async openInvite(roomId: string, allowedUsers: string[]): Promise<void> {
-    if (this.disposed) {
+  private connectInvite(userId: string): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (this.desiredInvite === userId && (this.invite || this.inviteStarting)) return this.inviteStarting ?? Promise.resolve();
+    this.stopInvite();
+    this.desiredInvite = userId;
+    if (!foreground) return Promise.resolve();
+    const generation = this.inviteGeneration;
+    const starting = inviteRoomId(userId).then((roomId) =>
+      this.openInvite(roomId, userId === this.selfUserId ? [] : [userId], generation));
+    this.inviteStarting = starting;
+    void starting.finally(() => {
+      if (generation === this.inviteGeneration) this.inviteStarting = null;
+    }).catch(() => undefined);
+    return starting;
+  }
+
+  private async openInvite(roomId: string, allowedUsers: string[], generation: number): Promise<void> {
+    if (this.disposed || generation !== this.inviteGeneration || !foreground) {
       return;
     }
     const room = new PairRoom({
@@ -228,7 +269,9 @@ export class DmChannels {
       connect: (strategy, id) => connectTrystero(strategy, id),
       allowedUsers,
       isBlocked: this.options.isBlocked,
-      onEvent: (event) => this.onPairEvent(event, 'invite'),
+      onEvent: (event) => {
+        if (generation === this.inviteGeneration) this.onPairEvent(event, 'invite');
+      },
     });
     this.invite = room;
     this.setPhase('invite', 'connecting');
@@ -236,6 +279,9 @@ export class DmChannels {
   }
 
   stopInvite(): void {
+    ++this.inviteGeneration;
+    this.inviteStarting = null;
+    this.desiredInvite = null;
     const room = this.invite;
     this.invite = null;
     if (room) {
@@ -249,6 +295,20 @@ export class DmChannels {
     active.delete(this);
     this.stopPair();
     this.stopInvite();
+  }
+
+  suspend(): void {
+    const pair = this.desiredPair, invite = this.desiredInvite;
+    this.stopPair();
+    this.stopInvite();
+    this.desiredPair = pair;
+    this.desiredInvite = invite;
+  }
+
+  resume(): void {
+    if (this.disposed) return;
+    if (this.desiredPair) void this.startPair(this.desiredPair).catch(() => undefined);
+    if (this.desiredInvite) void this.connectInvite(this.desiredInvite).catch(() => undefined);
   }
 
   /**

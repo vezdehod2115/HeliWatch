@@ -82,6 +82,7 @@ class LocalNetwork {
   readonly publications: Publication[] = [];
   eose = true;
   forwards: (publication: Publication, target: LocalSocket) => boolean = () => true;
+  accepts: (publication: Publication) => boolean = () => true;
   private waiting: Array<{ count: number; resolve: () => void }> = [];
 
   constructor() {
@@ -108,7 +109,9 @@ class LocalNetwork {
   publish(publication: Publication): void {
     this.publications.push(publication);
     const { socket, event } = publication;
-    queueMicrotask(() => socket.deliver(['OK', event.id, true, '']));
+    const accepted = this.accepts(publication);
+    queueMicrotask(() => socket.deliver(['OK', event.id, accepted, accepted ? '' : 'rate-limited']));
+    if (!accepted) return;
     const targets = this.sockets.filter((target) => {
       const filter = target.request?.filter;
       return target !== socket && target.readyState === 1 && target.url === socket.url && filter &&
@@ -363,6 +366,26 @@ describe('релейная комната: живые Nostr-подписки и 
     expect(listeners[0]).toHaveBeenCalledExactlyOnceWith(chat, a.selfId);
     await vi.advanceTimersByTimeAsync(9_000);
     for (const listener of listeners) expect(listener).toHaveBeenCalledWith(photo, a.selfId);
+  });
+
+  it.each(['silent', 'reject'] as const)('доставляет фото по запасному реле при сбое основного (%s) без ожидания 21 с', async (failure) => {
+    const a = await connect(), b = await connect();
+    await vi.advanceTimersByTimeAsync(15_500);
+    a.setRelayMediaPeer?.(b.selfId, true);
+    b.setRelayMediaPeer?.(a.selfId, true);
+    const received = vi.fn();
+    b.onMessage = received;
+    const primary = ({ socket, event }: Publication) => socket.url === RELAYS[0] && event.tags[1]?.[0] === 'p';
+    if (failure === 'silent') network.forwards = (publication) => !primary(publication);
+    else network.accepts = (publication) => !primary(publication);
+    const photo = { t: 'relay-image', d: 'a'.repeat(60_000) };
+    expect(a.sendBulk?.(photo, b.selfId, () => true)).toBe(true);
+    const chat = { t: 'chat', text: 'сразу' };
+    a.send(chat, b.selfId);
+    await settle();
+    expect(received).toHaveBeenCalledWith(chat, a.selfId);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(received.mock.calls.filter(([value]) => value.t === 'relay-image')).toEqual([[photo, a.selfId]]);
   });
 
   it('передаёт один голосовой пакет на реле и сменой ключа исключает удалённого слушателя', async () => {

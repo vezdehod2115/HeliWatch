@@ -14,6 +14,7 @@ export interface ChatTransfer {
   /** Сколько байт передано/получено. */
   progress: number;
   total: number;
+  phase?: 'preparing' | 'sending';
   name?: string;
 }
 

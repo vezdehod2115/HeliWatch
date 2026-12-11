@@ -81,34 +81,26 @@ function canvasToBytes(canvas: HTMLCanvasElement, mime: ImageMime, quality: numb
  * Сжать выбранное фото. В комнате через реле используем более строгий размер,
  * чтобы вложение успевало пройти через небольшие WSS-события и не задерживало чат.
  */
-export async function prepareImage(file: File, maxBytes = IMAGE_MAX_BYTES): Promise<PreparedImage> {
+export function validateImageFile(file: File): void {
   if (!file.type.startsWith('image/')) {
     throw new Error('Это не изображение');
   }
   if (file.size > 24 * 1024 * 1024) {
     throw new Error('Файл больше 24 МБ — выберите фото поменьше');
   }
+}
+
+export async function prepareImage(file: File, maxBytes = IMAGE_MAX_BYTES): Promise<PreparedImage> {
+  validateImageFile(file);
   const bitmap = await loadBitmap(file);
-  const attempts = maxBytes < IMAGE_MAX_BYTES
-    ? [
-        { side: 896, quality: 0.75 },
-        { side: 720, quality: 0.7 },
-        { side: 640, quality: 0.64 },
-        { side: 480, quality: 0.58 },
-        { side: 320, quality: 0.5 },
-        { side: 192, quality: 0.42 },
-      ]
-    : [
-        { side: IMAGE_MAX_SIDE, quality: IMAGE_QUALITY },
-        { side: IMAGE_MAX_SIDE, quality: 0.7 },
-        { side: 960, quality: 0.65 },
-        { side: 720, quality: 0.6 },
-      ];
+  const relay = maxBytes < IMAGE_MAX_BYTES;
+  let side = relay ? 896 : IMAGE_MAX_SIDE;
+  let quality = relay ? 0.75 : IMAGE_QUALITY;
 
   try {
-    for (const attempt of attempts) {
-      const size = scaleTo(bitmap.width, bitmap.height, attempt.side);
-      const canvas = document.createElement('canvas');
+    const canvas = document.createElement('canvas');
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const size = scaleTo(bitmap.width, bitmap.height, side);
       canvas.width = size.w;
       canvas.height = size.h;
       const context = canvas.getContext('2d');
@@ -117,7 +109,7 @@ export async function prepareImage(file: File, maxBytes = IMAGE_MAX_BYTES): Prom
       }
       context.imageSmoothingQuality = 'high';
       context.drawImage(bitmap as unknown as CanvasImageSource, 0, 0, size.w, size.h);
-      const blob = await canvasToBytes(canvas, 'image/jpeg', attempt.quality);
+      const blob = await canvasToBytes(canvas, 'image/jpeg', quality);
       if (blob.size <= maxBytes) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         return {
@@ -128,6 +120,10 @@ export async function prepareImage(file: File, maxBytes = IMAGE_MAX_BYTES): Prom
           previewUrl: URL.createObjectURL(blob),
         };
       }
+      // Estimate the next dimensions from actual encoded size instead of
+      // redrawing/encoding a fixed sequence of almost-identical large canvases.
+      side = Math.max(128, Math.floor(Math.max(size.w, size.h) * Math.min(0.85, Math.sqrt(maxBytes / blob.size) * 0.9)));
+      quality = Math.max(0.42, quality - 0.07);
     }
   } finally {
     bitmap.close?.();

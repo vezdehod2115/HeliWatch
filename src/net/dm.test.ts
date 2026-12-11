@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   countOutbox: vi.fn(), enqueueOutbox: vi.fn(), listOutboxForPeer: vi.fn(), markOutboxDelivered: vi.fn(),
   markOutboxDeliveredByMessageId: vi.fn(), markOutboxSent: vi.fn(), deleteOutbox: vi.fn(),
   readSetting: vi.fn(), readSettingsByPrefix: vi.fn(), writeSetting: vi.fn(),
+  persistOutgoing: vi.fn(),
 }));
 
 vi.mock('../db/repo/dm', () => ({
@@ -18,8 +19,9 @@ vi.mock('../db/repo/outbox', () => ({
   markOutboxSent: db.markOutboxSent, deleteOutbox: db.deleteOutbox,
 }));
 vi.mock('../db/repo/settings', () => ({ SETTINGS_KEYS: { friendPending: 'friend.pending', dmReadPrefix: 'dm.read.' }, readSetting: db.readSetting, readSettingsByPrefix: db.readSettingsByPrefix, writeSetting: db.writeSetting }));
+vi.mock('../db/repo/dmOutgoing', () => ({ persistOutgoing: db.persistOutgoing }));
 
-import { flushOutboxToPeer, handleDmEvent, sendFriendAccept, sendFriendRemove, sendFriendRequest } from './dm';
+import { flushOutboxToPeer, handleDmEvent, sendDmText, sendDmImageMessage, queueSignedToPeer, sendFriendAccept, sendFriendRemove, sendFriendRequest } from './dm';
 
 const eventCard = { name: 'Боря', color: '#8ab4ff' };
 const friendRequest = {
@@ -44,9 +46,60 @@ beforeEach(() => {
   db.readSetting.mockResolvedValue([]);
   db.writeSetting.mockResolvedValue(true);
   db.deleteOutbox.mockResolvedValue(true);
+  db.persistOutgoing.mockImplementation(async (envelope, toUserId, changes) => {
+    if (!await db.enqueueOutbox({ id: envelope.id, toUserId, payload: envelope, sig: envelope.sig })) return false;
+    for (const id of changes.obsoleteIds ?? []) await db.deleteOutbox(id);
+    return true;
+  });
+  db.enqueueOutbox.mockResolvedValue(true);
 });
 
 describe('личные сообщения: взаимное подтверждение дружбы и отложенное удаление', () => {
+  it.each(['dm', 'friend-request', 'friend-accepted', 'friend-removed', 'dm-outbox'] as const)(
+    'игнорирует %s заблокированного друга без записи, уведомления и ack', async (type) => {
+      db.getFriend.mockResolvedValue({ blocked: true, displayName: 'Боря' });
+      const ctx = context();
+      const payload = { msgId: 'message123456', kind: 'text' as const, text: 'Привет', ts: 1 };
+      const envelope = { ...friendRequest, t: 'dm-message', from: 'peer-user', d: payload };
+      await handleDmEvent({ type, from: 'peer-user', payload, envelope, card: eventCard,
+        messages: [envelope] } as Parameters<typeof handleDmEvent>[0], ctx);
+      expect(db.addIncomingDm).not.toHaveBeenCalled();
+      expect(db.writeSetting).not.toHaveBeenCalled();
+      expect(db.upsertFriend).not.toHaveBeenCalled();
+      expect(db.removeFriend).not.toHaveBeenCalled();
+      expect(ctx.transport.sendJson).not.toHaveBeenCalled();
+      expect(ctx.notify).not.toHaveBeenCalled();
+    });
+
+  it('проверяет блокировку заново в существующем канале и после разблокировки', async () => {
+    const ctx = context();
+    db.addIncomingDm.mockResolvedValue(true);
+    const payload = { msgId: 'message123456', kind: 'text' as const, text: 'Привет', ts: 1 };
+    const event = { type: 'dm' as const, from: 'peer-user', payload, envelope: friendRequest };
+    db.getFriend.mockResolvedValue({ blocked: true });
+    await handleDmEvent(event, ctx);
+    expect(db.addIncomingDm).not.toHaveBeenCalled();
+    db.getFriend.mockResolvedValue({ blocked: false, displayName: 'Боря' });
+    await handleDmEvent(event, ctx);
+    expect(db.addIncomingDm).toHaveBeenCalledTimes(1);
+    expect(ctx.transport.sendJson).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['text', 'image', 'request', 'accept', 'queue'] as const)('не сообщает успех %s при отказе транзакции', async (kind) => {
+    db.persistOutgoing.mockResolvedValue(false);
+    const ctx = context();
+    ctx.transport.createSigned.mockResolvedValue(friendRequest);
+    const result = kind === 'text' ? await sendDmText(ctx, 'peer-user', 'Черновик')
+      : kind === 'image' ? await sendDmImageMessage(ctx, 'peer-user', 'image-1', 'photo.jpg')
+      : kind === 'request' ? await sendFriendRequest(ctx, 'peer-user')
+      : kind === 'accept' ? await sendFriendAccept(ctx, 'peer-user', eventCard)
+      : await queueSignedToPeer(ctx, 'friend-request', {}, 'peer-user');
+    expect(result).toBeFalsy();
+    expect(ctx.transport.sendEnvelope).not.toHaveBeenCalled();
+    expect(db.setDmStatus).not.toHaveBeenCalled();
+    expect(db.upsertFriend).not.toHaveBeenCalled();
+  });
+
   it('игнорирует friend-accept без друга или исходящей заявки', async () => {
     await handleDmEvent({ type: 'friend-accepted', from: 'peer-user', card: eventCard }, context());
     expect(db.upsertFriend).not.toHaveBeenCalled();
@@ -92,16 +145,19 @@ describe('личные сообщения: взаимное подтвержде
       { id: 'message', payloadJson: JSON.stringify({ ...friendRequest, t: 'dm-message' }) },
     ]);
     db.deleteOutbox.mockResolvedValue(true);
-    await sendFriendRemove(context(), 'peer-user');
+    const ctx = context();
+    ctx.transport.createSigned.mockResolvedValue({ ...friendRequest, t: 'friend-remove' });
+    await sendFriendRemove(ctx, 'peer-user');
     expect(db.deleteOutbox.mock.calls).toEqual([['request'], ['accept']]);
   });
 
-  it('не отправляет новую заявку, если старое удаление не удалось отменить', async () => {
+  it('не отправляет новую заявку, если транзакция отмены старого удаления отклонена', async () => {
     db.listOutboxForPeer.mockResolvedValue([{ id: 'remove', payloadJson: JSON.stringify({ ...friendRequest, t: 'friend-remove' }) }]);
-    db.deleteOutbox.mockResolvedValue(false);
+    db.persistOutgoing.mockResolvedValue(false);
     const ctx = context();
-    await expect(sendFriendRequest(ctx, 'peer-user')).rejects.toThrow('Не удалось отменить');
-    expect(ctx.transport.createSigned).not.toHaveBeenCalled();
+    ctx.transport.createSigned.mockResolvedValue(friendRequest);
+    expect(await sendFriendRequest(ctx, 'peer-user')).toBe(false);
+    expect(ctx.transport.sendEnvelope).not.toHaveBeenCalled();
   });
 
   it('помечает отправленной только корректную запись после отфильтрованных', async () => {

@@ -13,7 +13,7 @@ import { Icon } from '../../app/icons';
 import { formatClock, relativeTime } from '../../app/time';
 import type { LocalProfile } from '../../db/repo/identity';
 import { attachDmImage, type DmMessage } from '../../db/repo/dm';
-import { mediaImageUrl, saveMediaImage } from '../../db/repo/media';
+import { saveMediaImage } from '../../db/repo/media';
 import type { Identity } from '../../net/identity';
 import { DmChannels, type PairImageEvent } from '../../net/dmChannels';
 import { markConversationRead, rememberIncomingDmImage } from '../../net/dm';
@@ -54,7 +54,6 @@ export function DmScreen({
   const openPeer = useDmStore((state) => state.openPeer);
   const closePeer = useDmStore((state) => state.closePeer);
   const reloadActive = useDmStore((state) => state.reloadActive);
-  const setImageUrl = useDmStore((state) => state.setImageUrl);
   const setTransfer = useDmStore((state) => state.setTransfer);
   const clearTransfer = useDmStore((state) => state.clearTransfer);
 
@@ -74,6 +73,7 @@ export function DmScreen({
   const photoInput = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const activePeerRef = useRef<string | null>(null);
+  const sending = useRef(false);
   activePeerRef.current = activePeer;
 
   const friendOf = (userId: string) => friends.find((item) => item.userId === userId);
@@ -85,6 +85,7 @@ export function DmScreen({
       identity,
       profile,
       notify,
+      isBlocked: (userId) => useFriendsStore.getState().blockedIds.includes(userId),
       onChange: () => {
         void reloadActive();
         void loadPeers();
@@ -111,6 +112,7 @@ export function DmScreen({
     return () => {
       channels.dispose();
       channelsRef.current = null;
+      useDmStore.getState().closePeer();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity.userId]);
@@ -142,15 +144,11 @@ export function DmScreen({
       }
       rememberIncomingDmImage(event.id, saved.path);
       await attachDmImage(event.id, saved.path);
-      const url = await mediaImageUrl(saved.path);
-      if (url) {
-        setImageUrl(saved.path, url);
-      }
       await reloadActive();
       await loadPeers();
       await refreshFriends();
     },
-    [clearTransfer, loadPeers, notify, refreshFriends, reloadActive, setImageUrl, setTransfer],
+    [clearTransfer, loadPeers, notify, refreshFriends, reloadActive, setTransfer],
   );
 
   const openConversation = useCallback(
@@ -159,11 +157,6 @@ export function DmScreen({
       await openPeer(peerUserId);
       await markConversationRead(peerUserId);
       await refreshFriends();
-      const channels = channelsRef.current;
-      if (channels && pairRoomEnabled) {
-        await channels.startPair(peerUserId);
-        setPairOnline(channels.pairOnline);
-      }
     },
     [openPeer, pairRoomEnabled, refreshFriends],
   );
@@ -222,16 +215,24 @@ export function DmScreen({
     const peer = activePeer;
     const channels = channelsRef.current;
     const text = draft.trim();
-    if (!peer || !channels || !text) {
+    if (!peer || !channels || !text || sending.current) {
       return;
     }
-    setDraft('');
-    const id = await channels.sendText(peer, text);
+    let id: string | null = null;
+    sending.current = true;
+    try {
+      id = await channels.sendText(peer, text);
+    } catch {
+      // Preserve the draft when persistence or signing fails.
+    } finally {
+      sending.current = false;
+    }
+    if (useDmStore.getState().activePeer !== peer) return;
     if (!id) {
-      setDraft(text);
       setError('Не удалось отправить сообщение');
       return;
     }
+    if (useDmStore.getState().draft === draft) setDraft('');
     setError(null);
     await reloadActive();
     await loadPeers();
@@ -252,8 +253,10 @@ export function DmScreen({
       return;
     }
     setPhotoBusy(true);
+    let previewUrl: string | undefined;
     try {
       const prepared = await prepareImage(file);
+      previewUrl = prepared.previewUrl;
       const saved = await saveMediaImage(prepared.bytes, prepared.mime, prepared.w, prepared.h);
       const id = await channels.sendPhoto(
         peer,
@@ -269,15 +272,16 @@ export function DmScreen({
         },
       );
       clearTransfer(`out-${peer}`);
-      URL.revokeObjectURL(prepared.previewUrl);
       if (!id) {
-        notify('Фото не отправлено — друг отключился');
+        notify('Не удалось отправить или сохранить фото');
       }
       await reloadActive();
       await loadPeers();
     } catch (caught) {
       notify(caught instanceof Error ? caught.message : 'Не удалось подготовить фото');
     } finally {
+      clearTransfer(`out-${peer}`);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPhotoBusy(false);
     }
   };

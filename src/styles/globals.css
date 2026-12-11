@@ -1630,6 +1630,14 @@
   overflow: hidden;
 }
 
+.hw-msgphoto-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--color-hw-dim);
+}
+
 .hw-bubble--photo .hw-msgimage {
   border-radius: inherit;
 }

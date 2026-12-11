@@ -120,6 +120,15 @@ function MessageBubble({
             <span style={{ width: `${progressPercent(transfer)}%` }} />
           </span>
         )}
+        {mine && message.kind === 'image' && imageUrl && (transfer || message.failed) && (
+          <span className="hw-msgphoto-status" role="status">
+            <span>{message.failed ? (message.text === 'Отменено' ? 'Отменено' : 'Фото не отправлено')
+              : transfer?.phase === 'preparing' ? 'Подготовка фото…' : 'Отправка…'}</span>
+            <button type="button" className="hw-linkbtn" onClick={() => message.failed ? onRetry(message.id) : onCancelTransfer(message.id)}>
+              {message.failed ? 'Повторить' : 'Отмена'}
+            </button>
+          </span>
+        )}
       </div>
     </div>
   );

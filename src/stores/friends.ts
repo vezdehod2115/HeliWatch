@@ -15,6 +15,7 @@ export type FriendsStatus = 'idle' | 'loading' | 'ready';
 export interface FriendsState {
   status: FriendsStatus;
   friends: Friend[];
+  blockedIds: string[];
   requests: PendingFriendRequest[];
   /** Исходящие заявки и сообщения, ждущие встречи. */
   outgoing: number;
@@ -28,6 +29,7 @@ export interface FriendsState {
 export const useFriendsStore = create<FriendsState>((set, get) => ({
   status: 'idle',
   friends: [],
+  blockedIds: [],
   requests: [],
   outgoing: 0,
   unread: {},
@@ -46,14 +48,14 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
   refresh: async () => {
     try {
       const [friends, requests, outgoing, marks] = await Promise.all([
-        listFriends(),
+        listFriends(true),
         readFriendRequests(),
         countOutbox(),
         readDmReadMarks(),
       ]);
       const unread = await countUnread(marks);
       const unreadTotal = Object.values(unread).reduce((sum, value) => sum + value, 0);
-      set({ friends, requests, outgoing, unread, unreadTotal, error: null });
+      set({ friends, blockedIds: friends.filter((friend) => friend.blocked).map((friend) => friend.userId), requests, outgoing, unread, unreadTotal, error: null });
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : 'Не удалось прочитать друзей',

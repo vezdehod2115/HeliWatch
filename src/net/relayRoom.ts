@@ -79,7 +79,7 @@ interface RelayLink {
   input: Budget;
   writesOk: boolean;
   writeRetryAt: number;
-  publications: Map<string, number>;
+  publications: Map<string, { expiresAt: number; onReject?: () => void }>;
 }
 
 interface Peer {
@@ -296,7 +296,7 @@ class RelayRoom implements Channel {
     if (!frames || this.bulkOutbox.length + frames.length > MAX_BULK_OUTBOX) return false;
     const current = () => this.mediaPeers.has(to) && isPending();
     for (const text of frames) {
-      this.bulkOutbox.push({ peer, text, backup: false, expiresAt: now + BULK_OUTBOX_TTL, isPending: current });
+      this.bulkOutbox.push({ peer, text, backup: true, expiresAt: now + BULK_OUTBOX_TTL, isPending: current });
     }
     this.flushOutbox(now);
     return true;
@@ -424,8 +424,8 @@ class RelayRoom implements Channel {
     return finalizeEvent({ kind: KIND, created_at: createdAt, tags, content }, this.secret);
   }
 
-  private publish(link: RelayLink, event: NostrEvent, wire: string, now: number): boolean {
-    remember(link.publications, event.id, now + DEDUPE_TTL, 64);
+  private publish(link: RelayLink, event: NostrEvent, wire: string, now: number, onReject?: () => void): boolean {
+    remember(link.publications, event.id, { expiresAt: now + DEDUPE_TTL, onReject }, 64);
     if (this.write(link, wire)) return true;
     link.publications.delete(event.id);
     return false;
@@ -452,9 +452,15 @@ class RelayRoom implements Channel {
     const [type, subOrId, value] = message;
     const now = Date.now();
     if (type === 'OK') {
-      if (typeof subOrId === 'string' && typeof value === 'boolean' && link.publications.delete(subOrId)) {
+      const publication = typeof subOrId === 'string' ? link.publications.get(subOrId) : undefined;
+      if (publication && typeof value === 'boolean') {
+        link.publications.delete(subOrId);
         link.writesOk = value;
         link.writeRetryAt = value ? 0 : now + 10_000;
+        if (!value) {
+          publication.onReject?.();
+          this.flushOutbox(now);
+        }
       }
       return;
     }
@@ -726,6 +732,10 @@ class RelayRoom implements Channel {
       const routes = this.links.filter((link) => this.hasRoute(peer, link, now));
       routes.sort((a, b) => Number(b.writesOk) - Number(a.writesOk));
       if (!routes.length) { i++; continue; }
+      const copies = frame.backup ? Math.min(2, routes.length) : 1;
+      // Keep both copies in this budget window. Removing a fragment after only
+      // socket.send loses it when that relay accepts writes but drops delivery.
+      if (this.output.tokens < minimum + copies - 1 || (extra && extra.tokens < copies)) break;
       const content = nip44.encrypt(frame.text, peer.key);
       const event = this.sign(content, [['t', this.roomTag], ['p', peer.id]], Math.floor(now / 1000));
       const wire = JSON.stringify(['EVENT', event]);
@@ -736,7 +746,12 @@ class RelayRoom implements Channel {
         attempts++;
         this.output.tokens--;
         if (extra) extra.tokens--;
-        sent = this.publish(link, event, wire, now) || sent;
+        sent = this.publish(link, event, wire, now, () => {
+          const queue = extra ? this.bulkOutbox : this.outbox;
+          if (!this.closed && frame.expiresAt > Date.now() && (frame.isPending?.() ?? true) &&
+              this.peers.get(peer.id) === peer && peer.expiresAt > Date.now() &&
+              queue.length < (extra ? MAX_BULK_OUTBOX : MAX_OUTBOX) && !queue.includes(frame)) queue.push(frame);
+        }) || sent;
       }
       if (sent) frames.splice(i, 1);
       else i++;
@@ -751,7 +766,7 @@ class RelayRoom implements Channel {
         if (!link.socket) this.open(link, now);
         else if (link.readyAt === null) this.retry(link, now);
       }
-      for (const [id, expires] of link.publications) if (expires <= now) link.publications.delete(id);
+      for (const [id, publication] of link.publications) if (publication.expiresAt <= now) link.publications.delete(id);
     }
     if (now >= this.nextPresenceAt) {
       this.nextPresenceAt = now + PRESENCE_INTERVAL;

@@ -1056,9 +1056,11 @@ export class RoomClient {
       scope?: ImageScope;
       /** peerId получателя; без него — всем пирам. */
       to?: string;
+      /** Reuse the local message reserved while the photo is being prepared. */
+      id?: string;
     } = {},
   ): { id: string; cancel: () => void; done: Promise<SendImageResult> } {
-    const id = createUlid(this.now());
+    const id = handlers.id ?? createUlid(this.now());
     if (!this.canPublish()) return this.rejectImage(id, 'Комната не готова');
     if (this.relayRoom) return this.sendRelayImage(id, input, handlers);
     const directRecipients = [...this.peers.values()].filter(

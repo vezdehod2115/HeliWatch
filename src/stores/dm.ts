@@ -53,6 +53,12 @@ export interface DmState {
   clearTransfer: (id: string) => void;
 }
 
+let conversationRequest = 0;
+let imageRequest = 0;
+function releaseImages(images: Record<string, string>): void {
+  for (const url of new Set(Object.values(images))) URL.revokeObjectURL(url);
+}
+
 export const useDmStore = create<DmState>((set, get) => ({
   status: 'idle',
   peers: [],
@@ -86,7 +92,10 @@ export const useDmStore = create<DmState>((set, get) => ({
   },
 
   openPeer: async (peerUserId) => {
-    set({ activePeer: peerUserId, messages: [], draft: '' });
+    ++conversationRequest;
+    ++imageRequest;
+    releaseImages(get().images);
+    set({ activePeer: peerUserId, messages: [], images: {}, transfers: {}, draft: '' });
     await get().reloadActive();
   },
 
@@ -95,10 +104,14 @@ export const useDmStore = create<DmState>((set, get) => ({
     if (!peer) {
       return;
     }
+    const request = ++conversationRequest;
+    const current = () => request === conversationRequest && get().activePeer === peer;
     const messages = await listConversation(peer);
+    if (!current()) return;
     set({ messages });
     await get().resolveImages();
     const last = await listLastMessages();
+    if (!current()) return;
     set((state) => ({
       peers: state.peers.map((item) =>
         item.peerUserId === peer
@@ -108,7 +121,12 @@ export const useDmStore = create<DmState>((set, get) => ({
     }));
   },
 
-  closePeer: () => set({ activePeer: null, messages: [], draft: '' }),
+  closePeer: () => {
+    ++conversationRequest;
+    ++imageRequest;
+    releaseImages(get().images);
+    set({ activePeer: null, messages: [], images: {}, transfers: {}, draft: '' });
+  },
 
   setDraft: (draft) => set({ draft: draft.slice(0, 4000) }),
 
@@ -121,14 +139,25 @@ export const useDmStore = create<DmState>((set, get) => ({
     }));
   },
 
-  setImageUrl: (id, url) => set((state) => ({ images: { ...state.images, [id]: url } })),
+  setImageUrl: (id, url) => {
+    const old = get().images[id];
+    if (old && old !== url) URL.revokeObjectURL(old);
+    set((state) => ({ images: { ...state.images, [id]: url } }));
+  },
 
   /** Подтянуть из кэша все фото открытого диалога, которых нет в памяти. */
   resolveImages: async () => {
     const messages = get().messages;
-    const images = get().images;
-    const next = { ...images };
-    let changed = false;
+    const peer = get().activePeer;
+    const request = ++imageRequest;
+    const current = () => imageRequest === request && get().activePeer === peer && get().messages === messages;
+    const paths = new Set(messages.filter((m) => m.kind === 'image' && m.imagePath).map((m) => m.imagePath!));
+    const next: Record<string, string> = {};
+    for (const [path, url] of Object.entries(get().images)) {
+      if (paths.has(path)) next[path] = url;
+      else URL.revokeObjectURL(url);
+    }
+    set({ images: next });
     for (const message of messages) {
       if (message.kind !== 'image' || !message.imagePath) {
         continue;
@@ -137,14 +166,15 @@ export const useDmStore = create<DmState>((set, get) => ({
       if (next[key]) {
         continue;
       }
-      const url = await mediaImageUrl(message.imagePath);
+      const url = await mediaImageUrl(message.imagePath, { owned: true });
+      if (!current()) {
+        if (url) URL.revokeObjectURL(url);
+        return;
+      }
       if (url) {
         next[key] = url;
-        changed = true;
+        set((state) => ({ images: { ...state.images, [key]: url } }));
       }
-    }
-    if (changed) {
-      set({ images: next });
     }
   },
 

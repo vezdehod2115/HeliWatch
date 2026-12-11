@@ -41,7 +41,8 @@ import { FullscreenChatNotice } from '../chat/FullscreenChatNotice';
 import { FloatingReactions } from '../chat/Reactions';
 import { ImageViewer } from '../chat/ImageViewer';
 import { RemoteAudio } from '../voice/RemoteAudio';
-import { imageUrlFromBytes, prepareImage, type PreparedImage } from '../chat/imagePrep';
+import { imageUrlFromBytes, type PreparedImage } from '../chat/imagePrep';
+import { startChatPhoto } from '../chat/outgoingPhoto';
 import type { SiteController } from '../site/useSiteController';
 import { useSiteQuality } from '../site/quality/useSiteQuality';
 import {
@@ -280,6 +281,8 @@ export function RoomScreen({
   const duckingRef = useRef<DuckingController | null>(null);
   const memberNameRef = useRef<(peerId: string) => string>(() => 'Друг');
   const preparedRef = useRef(new Map<string, PreparedImage>());
+  const preparingPhotos = useRef(new Map<string, () => void>());
+  const photoSources = useRef(new Map<string, File>());
   const viewerRef = useRef<string | null>(null);
   const typingTimer = useRef<number | null>(null);
   const sessionStarted = useRef(false);
@@ -625,7 +628,7 @@ export function RoomScreen({
   );
 
   /** Отправка фото: прогресс, отмена и повтор живут в ChatPanel. */
-  const sendPreparedImage = useCallback((prepared: PreparedImage) => {
+  const sendPreparedImage = useCallback((prepared: PreparedImage, reservedId?: string) => {
     const client = clientRef.current;
     const store = useChatStore.getState();
     if (!client) {
@@ -635,6 +638,7 @@ export function RoomScreen({
     const handle = client.sendImage(
       { bytes: prepared.bytes, mime: prepared.mime, w: prepared.w, h: prepared.h },
       {
+        id: reservedId,
         onProgress: (sent, total) => {
           if (!imageId) {
             return;
@@ -662,11 +666,13 @@ export function RoomScreen({
       self: true,
       pending: true,
     });
+    store.updateMessage(imageId, { pending: true, failed: false, text: undefined });
     store.setTransfer({
       id: imageId,
       direction: 'out',
       progress: 0,
       total: prepared.bytes.byteLength,
+      phase: 'sending',
     });
     void handle.done.then((result) => {
       if (clientRef.current !== client) return;
@@ -689,36 +695,50 @@ export function RoomScreen({
   }, [identity.userId, profile.displayName, profile.nameColor]);
 
   const onPhoto = useCallback(
-    (file: File) => {
+    (file: File, reservedId?: string) => {
       const client = clientRef.current;
-      void prepareImage(file, relayRoom ? RELAY_IMAGE_MAX_BYTES : undefined)
-        .then((prepared) => {
-          if (!client || clientRef.current !== client) URL.revokeObjectURL(prepared.previewUrl);
-          else sendPreparedImage(prepared);
-        })
-        .catch((error: unknown) => {
-          if (clientRef.current !== client) return;
-          notifyRef.current(
-            error instanceof Error ? error.message : 'Не удалось подготовить фото',
-          );
+      if (!client) return;
+      try {
+        const preparation = startChatPhoto({ file, id: reservedId,
+          author: { userId: identity.userId, name: profile.displayName, color: profile.nameColor },
+          maxBytes: relayRoom ? RELAY_IMAGE_MAX_BYTES : undefined,
+          isCurrent: () => clientRef.current === client,
+          send: (prepared, id) => {
+            photoSources.current.delete(id);
+            sendPreparedImage(prepared, id);
+          }, notify: (message) => notifyRef.current(message),
         });
+        photoSources.current.set(preparation.id, file);
+        preparingPhotos.current.set(preparation.id, preparation.cancel);
+        void preparation.done.finally(() => {
+          if (preparingPhotos.current.get(preparation.id) === preparation.cancel) preparingPhotos.current.delete(preparation.id);
+        });
+      } catch (error) {
+        notifyRef.current(error instanceof Error ? error.message : 'Не удалось подготовить фото');
+      }
     },
-    [relayRoom, sendPreparedImage],
+    [relayRoom, sendPreparedImage, identity.userId, profile.displayName, profile.nameColor],
   );
 
   const onRetryImage = useCallback(
     (messageId: string) => {
       const prepared = preparedRef.current.get(messageId);
       if (prepared) {
-        sendPreparedImage(prepared);
+        sendPreparedImage(prepared, messageId);
+        return;
+      }
+      const source = photoSources.current.get(messageId);
+      if (source) {
+        onPhoto(source, messageId);
         return;
       }
       notifyRef.current('Выберите фото заново');
     },
-    [sendPreparedImage],
+    [sendPreparedImage, onPhoto],
   );
 
   const onCancelTransfer = useCallback((imageId: string) => {
+    preparingPhotos.current.get(imageId)?.();
     clientRef.current?.cancelImage(imageId);
   }, []);
 
@@ -1889,6 +1909,9 @@ export function RoomScreen({
         URL.revokeObjectURL(prepared.previewUrl);
       }
       preparedRef.current.clear();
+      for (const cancel of preparingPhotos.current.values()) cancel();
+      preparingPhotos.current.clear();
+      photoSources.current.clear();
     },
     [],
   );

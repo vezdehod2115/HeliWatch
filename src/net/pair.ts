@@ -153,6 +153,7 @@ export class PairRoom {
       onProgress: (info) => this.emit({ type: 'image-progress', info }),
       onComplete: (image) => {
         const peer = this.peers.get(image.fromPeer);
+        if (!peer?.userId || this.blocked(peer.userId)) return;
         this.emit({
           type: 'image',
           id: image.id,
@@ -374,6 +375,8 @@ export class PairRoom {
       void this.handleMessage(data, peerId);
     };
     channel.onBlobMessage = (data, peerId) => {
+      const peer = this.peers.get(peerId);
+      if (!peer?.userId || this.blocked(peer.userId)) return;
       this.images.frame(peerId, data);
     };
   }
@@ -463,7 +466,7 @@ export class PairRoom {
       await this.handleHelloAck(envelope as Envelope<DmHelloAckPayload>, peer);
       return;
     }
-    if (!peer?.verified || !peer.userId || envelope.from !== peer.userId) {
+    if (!peer?.verified || !peer.userId || envelope.from !== peer.userId || this.blocked(peer.userId)) {
       return;
     }
 

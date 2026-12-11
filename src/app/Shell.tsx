@@ -16,7 +16,7 @@ import { touchRecentRoom } from '../db/repo/rooms';
 import { closeStaleSessions } from '../db/repo/stats';
 import { pruneOutbox } from '../db/repo/outbox';
 import { generateRelayRoomCode, generateRoomCode, type RoomMode, type RoomRole } from '../net/protocol';
-import { closeAllDmChannels } from '../net/dmChannels';
+import { setDmChannelsActive } from '../net/dmChannels';
 import { useProfileStore } from '../stores/profile';
 import { useFriendsStore } from '../stores/friends';
 import { useDmStore } from '../stores/dm';
@@ -152,12 +152,12 @@ export function Shell() {
     }
   }, [notice, notify]);
 
-  // Приложение ушло в фон: парные и инвайт-комнаты закрываются (§4.8).
+  // Фон закрывает парные и инвайт-комнаты; возврат возобновляет нужные каналы.
   useEffect(
     () =>
       site.onEvent((event) => {
-        if (event.t === 'app-state' && event.active === false) {
-          closeAllDmChannels();
+        if (event.t === 'app-state' && typeof event.active === 'boolean') {
+          setDmChannelsActive(event.active);
         }
       }),
     [site],

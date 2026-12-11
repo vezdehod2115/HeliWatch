@@ -67,7 +67,7 @@ export function FriendsScreen({
       onChange: () => {
         void refresh();
       },
-      isBlocked: () => false,
+      isBlocked: (userId) => useFriendsStore.getState().blockedIds.includes(userId),
     });
     channelsRef.current = channels;
     void channels.startInvite();
@@ -177,14 +177,22 @@ export function FriendsScreen({
     if (!channels) {
       return;
     }
-    await channels.removeFriend(userId);
+    try {
+      await channels.removeFriend(userId);
+    } catch {
+      notify('Не удалось сохранить удаление друга');
+      return;
+    }
     setRemoving(null);
     notify(`${name} удалён из друзей`);
     await refresh();
   };
 
   const toggleBlock = async (userId: string, blocked: boolean): Promise<void> => {
-    await setFriendBlocked(userId, blocked);
+    if (!await setFriendBlocked(userId, blocked)) {
+      notify('Не удалось сохранить блокировку');
+      return;
+    }
     await refresh();
     notify(
       blocked

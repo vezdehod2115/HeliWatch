@@ -56,7 +56,7 @@ import { listAllOutbox, listDueOutbox } from './repo/outbox';
 import { saveAvatar, readAvatarBytes } from './repo/media';
 import { sha256Hex } from '../net/blobs';
 import { base64UrlEncode } from '../net/identity';
-import { flushOutboxToPeer, handleDmEvent, sendDmText, type DmContext, type DmTransportLike } from '../net/dm';
+import { flushOutboxToPeer, handleDmEvent, sendDmText, sendDmImageMessage, sendFriendRequest, sendFriendAccept, sendFriendRemove, type DmContext, type DmTransportLike } from '../net/dm';
 
 const opened: DatabaseSync[] = [];
 function database(): DatabaseSync {
@@ -121,6 +121,49 @@ beforeEach(() => {
 afterEach(() => { for (const db of opened.splice(0)) db.close(); });
 
 describe('backup restore with real SQLite', () => {
+  it.each(['text', 'image', 'request', 'accept', 'remove'] as const)(
+    'отказ SQLite на любом шаге %s сохраняет историю, друга и очередь', async (kind) => {
+      const identity = await createIdentity(1);
+      const transport: DmTransportLike = {
+        createSigned: async (type, data, to) => {
+          const envelope = createEnvelope(type, data, identity.userId, 'test-room', { to });
+          envelope.sig = await signEnvelope(envelope, identity.privateJwk);
+          return envelope;
+        },
+        sendEnvelope: vi.fn(() => true), sendJson: vi.fn(() => true), hasPeer: () => true,
+      };
+      const ctx: DmContext = { identity, transport, selfUserId: identity.userId,
+        profile: { name: 'Аня', color: '#6ff0c4' }, notify: vi.fn() };
+      const peer = 'peer';
+      await importFriend({ userId: peer, displayName: 'Друг', nameColor: '#6ff0c4', avatarHash: null,
+        addedAt: 1, lastMeetAt: null, blocked: false });
+      bridge.current!.exec(`INSERT INTO outbox VALUES ('old', 'peer', '{"t":"friend-remove"}', NULL, 1, 0, 0, 'pending')`);
+      const send = () => kind === 'text' ? sendDmText(ctx, peer, 'Черновик')
+        : kind === 'image' ? sendDmImageMessage(ctx, peer, 'image-12345', 'media/photo.jpg')
+        : kind === 'request' ? sendFriendRequest(ctx, peer)
+        : kind === 'accept' ? sendFriendAccept(ctx, peer)
+        : sendFriendRemove(ctx, peer);
+      const targets = kind === 'text' || kind === 'image' ? ['dm_messages', 'outbox']
+        : kind === 'accept' ? ['outbox', 'friends', 'settings']
+        : kind === 'remove' ? ['outbox', 'settings'] : ['outbox'];
+      for (const table of targets) {
+        bridge.current!.exec(`CREATE TRIGGER fail_write BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+        const before = snapshot();
+        if (kind === 'remove') await expect(send()).rejects.toThrow('Не удалось сохранить');
+        else expect(await send()).toBeFalsy();
+        expect(snapshot()).toEqual(before);
+        expect(transport.sendEnvelope).not.toHaveBeenCalled();
+        bridge.current!.exec('DROP TRIGGER fail_write');
+      }
+      await send();
+      expect(transport.sendEnvelope).toHaveBeenCalledTimes(1);
+      if (kind === 'text' || kind === 'image') {
+        const messages = await listAllDmMessages();
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.imagePath).toBe(kind === 'image' ? 'media/photo.jpg' : null);
+      }
+    });
+
   it('importBackup reports a failed SQLite write without success stats or changed data', async () => {
     await persistIdentity(await createIdentity(1));
     bridge.current!.exec(`INSERT INTO settings VALUES ('keep', '1');

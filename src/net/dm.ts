@@ -24,7 +24,8 @@ import {
   normalizeChatText,
   type DmMessagePayload,
 } from './protocol';
-import { addIncomingDm, addOutgoingDm, setDmImagePath, setDmStatus } from '../db/repo/dm';
+import { addIncomingDm, setDmImagePath, setDmStatus } from '../db/repo/dm';
+import { persistOutgoing, type OutgoingChanges } from '../db/repo/dmOutgoing';
 import {
   getFriend,
   listFriends,
@@ -33,7 +34,6 @@ import {
 } from '../db/repo/friends';
 import {
   countOutbox,
-  enqueueOutbox,
   listOutboxForPeer,
   markOutboxDelivered,
   markOutboxDeliveredByMessageId,
@@ -176,24 +176,19 @@ export async function queueSignedToPeer(
   type: string,
   data: unknown,
   toUserId: string,
-  options: { messageId?: string } = {},
+  options: OutgoingChanges = {},
 ): Promise<Envelope | null> {
   const envelope = await context.transport.createSigned(type, data, toUserId);
   if (!envelope) {
     return null;
   }
-  await enqueueOutbox({
-    id: envelope.id,
-    toUserId,
-    payload: envelope,
-    sig: envelope.sig ?? null,
-  });
+  if (!await persistOutgoing(envelope, toUserId, options)) return null;
   if (context.transport.hasPeer?.(toUserId)) {
     const sent = context.transport.sendEnvelope(envelope, toUserId);
     if (sent) {
       await markOutboxSent(envelope.id, Date.now() + RETRY_OFFER_MS);
-      if (options.messageId) {
-        await setDmStatus(options.messageId, 'sent');
+      if (options.message) {
+        await setDmStatus(options.message.id, 'sent');
       }
     }
   }
@@ -215,8 +210,9 @@ export async function sendFriendRequest(
     avatarHash: context.profile.avatarHash ?? undefined,
     note: note ? note.slice(0, FRIEND_NOTE_MAX) : undefined,
   };
-  await deleteOutboxFriendCommands(toUserId, ['friend-remove']);
-  const envelope = await queueSignedToPeer(context, 'friend-request', payload, toUserId);
+  if ((await getFriend(toUserId))?.blocked) return false;
+  const obsoleteIds = await outboxFriendCommandIds(toUserId, ['friend-remove']);
+  const envelope = await queueSignedToPeer(context, 'friend-request', payload, toUserId, { obsoleteIds });
   return envelope !== null;
 }
 
@@ -230,6 +226,7 @@ export async function sendFriendAccept(
   card?: FriendCard,
 ): Promise<boolean> {
   const friend = await getFriend(toUserId);
+  if (friend?.blocked) return false;
   const profile = card ? cardToProfile(card) : null;
   if (!friend && !profile) {
     return false;
@@ -239,23 +236,31 @@ export async function sendFriendAccept(
     color: context.profile.color,
     avatarHash: context.profile.avatarHash ?? undefined,
   };
-  await deleteOutboxFriendCommands(toUserId, ['friend-remove']);
-  const envelope = await queueSignedToPeer(context, 'friend-accept', payload, toUserId);
-  await dropFriendRequest(toUserId);
-  await deleteOutboxFriendRequests(toUserId);
-  if (envelope) {
-    await upsertFriend({
-      userId: toUserId,
+  const envelope = await queueSignedToPeer(context, 'friend-accept', payload, toUserId, {
+    obsoleteIds: await outboxFriendCommandIds(toUserId, ['friend-remove', 'friend-request']),
+    pendingRequests: await pendingWithout(toUserId),
+    friend: {
       displayName: friend?.displayName ?? profile?.name ?? 'Друг',
       nameColor: friend?.nameColor ?? profile?.color ?? '#6ff0c4',
       avatarHash: friend?.avatarHash ?? profile?.avatarHash ?? null,
-    });
-  }
+    },
+  });
   return envelope !== null;
 }
 
 async function deleteOutboxFriendRequests(userId: string): Promise<void> {
   await deleteOutboxFriendCommands(userId, ['friend-request']);
+}
+
+async function pendingWithout(userId: string) {
+  return { key: SETTINGS_KEYS.friendPending, value: (await readFriendRequests()).filter((item) => item.userId !== userId) };
+}
+
+async function outboxFriendCommandIds(userId: string, types: string[]): Promise<string[]> {
+  return (await listOutboxForPeer(userId)).filter((entry) => {
+    const type = outboxType(entry.payloadJson);
+    return type && types.includes(type);
+  }).map((entry) => entry.id);
 }
 
 /** Новое решение о дружбе отменяет противоположные команды прошлой связи. */
@@ -281,10 +286,11 @@ function outboxType(payloadJson: string): string | null {
 }
 
 export async function sendFriendRemove(context: DmContext, toUserId: string): Promise<void> {
-  await deleteOutboxFriendCommands(toUserId, ['friend-request', 'friend-accept']);
-  await removeFriend(toUserId);
-  await dropFriendRequest(toUserId);
-  await queueSignedToPeer(context, 'friend-remove', {}, toUserId);
+  const envelope = await queueSignedToPeer(context, 'friend-remove', {}, toUserId, {
+    obsoleteIds: await outboxFriendCommandIds(toUserId, ['friend-request', 'friend-accept']),
+    friend: 'remove', pendingRequests: await pendingWithout(toUserId),
+  });
+  if (!envelope) throw new Error('Не удалось сохранить удаление друга');
   context.onChange?.();
 }
 
@@ -305,18 +311,10 @@ export async function sendDmText(
     text,
     ts: Date.now(),
   };
-  await addOutgoingDm({
-    id: msgId,
-    peerUserId: toUserId,
-    kind: 'text',
-    body: text,
-    ts: payload.ts,
-  });
   const envelope = await queueSignedToPeer(context, 'dm-message', payload, toUserId, {
-    messageId: msgId,
+    message: { id: msgId, kind: 'text', body: text, ts: payload.ts },
   });
   if (!envelope) {
-    await setDmStatus(msgId, 'pending');
     return null;
   }
   return msgId;
@@ -336,18 +334,8 @@ export async function sendDmImageMessage(
     imageId,
     ts: Date.now(),
   };
-  await addOutgoingDm({
-    id: msgId,
-    peerUserId: toUserId,
-    kind: 'image',
-    body: '',
-    ts: payload.ts,
-  });
-  if (imagePath) {
-    await setDmImagePath(msgId, imagePath);
-  }
   const envelope = await queueSignedToPeer(context, 'dm-message', payload, toUserId, {
-    messageId: msgId,
+    message: { id: msgId, kind: 'image', body: imageId, ts: payload.ts, imagePath },
   });
   return envelope ? msgId : null;
 }
@@ -358,6 +346,7 @@ export async function flushOutboxToPeer(
   selfUserId: string,
   peerUserId: string,
 ): Promise<number> {
+  if ((await getFriend(peerUserId))?.blocked) return 0;
   const entries = await listOutboxForPeer(peerUserId);
   if (entries.length === 0) {
     return 0;
@@ -411,6 +400,7 @@ export async function handleDmEvent(
   event: DmIncomingEvent,
   context: DmContext,
 ): Promise<void> {
+  if ((await getFriend(event.from))?.blocked) return;
   switch (event.type) {
     case 'friend-request': {
       const existing = await getFriend(event.from);
@@ -425,15 +415,7 @@ export async function handleDmEvent(
       );
       if (mutual) {
         // Встречные заявки: обе стороны хотели дружбы — подтверждаем молча.
-        await upsertFriend({
-          userId: event.from,
-          displayName: event.card.name,
-          nameColor: event.card.color,
-          avatarHash: event.card.avatarHash,
-        });
-        await deleteOutboxFriendRequests(event.from);
-        await dropFriendRequest(event.from);
-        await sendFriendAccept(context, event.from);
+        if (!await sendFriendAccept(context, event.from, event.card)) return;
         context.notify(`Вы теперь друзья: ${event.card.name}`);
         context.onChange?.();
         return;
@@ -553,7 +535,7 @@ async function handleIncomingDm(
   fromOutbox = false,
 ): Promise<void> {
   const friend = await getFriend(event.from);
-  if (!friend) {
+  if (!friend || friend.blocked) {
     // Личка только для друзей: чужой канал не должен класть сообщения в БД.
     return;
   }
