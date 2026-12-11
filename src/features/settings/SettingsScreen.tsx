@@ -16,7 +16,7 @@ import { useSettingsStore } from '../../stores/settings';
 import { AppUpdateCard } from './AppUpdateCard';
 
 interface SettingsScreenProps {
-  onBack: () => void;
+  onBack?: () => void;
   onOpenAbout: () => void;
   notify: (text: string) => void;
 }
@@ -126,7 +126,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
         onBack={onBack}
         right={
           <button type="button" className="hw-iconbtn" onClick={onOpenAbout} aria-label="О приложении">
-            <Icon name="bug" size={20} />
+            <Icon name="info" size={20} />
           </button>
         }
       />
@@ -425,7 +425,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
 
         <section className="hw-card">
           <div className="hw-card-head">
-            <Icon name="bug" size={18} />
+            <Icon name="info" size={18} />
             <h2>О приложении</h2>
           </div>
           <p className="hw-note">

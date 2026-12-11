@@ -19,9 +19,11 @@ import { generateRelayRoomCode, generateRoomCode, type RoomMode, type RoomRole }
 import { closeAllDmChannels } from '../net/dmChannels';
 import { useProfileStore } from '../stores/profile';
 import { useFriendsStore } from '../stores/friends';
+import { useDmStore } from '../stores/dm';
 import { useSettingsStore } from '../stores/settings';
 import { setAccentEnabled, startAccentTicker } from '../media/accentRuntime';
 import { BrandMark } from './icons';
+import { BottomNavigation, type NavigationTab } from './BottomNavigation';
 
 type Screen =
   | { name: 'home' }
@@ -51,14 +53,12 @@ export function Shell() {
   const persisted = useProfileStore((state) => state.persisted);
   const profileError = useProfileStore((state) => state.error);
   const loadProfile = useProfileStore((state) => state.load);
-  const rename = useProfileStore((state) => state.rename);
 
   const loadSettings = useSettingsStore((state) => state.load);
   const settingsStatus = useSettingsStore((state) => state.status);
   const accentEnabled = useSettingsStore((state) => state.accentEnabled);
   const chatOpacity = useSettingsStore((state) => state.chatOpacity);
 
-  const friendsCount = useFriendsStore((state) => state.friends.length);
   const pendingFriends = useFriendsStore((state) => state.requests.length);
   const unreadDm = useFriendsStore((state) => state.unreadTotal);
   const refreshFriends = useFriendsStore((state) => state.refresh);
@@ -218,7 +218,16 @@ export function Shell() {
       return;
     }
     backOverlaySeen.current = site.status.backOverlayAt;
-    if (screenRef.current.name !== 'home' && screenRef.current.name !== 'room') {
+    const current = screenRef.current;
+    if (current.name === 'dm' && useDmStore.getState().activePeer) {
+      useDmStore.getState().closePeer();
+      void useDmStore.getState().loadPeers();
+      setScreen({ name: 'dm', peerUserId: null });
+    } else if (current.name === 'stats') {
+      setScreen({ name: 'profile' });
+    } else if (current.name === 'about') {
+      setScreen({ name: 'settings' });
+    } else if (current.name !== 'home' && current.name !== 'room') {
       setScreen({ name: 'home' });
     }
   }, [site.status.backOverlayAt]);
@@ -294,7 +303,23 @@ export function Shell() {
     void touchRecentRoom(code, mode).catch(() => undefined);
   }, []);
 
-  const goHome = useCallback(() => setScreen({ name: 'home' }), []);
+  const navigate = useCallback((tab: NavigationTab) => {
+    if (tab === 'friends') {
+      setScreen({ name: 'friends', inviteUserId: null });
+    } else if (tab === 'dm') {
+      useDmStore.getState().closePeer();
+      setScreen({ name: 'dm', peerUserId: null });
+    } else if (tab === 'profile') {
+      setScreen({ name: 'profile' });
+    } else if (tab === 'settings') {
+      setScreen({ name: 'settings' });
+    } else {
+      setScreen({ name: 'home' });
+    }
+  }, []);
+  const activeTab: NavigationTab = screen.name === 'stats' ? 'profile'
+    : screen.name === 'about' ? 'settings'
+      : screen.name === 'room' ? 'home' : screen.name;
 
   if (profileStatus !== 'ready' || !identity || !profile) {
     return (
@@ -320,27 +345,17 @@ export function Shell() {
   }
 
   return (
-    <div className="hw-app">
+    <div className={`hw-app${screen.name === 'room' ? '' : ' hw-app--navigation'}`}>
       {screen.name === 'home' && (
         <HomeScreen
-          identity={identity}
           profile={profile}
-          persisted={persisted}
           initialCode={deepPrefill}
           onCreate={createRoom}
           onJoin={joinRoom}
           onOpenRecent={openRecent}
-          onRename={rename}
           onCodeConsumed={() => setDeepPrefill(null)}
-          notify={notify}
-          onOpenFriends={() => setScreen({ name: 'friends', inviteUserId: null })}
-          onOpenDm={() => setScreen({ name: 'dm', peerUserId: null })}
-          onOpenStats={() => setScreen({ name: 'stats' })}
           onOpenSettings={() => setScreen({ name: 'settings' })}
           onOpenProfile={() => setScreen({ name: 'profile' })}
-          friendsCount={friendsCount}
-          pendingFriends={pendingFriends}
-          unreadDm={unreadDm}
         />
       )}
 
@@ -349,7 +364,6 @@ export function Shell() {
           identity={identity}
           profile={profile}
           initialInviteUserId={screen.inviteUserId}
-          onBack={goHome}
           onOpenDm={(peerUserId) => setScreen({ name: 'dm', peerUserId })}
           onOpenProfile={() => setScreen({ name: 'profile' })}
           notify={notify}
@@ -361,7 +375,6 @@ export function Shell() {
           identity={identity}
           profile={profile}
           initialPeerUserId={screen.peerUserId}
-          onBack={goHome}
           onOpenFriends={() => setScreen({ name: 'friends', inviteUserId: null })}
           notify={notify}
         />
@@ -372,24 +385,23 @@ export function Shell() {
           identity={identity}
           profile={profile}
           persisted={persisted}
-          onBack={goHome}
           onOpenFriends={() => setScreen({ name: 'friends', inviteUserId: null })}
+          onOpenStats={() => setScreen({ name: 'stats' })}
           notify={notify}
         />
       )}
 
-      {screen.name === 'stats' && <StatsScreen onBack={goHome} notify={notify} />}
+      {screen.name === 'stats' && <StatsScreen onBack={() => setScreen({ name: 'profile' })} notify={notify} />}
 
       {screen.name === 'settings' && (
         <SettingsScreen
-          onBack={goHome}
           onOpenAbout={() => setScreen({ name: 'about' })}
           notify={notify}
         />
       )}
 
       {screen.name === 'about' && (
-        <AboutScreen onBack={goHome} onOpenSettings={() => setScreen({ name: 'settings' })} />
+        <AboutScreen onBack={() => setScreen({ name: 'settings' })} onOpenSettings={() => setScreen({ name: 'settings' })} />
       )}
 
       {screen.name === 'room' && (
@@ -408,6 +420,15 @@ export function Shell() {
           onLeave={leaveRoom}
           onJoined={handleJoined}
           notify={notify}
+        />
+      )}
+
+      {screen.name !== 'room' && (
+        <BottomNavigation
+          active={activeTab}
+          pendingFriends={pendingFriends}
+          unreadDm={unreadDm}
+          onNavigate={navigate}
         />
       )}
 

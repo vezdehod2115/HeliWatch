@@ -1,4 +1,5 @@
 @import './theme.css';
+@import './navigation.css';
 
 @layer base {
   html,
@@ -2723,61 +2724,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* ---------- Навигация на главной ---------- */
-
-.hw-navgrid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.hw-navbtn {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 12px;
-  border-radius: var(--radius-hw-md);
-  border: 1px solid var(--hw-surface-line);
-  background: var(--hw-surface-gradient);
-  color: var(--color-hw-accent);
-  text-align: left;
-  min-width: 0;
-  transition: border-color var(--duration-fast) var(--ease-hw), background var(--duration-fast) var(--ease-hw);
-}
-
-.hw-navbtn:active {
-  border-color: var(--color-hw-line-strong);
-  background: var(--color-hw-accent-soft);
-}
-
-.hw-navbtn span:not(.hw-unread) {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.hw-navbtn strong {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--color-hw-ink);
-}
-
-.hw-navbtn small {
-  font-size: 10.5px;
-  color: var(--color-hw-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hw-navbtn .hw-unread {
-  position: absolute;
-  top: 7px;
-  right: 8px;
 }
 
 /* ---------- Аватар ---------- */

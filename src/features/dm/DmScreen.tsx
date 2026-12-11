@@ -28,7 +28,7 @@ interface DmScreenProps {
   identity: Identity;
   profile: LocalProfile;
   initialPeerUserId: string | null;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenFriends: () => void;
   notify: (text: string) => void;
 }

@@ -20,8 +20,9 @@ interface ProfileScreenProps {
   identity: Identity;
   profile: LocalProfile;
   persisted: boolean;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenFriends: () => void;
+  onOpenStats: () => void;
   notify: (text: string) => void;
 }
 
@@ -31,6 +32,7 @@ export function ProfileScreen({
   persisted,
   onBack,
   onOpenFriends,
+  onOpenStats,
   notify,
 }: ProfileScreenProps) {
   const rename = useProfileStore((state) => state.rename);
@@ -96,7 +98,7 @@ export function ProfileScreen({
     <div className="hw-screen" data-hw-region="profile">
       <PageHeader
         title="Профиль"
-        subtitle={persisted ? 'данные в SQLite на этом телефоне' : 'предпросмотр: не сохраняется'}
+        subtitle={persisted ? 'Ваше имя и аватар для совместного просмотра' : 'Предпросмотр: данные не сохраняются'}
         onBack={onBack}
         right={
           <button
@@ -111,6 +113,11 @@ export function ProfileScreen({
       />
 
       <div className="hw-screen-scroll">
+        <button type="button" className="hw-profile-stats" onClick={onOpenStats}>
+          <span className="hw-profile-stats-icon"><Icon name="history" size={24} /></span>
+          <span><strong>Время вместе</strong><small>Статистика просмотров и история сессий</small></span>
+          <Icon name="forward" size={20} />
+        </button>
         <section className="hw-card hw-profilehero">
           <div className="hw-profileavatar">
             <Avatar hash={profile.avatarHash} name={profile.displayName} color={profile.nameColor} size={76} />
@@ -155,7 +162,7 @@ export function ProfileScreen({
             <span>
               Отпечаток <b>{identity.fingerprint}</b>
             </span>
-            <span>{persisted ? 'ключ ECDSA P-256 в SQLite' : 'эфемерная identity'}</span>
+            <span>{persisted ? 'Профиль сохранён на устройстве' : 'Временный профиль'}</span>
           </div>
         </section>
 

@@ -1,4 +1,7 @@
 export type IconName =
+  | 'home'
+  | 'person'
+  | 'info'
   | 'back'
   | 'forward'
   | 'reload'
@@ -54,6 +57,26 @@ export function Icon({ name, size = 20 }: IconProps) {
   };
 
   switch (name) {
+    case 'info':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 11v6M12 7h.01" />
+        </svg>
+      );
+    case 'home':
+      return (
+        <svg {...common}>
+          <path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z" />
+        </svg>
+      );
+    case 'person':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
+        </svg>
+      );
     case 'back':
       return (
         <svg {...common}>

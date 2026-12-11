@@ -26,7 +26,7 @@ interface FriendsScreenProps {
   profile: LocalProfile;
   /** userId из deep link `heliwatch://f/...`: подставляем в поле. */
   initialInviteUserId: string | null;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenDm: (userId: string) => void;
   onOpenProfile: () => void;
   notify: (text: string) => void;
