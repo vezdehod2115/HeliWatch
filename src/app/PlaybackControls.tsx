@@ -110,11 +110,11 @@ export function PlaybackControls({ time, duration, rate, actions, children, onTo
     >
       <div className="hw-playback-main">
         <button type="button" className="hw-playback-skip" onClick={() => actions.onSeekBy(-10)} aria-label="Назад на 10 секунд">
-          <Icon name="rewind10" size={28} />
+          <Icon name="rewind10" size={24} />
         </button>
         {children}
         <button type="button" className="hw-playback-skip" onClick={() => actions.onSeekBy(10)} aria-label="Вперёд на 10 секунд">
-          <Icon name="forward10" size={28} />
+          <Icon name="forward10" size={24} />
         </button>
       </div>
       <div className="hw-playback-bottom">

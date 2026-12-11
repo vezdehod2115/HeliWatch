@@ -174,7 +174,7 @@ export function VideoWindow({
                   onClick={onTogglePlay}
                   aria-label={playing ? 'Пауза' : 'Играть'}
                 >
-                  <Icon name={playing ? 'pause' : 'play'} size={30} />
+                  <Icon name={playing ? 'pause' : 'play'} size={24} />
                 </button>
             </PlaybackControls>
           )}

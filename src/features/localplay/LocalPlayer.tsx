@@ -336,7 +336,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
                     onClick={toggle}
                     aria-label={playbackView.playing ? 'Пауза' : 'Играть'}
                   >
-                    <Icon name={playbackView.playing ? 'pause' : 'play'} size={30} />
+                    <Icon name={playbackView.playing ? 'pause' : 'play'} size={24} />
                   </button>
               </PlaybackControls>
             )}

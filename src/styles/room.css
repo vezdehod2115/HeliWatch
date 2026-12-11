@@ -463,13 +463,13 @@
 
 .hw-playback-main {
   position: absolute;
-  top: 44%;
+  top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(18px, 7vw, 40px);
+  gap: 14px;
   pointer-events: none;
 }
 
@@ -478,20 +478,20 @@
 }
 
 .hw-app--room .hw-videowindow-playbtn {
-  width: 58px;
-  height: 58px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   color: #10221c;
   background: var(--color-hw-accent);
-  box-shadow: 0 4px 22px rgb(0 0 0 / 0.3);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
 }
 
 .hw-playback-skip {
   display: grid;
   place-items: center;
   flex: none;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: rgb(0 0 0 / 0.32);
   color: #f3faf7;
@@ -742,16 +742,6 @@
   .hw-app--room:not(.hw-app--fullscreen) .hw-player-file {
     display: none;
   }
-
-  .hw-app--room:not(.hw-app--fullscreen) .hw-playback-main {
-    top: 33%;
-    gap: 20px;
-  }
-
-  .hw-app--room:not(.hw-app--fullscreen) .hw-videowindow-playbtn {
-    width: 48px;
-    height: 48px;
-  }
 }
 
 /* Узкое окно с клавиатурой сохраняет вертикальный чат и доступ к отправке. */
@@ -822,15 +812,6 @@
   .hw-app--room[data-hw-keyboard] .hw-player-file,
   .hw-app--room[data-hw-keyboard] .hw-playback-bottom {
     display: none;
-  }
-
-  .hw-app--room[data-hw-keyboard] .hw-playback-main {
-    top: 50%;
-  }
-
-  .hw-app--room[data-hw-keyboard] .hw-videowindow-playbtn {
-    width: 44px;
-    height: 44px;
   }
 }
 
