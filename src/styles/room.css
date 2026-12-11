@@ -101,7 +101,7 @@
 }
 
 .hw-app--room .hw-chathead strong {
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .hw-app--room .hw-chatpanel .hw-iconbtn {
@@ -111,27 +111,34 @@
 }
 
 .hw-app--room .hw-chatmessages {
-  padding: 14px;
-  gap: 12px;
+  padding: 10px;
+  gap: 8px;
 }
 
 .hw-app--room .hw-msg {
-  gap: 8px;
+  gap: 6px;
   max-width: 95%;
 }
 
 .hw-app--room .hw-bubble {
-  padding: 10px 14px 8px;
-  font-size: 16px;
-  line-height: 1.5;
+  padding: 6px 10px 5px;
+  gap: 2px;
+  border-radius: 18px 18px 18px 6px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.hw-app--room .hw-msg.is-self .hw-bubble {
+  border-radius: 18px 18px 6px 18px;
 }
 
 .hw-app--room .hw-msg-author {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .hw-app--room .hw-msg-time {
-  font-size: 11px;
+  font-size: 10px;
+  line-height: 1.2;
 }
 
 .hw-app--room .hw-chatempty {
@@ -190,6 +197,7 @@
   height: 36px;
   min-height: 36px;
   padding: 7px 10px;
+  border-radius: 18px;
   font-size: 16px;
   line-height: 20px;
 }
