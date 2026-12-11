@@ -409,6 +409,36 @@ describe('качество через реальный page-hook', () => {
     expect(page.last()).toMatchObject({ current: 'hd720', result: { outcome: 'playing' } });
   });
 
+  it.each([false, true])('finds live Allplay through window.player after source assignment removes the media attachment (stale attachment: %s)', (stale) => {
+    const video = clip();
+    let quality = 360;
+    const source = { quality: { 360: 'https://cdn.example/sd.m3u8', 720: 'https://cdn.example/hd.m3u8' } };
+    const player = { media: video, isHls: true, currentSource: source, options: { quality: [1080, 720, 360] } };
+    Object.defineProperty(video, 'quality', { get: () => quality, set: value => { quality = value; } });
+    const set = vi.fn(value => { video.quality = value; video.currentSrc = 'blob:https://player.example/changed'; });
+    Object.defineProperty(player, 'quality', { set });
+    if (stale) video.allplay = { media: clip(), options: player.options };
+    const page = load({ href: 'https://player.example/embed', video, exposed: player, search: true });
+    expect(page.probe()).toBe(false);
+    page.hook.apply({ cmd: 'adoptPlayback', document: 42, player: [] });
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 5, y: 40, w: 400, h: 230 });
+    expect(page.probe()).toBe(true);
+    expect(page.last()).toMatchObject({ document: 42, status: 'ready', provider: 'allplay', selected: 'height:360' });
+    expect(page.last().options.map(({ label }) => label)).toEqual(['720p', '360p']);
+    expect(page.select('height:720')).toBe(true);
+    expect(set).toHaveBeenCalledWith(720);
+    expect(page.result()).toEqual({ requestId: 2, outcome: 'selected' });
+    vi.advanceTimersByTime(800);
+    expect(page.last().status).toBe('ready');
+    expect(page.select('height:1080', 3)).toBe(false);
+    expect(set).toHaveBeenCalledOnce();
+    player.media = clip();
+    vi.advanceTimersByTime(800);
+    expect(page.last().status).toBe('unsupported');
+    expect(page.select('height:360', 4)).toBe(false);
+    expect(set).toHaveBeenCalledOnce();
+  });
+
   it('keeps Allplay quality and echo suppression across a manifest blob replacement, but stops on another episode', () => {
     const video = clip();
     let quality = 360;

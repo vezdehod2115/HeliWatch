@@ -27,6 +27,47 @@
   var MIN_SELECTION_AREA = 0.16;
   var lastHref = location.href;
   var searchResultStyle = null;
+  var mediaRoots = [document];
+  var mediaRootsAt = -Infinity;
+  var shadowFrameStyles = [];
+
+  function composedParent(node) {
+    if (node.parentElement) return node.parentElement;
+    var root = node.getRootNode && node.getRootNode();
+    return root && root.host || null;
+  }
+
+  function discoverMediaRoots() {
+    if (now() - mediaRootsAt < SELECTION_SCAN_MS) return;
+    mediaRootsAt = now();
+    var roots = [document];
+    for (var i = 0; i < roots.length; i += 1) {
+      var nodes = roots[i].querySelectorAll('*');
+      for (var j = 0; j < nodes.length; j += 1) {
+        if (nodes[j].shadowRoot) roots.push(nodes[j].shadowRoot);
+      }
+    }
+    var changed = roots.length !== mediaRoots.length || roots.some(function (root, index) {
+      return mediaRoots[index] !== root;
+    });
+    mediaRoots = roots;
+    if (changed && state.observer) {
+      // Drop detached roots too: an observer otherwise retains old SPA players.
+      state.observer.disconnect();
+      roots.forEach(function (root) {
+        state.observer.observe(root === document ? document.documentElement : root, { childList: true, subtree: true });
+      });
+    }
+  }
+
+  function queryMedia(selector) {
+    discoverMediaRoots();
+    var result = [];
+    mediaRoots.forEach(function (root) {
+      result = result.concat(Array.prototype.slice.call(root.querySelectorAll(selector)));
+    });
+    return result;
+  }
   /* Динамический акцент (§2.5): кадр 16×16 раз в ~1.3 с. */
   var FRAME_SIZE = 16;
   var FRAME_INTERVAL_MS = 1300;
@@ -127,7 +168,7 @@
 
   function countVideos() {
     try {
-      return document.querySelectorAll('video').length;
+      return queryMedia('video').length;
     } catch (error) {
       return 0;
     }
@@ -148,7 +189,7 @@
     }
     var videos;
     try {
-      videos = document.querySelectorAll('video');
+      videos = queryMedia('video');
     } catch (error) {
       return null;
     }
@@ -234,7 +275,7 @@
         return 0;
       }
       // На старом WebView checkVisibility ещё нет, а opacity не наследуется.
-      for (var node = video; node; node = node.parentElement) {
+      for (var node = video; node; node = composedParent(node)) {
         if (window.getComputedStyle(node).opacity === '0') {
           return 0;
         }
@@ -249,7 +290,7 @@
     if (state.pipMode || state.frame || !isVideoPage()) {
       return null;
     }
-    var videos = document.querySelectorAll('video');
+    var videos = queryMedia('video');
     var best = null;
     var bestArea = 0;
     for (var i = 0; i < videos.length; i += 1) {
@@ -392,6 +433,7 @@
 
   function onMediaEvent(event) {
     var type = event && event.type ? event.type : 'update';
+    if (type === 'loadedmetadata' || type === 'emptied' || type === 'resize') queueSelectionScan();
     if ((state.frame || state.pipMode) && state.video &&
       (type === 'playing' || type === 'loadedmetadata' ||
         (type === 'volumechange' && (state.video.muted || (state.volume > 0 && state.video.volume === 0))))) {
@@ -465,7 +507,7 @@
     reportNavigation();
     repairSearchLinks();
     if (frameRouter && !frameRouter.ownsLocal()) {
-      var media = document.querySelectorAll('video,audio');
+      var media = queryMedia('video,audio');
       for (var i = 0; i < media.length; i += 1) {
         if (!media[i].paused) media[i].pause();
       }
@@ -570,7 +612,7 @@
   function sameFramePath(video) {
     if (state.frameVideo !== video) return false;
     var i = 0;
-    for (var node = video && video.parentElement; node; node = node.parentElement) {
+    for (var node = video && composedParent(video); node; node = composedParent(node)) {
       if (node !== state.frameAncestors[i++]) return false;
     }
     return i === state.frameAncestors.length;
@@ -582,7 +624,7 @@
       if (state.frameVideo && state.frameVideo !== video) state.frameVideo.classList.remove('hw-frame-video');
       var ancestors = [];
       // Any ancestor, not just the immediate parent, can establish a fixed containing block.
-      for (var node = video && video.parentElement; node; node = node.parentElement) ancestors.push(node);
+      for (var node = video && composedParent(video); node; node = composedParent(node)) ancestors.push(node);
       state.frameAncestors.forEach(function (old) {
         if (ancestors.indexOf(old) === -1) old.classList.remove('hw-frame-plain');
       });
@@ -600,11 +642,15 @@
     if (state.frameRepair !== null) return;
     var root = state.frameRoot;
     var style = state.frameStyle;
-    var damaged = root !== document.documentElement || style.parentNode !== (document.head || root);
+    var damaged = root !== document.documentElement || style.parentNode !== (document.head || root) ||
+      shadowFrameStyles.some(function (item) { return item.style.parentNode !== item.root || item.style.textContent !== item.css; });
     for (var i = 0; i < records.length && !damaged; i += 1) {
       var record = records[i];
       var target = record.target;
-      if (target === style || record.type === 'characterData') {
+      var shadowStyle = shadowFrameStyles.find(function (item) { return item.style === target; });
+      if (shadowStyle) {
+        damaged = shadowStyle.style.textContent !== shadowStyle.css;
+      } else if (target === style || record.type === 'characterData') {
         damaged = style.textContent !== FRAME_CSS;
       } else if (record.type === 'childList') {
         damaged = !sameFramePath(frameVideo());
@@ -643,6 +689,10 @@
     observer.observe(root, { childList: true, attributeFilter: ['class', 'style'] });
     if (host !== root) observer.observe(host, { childList: true });
     observer.observe(state.frameStyle, { childList: true, characterData: true, subtree: true });
+    shadowFrameStyles.forEach(function (item) {
+      observer.observe(item.root, { childList: true });
+      observer.observe(item.style, { childList: true, characterData: true, subtree: true });
+    });
     if (state.frameVideo) observer.observe(state.frameVideo, { attributeFilter: ['class'] });
     state.frameAncestors.forEach(function (node) {
       if (node !== root) observer.observe(node, { childList: true, attributeFilter: ['class'] });
@@ -724,6 +774,8 @@
       if (state.frameRoot) clearFrameRoot(state.frameRoot);
       state.frameObserver = state.frameRoot = state.frameHost = state.frameValues = null;
       applyFrameAncestors(null);
+      shadowFrameStyles.forEach(function (item) { item.style.remove(); });
+      shadowFrameStyles = [];
       return;
     }
     if (state.frameRoot && state.frameRoot !== root) clearFrameRoot(state.frameRoot);
@@ -749,7 +801,33 @@
       if (root.style.getPropertyValue(property) !== values[index]) root.style.setProperty(property, values[index]);
     });
     state.frameValues = values;
-    observeFrame(root, host, applyFrameAncestors(frameVideo()));
+    var video = frameVideo();
+    var pathChanged = applyFrameAncestors(video);
+    // Document CSS cannot reach VK Video's open shadow tree. Keep the media in
+    // its original player and install the same frame rules at each shadow boundary.
+    var trees = [];
+    for (var node = video; node; node = composedParent(node)) {
+      var tree = node.getRootNode && node.getRootNode();
+      if (!tree || !tree.host || trees.indexOf(tree) !== -1) continue;
+      trees.push(tree);
+      var item = shadowFrameStyles.find(function (entry) { return entry.root === tree; });
+      if (!item) {
+        item = { root: tree, style: document.createElement('style') };
+        shadowFrameStyles.push(item);
+        pathChanged = true;
+      }
+      item.css = FRAME_CSS.replace(/html\.hw-framed body /g, ':host-context(html.hw-framed) ')
+        .replace(/html\.hw-framed /g, ':host-context(html.hw-framed) ');
+      if (item.style.textContent !== item.css) item.style.textContent = item.css;
+      if (item.style.parentNode !== tree) tree.appendChild(item.style);
+    }
+    shadowFrameStyles = shadowFrameStyles.filter(function (item) {
+      if (trees.indexOf(item.root) !== -1) return true;
+      item.style.remove();
+      pathChanged = true;
+      return false;
+    });
+    observeFrame(root, host, pathChanged);
     state.frameRoot = root;
     state.frameHost = host;
   }
@@ -1004,6 +1082,9 @@
         scan();
       });
       state.observer.observe(document.documentElement, { childList: true, subtree: true });
+      mediaRoots.slice(1).forEach(function (root) {
+        state.observer.observe(root, { childList: true, subtree: true });
+      });
     } catch (error) {
       state.observer = null;
     }
@@ -1023,7 +1104,7 @@
         };
         document.addEventListener('play', mutePreview, true);
         document.addEventListener('volumechange', mutePreview, true);
-        var media = document.querySelectorAll('video,audio');
+        var media = queryMedia('video,audio');
         for (var i = 0; i < media.length; i += 1) media[i].muted = true;
       }
       // Только наблюдаем: ни события указателя, ни drag, ни навигацию не перехватываем.

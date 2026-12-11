@@ -144,10 +144,19 @@
   }
 
   function allplay(video) {
-    // Allplay (including embedded players) exposes its instance on the media element.
+    // Allplay replaces the media element when assigning a source. The new video
+    // can lose .allplay while the live instance remains exposed as window.player.
+    var candidates = [video.allplay, video.plyr, window.player];
+    for (var i = 0; i < candidates.length; i += 1) {
+      var adapter = allplayInstance(video, candidates[i]);
+      if (adapter) return adapter;
+    }
+    return null;
+  }
+
+  function allplayInstance(video, player) {
     // options alone can be configuration defaults; the media setter is installed only
     // after the player has connected its actual quality implementation.
-    var player = video.allplay || video.plyr;
     if (!player || player.media !== video || !hasSetter(video, 'quality') ||
       !hasSetter(player, 'quality') || !player.options || !Array.isArray(player.options.quality)) return null;
     var heights = player.options.quality.filter(function (height, index, values) {

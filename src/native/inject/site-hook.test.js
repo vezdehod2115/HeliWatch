@@ -53,6 +53,7 @@ function element(properties = {}) {
     appendChild: vi.fn(function (child) {
       child.parentNode = child.parentElement = this;
     }),
+    remove() { this.parentNode = this.parentElement = null; },
   }, properties);
 }
 
@@ -158,6 +159,71 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe('video in open shadow DOM (VK Video)', () => {
+  it('discovers nested shadow media, confirms and adopts the same video, and frames across shadow hosts', () => {
+    const main = video({ tagName: 'VIDEO', pause: vi.fn(), play: vi.fn() });
+    const host = element();
+    const innerHost = element();
+    const shadow = element({ host, querySelectorAll: (s) => s === '*' ? [innerHost] : [] });
+    const inner = element({ host: innerHost, querySelectorAll: (s) => /^(video|video,audio)$/.test(s) ? [main] : [] });
+    host.shadowRoot = shadow;
+    innerHost.shadowRoot = inner;
+    innerHost.getRootNode = () => shadow;
+    main.getRootNode = () => inner;
+    const page = load({ href: 'https://vkvideo.ru/video-1_2', videos: [], search: true, configureDocument(doc) {
+      host.parentElement = doc.body;
+      const query = doc.querySelectorAll;
+      doc.querySelectorAll = (s) => s === '*' ? [host] : query(s);
+    } });
+    vi.advanceTimersByTime(150);
+    expect(page.availability()).toMatchObject({ selectable: true });
+    expect(page.confirm()).toBe(true);
+    expect(page.selected().at(-1)).toMatchObject({ found: true, count: 1, player: [] });
+    page.hook.apply({ cmd: 'adoptPlayback', document: 42, player: [] });
+    expect(page.hook.apply({ cmd: 'setWindow', on: true, x: 5, y: 40, w: 360, h: 203 })).toBe(true);
+    expect(main.classList.contains('hw-frame-video')).toBe(true);
+    expect(host.classList.contains('hw-frame-plain')).toBe(true);
+    expect(innerHost.classList.contains('hw-frame-plain')).toBe(true);
+    const sheet = inner.appendChild.mock.calls.at(-1)[0];
+    expect(sheet.textContent).toContain(':host-context(html.hw-framed) .hw-frame-video');
+    sheet.remove();
+    page.mutate({ type: 'childList', target: inner });
+    vi.advanceTimersByTime(40);
+    expect(sheet.parentNode).toBe(inner);
+    page.hook.apply({ cmd: 'pause' });
+    page.hook.apply({ cmd: 'seek', t: 17 });
+    expect(main.pause).toHaveBeenCalledOnce();
+    expect(main.currentTime).toBe(17);
+    expect(main.muted).toBe(false);
+    page.hook.apply({ cmd: 'setWindow', on: false });
+    expect(sheet.parentNode).toBeNull();
+    expect(host.classList.contains('hw-frame-plain')).toBe(false);
+  });
+
+  it('discovers a shadow root created after injection and rejects a hidden host', () => {
+    const host = element();
+    const main = video({ tagName: 'VIDEO' });
+    const page = load({ href: 'https://vkvideo.ru/video-1_2', videos: [], search: true, configureDocument(doc) {
+      host.parentElement = doc.body;
+      const query = doc.querySelectorAll;
+      doc.querySelectorAll = (s) => s === '*' ? [host] : query(s);
+    } });
+    vi.advanceTimersByTime(150);
+    expect(page.availability()?.selectable).toBe(false);
+    host.shadowRoot = element({ host, querySelectorAll: (s) => /^(video|video,audio)$/.test(s) ? [main] : [] });
+    main.getRootNode = () => host.shadowRoot;
+    vi.advanceTimersByTime(2700);
+    expect(page.availability()?.selectable).toBe(true);
+    host.computedStyle = { opacity: '0' };
+    expect(page.confirm()).toBe(false);
+    host.computedStyle = {};
+    main.isConnected = false;
+    host.shadowRoot.querySelectorAll = () => [];
+    vi.advanceTimersByTime(2700);
+    expect(page.availability()?.selectable).toBe(false);
+  });
+});
 
 describe('Google result links in search', () => {
   const href = 'https://www.google.com/search?q=film';
