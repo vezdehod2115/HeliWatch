@@ -7,6 +7,7 @@ export const RELAY_IMAGE_MAX_BYTES = 44 * 1024;
 export const RELAY_MEDIA_VERSION = 1;
 const MAX_IN_FLIGHT = 8;
 const RECEIPT_TIMEOUT = 21_000;
+const QUEUE_RETRY_MS = 250;
 const ATTEMPTS = 2;
 
 export interface RelayImagePayload extends ImageStartPayload { data: string }
@@ -78,15 +79,29 @@ export class RelayImageSender {
         };
         if (!isRelayImage(payload)) return job.finish('Некорректное фото');
         if (!total) return job.finish();
-        let attempts = 0;
+        const attempts = new Map<string, number>();
+        const retryAt = new Map<string, number>();
+        const queueDeadline = Date.now() + RECEIPT_TIMEOUT * ATTEMPTS;
         const offer = () => {
           if (this.pending.get(id) !== job) return;
-          if (++attempts > ATTEMPTS) return job.finish('Фото не подтверждено получателем');
+          const now = Date.now();
+          let next = Infinity;
           for (const peerId of recipients) {
             if (!options.isCurrent(peerId)) return job.finish('Получатель вышел из комнаты');
-            options.send(peerId, payload, () => this.pending.get(id) === job && recipients.has(peerId) && options.isCurrent(peerId));
+            if ((retryAt.get(peerId) ?? 0) <= now) {
+              const count = attempts.get(peerId) ?? 0;
+              if (count >= ATTEMPTS) return job.finish('Фото не подтверждено получателем');
+              const queued = options.send(peerId, payload,
+                () => this.pending.get(id) === job && recipients.has(peerId) && options.isCurrent(peerId));
+              if (!queued && now >= queueDeadline) return job.finish('Очередь отправки фото занята');
+              if (queued) attempts.set(peerId, count + 1);
+              // A rejected enqueue has sent nothing. Don't wait for a receipt or
+              // re-enqueue photos already accepted for the other recipients.
+              retryAt.set(peerId, now + (queued ? RECEIPT_TIMEOUT : QUEUE_RETRY_MS));
+            }
+            next = Math.min(next, retryAt.get(peerId)!);
           }
-          timer = setTimeout(offer, RECEIPT_TIMEOUT);
+          if (this.pending.get(id) === job) timer = setTimeout(offer, Math.max(0, next - now));
         };
         offer();
       }).catch(() => job.finish('Не удалось подготовить фото к отправке'));

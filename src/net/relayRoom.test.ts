@@ -344,6 +344,27 @@ describe('релейная комната: живые Nostr-подписки и 
     expect(received).toHaveBeenCalledTimes(2);
   });
 
+  it('доставляет крупное фото пяти участникам за один проход, сохраняя приоритет чата', async () => {
+    const a = await connect([RELAYS[0]!]);
+    const peers = await Promise.all(Array.from({ length: 5 }, () => connect([RELAYS[0]!])));
+    await vi.advanceTimersByTimeAsync(15_500);
+    const listeners = peers.map((peer) => {
+      a.setRelayMediaPeer?.(peer.selfId, true);
+      peer.setRelayMediaPeer?.(a.selfId, true);
+      const listener = vi.fn();
+      peer.onMessage = listener;
+      return listener;
+    });
+    const photo = { t: 'relay-image', d: 'a'.repeat(60_000) };
+    for (const peer of peers) expect(a.sendBulk?.(photo, peer.selfId, () => true)).toBe(true);
+    const chat = { t: 'room-chat', d: 'фото отправляется' };
+    a.send(chat, peers[0]!.selfId);
+    await settle();
+    expect(listeners[0]).toHaveBeenCalledExactlyOnceWith(chat, a.selfId);
+    await vi.advanceTimersByTimeAsync(9_000);
+    for (const listener of listeners) expect(listener).toHaveBeenCalledWith(photo, a.selfId);
+  });
+
   it('передаёт один голосовой пакет на реле и сменой ключа исключает удалённого слушателя', async () => {
     const a = await connect([RELAYS[0]!]);
     const b = await connect([RELAYS[0]!]);

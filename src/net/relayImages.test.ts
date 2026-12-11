@@ -21,6 +21,40 @@ function transfer() {
 }
 
 describe('фото через реле: квитанции и повтор передачи', () => {
+  it('повторяет занятую очередь через 250 мс, не пересылая фото принявшему его участнику', async () => {
+    vi.useFakeTimers();
+    const sender = new RelayImageSender();
+    let ready!: () => void;
+    const offered = new Promise<void>((resolve) => { ready = resolve; });
+    const enqueue = vi.fn((peer: string) => {
+      ready();
+      return peer === 'one' || enqueue.mock.calls.length > 2;
+    });
+    const done = sender.send({ id, photo, scope: 'chat', recipients: ['one', 'two'],
+      isCurrent: () => true, send: enqueue });
+    await offered;
+    expect(enqueue.mock.calls.map(([peer]) => peer)).toEqual(['one', 'two']);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(enqueue.mock.calls.map(([peer]) => peer)).toEqual(['one', 'two', 'two']);
+    sender.acknowledge(id, 'one');
+    sender.acknowledge(id, 'two');
+    expect(await done).toMatchObject({ ok: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ограничивает ожидание постоянно занятой очереди и очищает таймер', async () => {
+    vi.useFakeTimers();
+    const sender = new RelayImageSender();
+    let ready!: () => void;
+    const offered = new Promise<void>((resolve) => { ready = resolve; });
+    const enqueue = vi.fn(() => { ready(); return false; });
+    const done = sender.send({ id, photo, scope: 'chat', recipients: ['one'], isCurrent: () => true, send: enqueue });
+    await offered;
+    await vi.advanceTimersByTimeAsync(42_000);
+    expect(await done).toMatchObject({ ok: false, error: 'Очередь отправки фото занята' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('повторяет передачу только для тех, кто ещё не подтвердил фото', async () => {
     vi.useFakeTimers();
     const { sender, enqueue, progress, queued, done } = transfer();

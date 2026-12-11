@@ -1622,6 +1622,29 @@
   display: block;
 }
 
+.hw-msg .hw-bubble.hw-bubble--photo {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.hw-bubble--photo .hw-msgimage {
+  border-radius: inherit;
+}
+
+.hw-msg .hw-bubble--photo .hw-msg-time {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.5);
+  color: #fff;
+  pointer-events: none;
+}
+
 .hw-msgimage-pending {
   display: flex;
   align-items: center;
@@ -1851,6 +1874,8 @@
   background: var(--hw-player-scrim);
   pointer-events: auto;
   backdrop-filter: blur(8px);
+  overflow: hidden;
+  touch-action: none;
 }
 
 .hw-imageviewer img {
@@ -1858,8 +1883,8 @@
   max-height: 86vh;
   border-radius: var(--radius-hw-md);
   box-shadow: 0 24px 60px rgb(0 0 0 / 0.6);
-  transition: transform 120ms linear;
   touch-action: none;
+  user-select: none;
 }
 
 .hw-imageviewer-close {
@@ -1874,6 +1899,7 @@
   background: var(--hw-glass);
   border: 1px solid var(--color-hw-line);
   color: var(--color-hw-ink);
+  z-index: 1;
 }
 
 .hw-imageviewer-hint {
@@ -1881,6 +1907,10 @@
   bottom: calc(var(--hw-safe-bottom) + 18px);
   font-size: 11px;
   color: var(--color-hw-dim);
+  z-index: 1;
+  pointer-events: none;
+  max-width: calc(100% - 32px);
+  text-align: center;
 }
 
 .hw-remoteaudio {

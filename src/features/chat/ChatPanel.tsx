@@ -71,7 +71,7 @@ function MessageBubble({
             {message.name}
           </span>
         )}
-        <div className={`hw-bubble${message.failed ? ' is-failed' : ''}`}>
+        <div className={`hw-bubble${message.kind === 'image' && imageUrl ? ' hw-bubble--photo' : ''}${message.failed ? ' is-failed' : ''}`}>
           {message.kind === 'image' ? (
             imageUrl ? (
               <button

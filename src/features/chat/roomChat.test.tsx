@@ -6,6 +6,19 @@ import { QUICK_REACTIONS } from './emoji';
 
 const noop = () => undefined;
 
+it('помечает загруженное фото для показа без пузырька и сохраняет время и открытие', () => {
+  const html = renderToStaticMarkup(<ChatPanel
+    messages={[{ id: 'p', from: 'a', name: 'Аня', color: '#6ff0c4', ts: 1, kind: 'image', imageId: 'p' }]}
+    images={{ p: 'blob:photo' }} transfers={{}} typingNames={[]} draft="" emojiOpen={false} recents={[]}
+    saveHistory={false} notice={null} canSend onDraft={noop} onSend={noop} onRetry={noop}
+    onCancelTransfer={noop} onOpenImage={noop} onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop}
+  />);
+  expect(html).toContain('hw-bubble--photo');
+  expect(html).toContain('aria-label="Открыть фото"');
+  expect(html).toContain('class="hw-msg-time"');
+  expect(html).toContain('src="blob:photo"');
+});
+
 it.each([false, true])('оставляет в шапке чата только переключатель истории (сохранение=%s)', (saveHistory) => {
   const html = renderToStaticMarkup(
     <ChatPanel

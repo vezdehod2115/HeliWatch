@@ -50,9 +50,11 @@ const MAX_DELIVERY_BYTES = 128 * 1024;
 const IN_BURST = 64;
 const IN_PER_MS = 32 / 1000; // Per socket, before signature verification.
 const OUT_BURST = 8;
-const OUT_PER_MS = 12 / 1000; // Per room, counting copies sent to backup relays.
+const OUT_PER_MS = 24 / 1000; // Per room, counting copies sent to backup relays.
 const BULK_BURST = 4;
-const BULK_PER_MS = 8 / 1000; // Leave room for commands and chat while transferring photos.
+const BULK_PER_MS = 16 / 1000; // Leave room for commands and chat while transferring photos.
+const OUTBOX_TICK = 100;
+const CONTROL_RESERVE = 2;
 const AUDIO_BURST = 3;
 const AUDIO_PER_MS = 7 / 1000; // No queue: don't replay a conversation after a network stall.
 const AUDIO_FRESH_MS = 5_000;
@@ -226,6 +228,7 @@ class RelayRoom implements Channel {
   private messageListener: Channel['onMessage'] = null;
   private resolveSubscription: (() => void) | undefined;
   private startTimer: ReturnType<typeof setTimeout> | undefined;
+  private outboxTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly timer: ReturnType<typeof setInterval>;
   private lastPresenceAt = -1;
   private nextPresenceAt = Date.now() + PRESENCE_INTERVAL;
@@ -330,6 +333,7 @@ class RelayRoom implements Channel {
     this.closed = true;
     clearInterval(this.timer);
     clearTimeout(this.startTimer);
+    clearTimeout(this.outboxTimer);
     this.resolveSubscription = undefined;
     this.advertise('-', this.links, Date.now());
     for (const link of this.links) this.closeSocket(link, true);
@@ -704,10 +708,19 @@ class RelayRoom implements Channel {
     this.bulkOutbox = this.bulkOutbox.filter(alive);
     this.flushFrames(this.outbox, now);
     this.flushFrames(this.bulkOutbox, now, this.bulkBudget);
+    // Presence/expiry housekeeping runs every 500 ms. Drain photo fragments more
+    // often so their rate budget isn't wasted between those ticks.
+    if ((this.outbox.length || this.bulkOutbox.length) && this.outboxTimer === undefined) {
+      this.outboxTimer = setTimeout(() => {
+        this.outboxTimer = undefined;
+        if (!this.closed) this.flushOutbox(Date.now());
+      }, OUTBOX_TICK);
+    }
   }
 
   private flushFrames(frames: Outbound[], now: number, extra?: Budget): void {
-    for (let i = 0; i < frames.length && this.output.tokens >= 1 && (!extra || extra.tokens >= 1);) {
+    const minimum = extra ? CONTROL_RESERVE + 1 : 1;
+    for (let i = 0; i < frames.length && this.output.tokens >= minimum && (!extra || extra.tokens >= 1);) {
       const frame = frames[i]!;
       const { peer } = frame;
       const routes = this.links.filter((link) => this.hasRoute(peer, link, now));
@@ -719,7 +732,7 @@ class RelayRoom implements Channel {
       let sent = false;
       let attempts = 0;
       for (const link of routes) {
-        if (this.output.tokens < 1 || (extra && extra.tokens < 1) || attempts >= 2 || (sent && !frame.backup)) break;
+        if (this.output.tokens < minimum || (extra && extra.tokens < 1) || attempts >= 2 || (sent && !frame.backup)) break;
         attempts++;
         this.output.tokens--;
         if (extra) extra.tokens--;
