@@ -97,17 +97,23 @@
 }
 
 .hw-app--room .hw-chathead {
-  padding: 4px 8px 4px 14px;
+  padding: 6px 8px;
 }
 
 .hw-app--room .hw-chathead strong {
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .hw-app--room .hw-chatpanel .hw-iconbtn {
   width: 44px;
   height: 44px;
   border-radius: 14px;
+}
+
+.hw-app--room .hw-chathead .hw-iconbtn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-hw-xs);
 }
 
 .hw-app--room .hw-chatmessages {
@@ -774,10 +780,6 @@
     --hw-room-composer-height: 54px;
   }
 
-  .hw-app--room .hw-chathead {
-    display: none;
-  }
-
   .hw-app--room .hw-chatpanel .hw-composer {
     padding: 4px;
   }
@@ -814,10 +816,6 @@
     flex: 1 1 0;
     margin-left: calc(var(--hw-safe-left) + 10px);
     margin-bottom: calc(var(--hw-safe-bottom) + 6px);
-  }
-
-  .hw-app--room[data-hw-keyboard] .hw-chathead {
-    display: none;
   }
 
   .hw-app--room[data-hw-keyboard] .hw-videowindow-top,
