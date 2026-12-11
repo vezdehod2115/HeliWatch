@@ -154,15 +154,27 @@ export function ChatPanel({
   onToggleSaveHistory,
 }: ChatPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
   const avatarFor = useRoomChatAvatarResolver();
 
   useEffect(() => {
     const list = listRef.current;
     if (list) {
+      followBottom.current = true;
       list.scrollTop = list.scrollHeight;
     }
   }, [messages.length, typingNames.length, emojiOpen]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (followBottom.current) list.scrollTop = list.scrollHeight;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
 
   const onFile = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
@@ -199,12 +211,16 @@ export function ChatPanel({
         </button>
       </header>
 
-      <div className="hw-chatmessages" ref={listRef}>
+      <div className="hw-chatmessages" ref={listRef} onScroll={(event) => {
+        const list = event.currentTarget;
+        followBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
+      }}>
         {messages.length === 0 ? (
-          <p className="hw-chatempty">
-            Пока пусто. Сообщения и фото видят все в комнате — как только сеть их
-            доставит.
-          </p>
+          <div className="hw-chatempty">
+            <span className="hw-chatempty-icon"><Icon name="chat" size={24} /></span>
+            <strong>Обсуждайте вместе</strong>
+            <p>Напишите первое сообщение или отправьте реакцию на видео.</p>
+          </div>
         ) : (
           messages.map((message) => (
             <MessageBubble

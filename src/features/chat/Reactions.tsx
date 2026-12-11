@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type CSSProperties } from 'react';
 import type { FloatingReaction } from '../../stores/chat';
 import { REACTION_FLOAT_MS } from './emoji';
 
@@ -22,7 +22,11 @@ function FloatingReactionItem({
   return (
     <span
       className={`hw-floating${reaction.self ? ' is-self' : ''}`}
-      style={{ left: `${reaction.x * 100}%`, top: `${reaction.y * 100}%` }}
+      style={{
+        left: `${reaction.x * 100}%`,
+        top: `${reaction.y * 100}%`,
+        '--hw-reaction-drift': `${(reaction.x - 0.5) * 160}px`,
+      } as CSSProperties}
       aria-hidden="true"
     >
       <span className="hw-floating-emoji">{reaction.emoji}</span>

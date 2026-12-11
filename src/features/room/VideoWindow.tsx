@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Icon } from '../../app/icons';
 import { PlaybackControls, type PlaybackControlActions } from '../../app/PlaybackControls';
-import { SiteQualityButton } from '../site/quality/SiteQuality';
 import { observeVideoWindow, type VideoWindowRect } from './videoWindowGeometry';
+import { SiteQualityOptions } from '../site/quality/SiteQuality';
+import type { SiteQualityController } from '../site/quality/useSiteQuality';
 
 export type { VideoWindowRect } from './videoWindowGeometry';
 
@@ -30,9 +31,8 @@ interface VideoWindowProps {
   playbackActions: PlaybackControlActions;
   onSearch: () => void;
   onQueue: () => void;
-  onAddToQueue: () => void;
   onToggleFullscreen?: () => void;
-  onOpenQuality?: () => void;
+  quality?: SiteQualityController;
 }
 
 /**
@@ -63,9 +63,8 @@ export function VideoWindow({
   playbackActions,
   onSearch,
   onQueue,
-  onAddToQueue,
   onToggleFullscreen,
-  onOpenQuality,
+  quality,
 }: VideoWindowProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const controlsVisible = found && controlsOpen && !viewOnly;
@@ -128,34 +127,10 @@ export function VideoWindow({
           {controlsVisible && (
             <div className="hw-videowindow-top">
               <span className="hw-videowindow-title" dir="auto" title={title || undefined}>{title || 'Видео'}</span>
-              {onOpenQuality && <SiteQualityButton onOpen={onOpenQuality} />}
-              {onToggleFullscreen ? (
-                <button
-                  type="button"
-                  className="hw-videowindow-chip hw-videowindow-fullbtn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleFullscreen();
-                  }}
-                  aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}
-                  title={fullscreen ? 'Свернуть' : 'На весь экран'}
-                >
-                  <Icon name={fullscreen ? 'minimize' : 'maximize'} size={14} />
-                </button>
-              ) : null}
-              {queueCount > 0 ? (
-                <button
-                  type="button"
-                  className="hw-videowindow-chip"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onQueue();
-                  }}
-                  aria-label="Очередь видео"
-                >
-                  <Icon name="list" size={13} /> {queueCount}
-                </button>
-              ) : null}
+              <button type="button" className="hw-playback-tool" onClick={(event) => {
+                event.stopPropagation();
+                onToggleControls();
+              }} aria-label="Скрыть панель"><Icon name="chevron-down" size={20} /></button>
             </div>
           )}
 
@@ -174,55 +149,33 @@ export function VideoWindow({
           ) : null}
 
           {controlsVisible && (
-            <PlaybackControls time={time} duration={duration} rate={rate} actions={playbackActions}>
-              <div className="hw-videowindow-row">
-                <button
-                  type="button"
-                  className="hw-iconbtn hw-iconbtn--small"
-                  onClick={onSearch}
-                  aria-label="Найти другое видео"
-                  title="Найти видео"
-                >
-                  <Icon name="search" size={18} />
+            <PlaybackControls time={time} duration={duration} rate={rate} actions={playbackActions}
+              onOpenQuality={quality?.enabled ? quality.show : undefined}
+              qualityNote={quality?.enabled ? undefined : 'Недоступно для этого видео'}
+              qualityLabel={quality?.state?.options.find((option) => option.id ===
+                (quality.state?.selected ?? quality.state?.current))?.label}
+              qualityOpen={quality?.open}
+              onCloseQuality={quality?.dismiss}
+              qualityContent={quality && <SiteQualityOptions controller={quality} />}
+              onToggleControls={onToggleControls}
+              menu={<>
+                <button type="button" className="hw-playback-tool" onClick={onQueue} aria-label={`Очередь видео: ${queueCount}`}>
+                  <Icon name="list" size={20} />{queueCount > 0 && <span>{queueCount}</span>}
                 </button>
+                {onToggleFullscreen && <button type="button" className="hw-playback-tool" onClick={onToggleFullscreen}
+                  aria-label={fullscreen ? 'Выйти из полного экрана' : 'На весь экран'}>
+                  <Icon name={fullscreen ? 'minimize' : 'maximize'} size={20} />
+                </button>}
+              </>}
+            >
                 <button
                   type="button"
                   className="hw-videowindow-playbtn"
                   onClick={onTogglePlay}
                   aria-label={playing ? 'Пауза' : 'Играть'}
                 >
-                  <Icon name={playing ? 'pause' : 'play'} size={22} />
+                  <Icon name={playing ? 'pause' : 'play'} size={30} />
                 </button>
-                {isHost && (
-                  <button
-                    type="button"
-                    className="hw-iconbtn hw-iconbtn--small"
-                    onClick={onAddToQueue}
-                    aria-label="Добавить в очередь"
-                    title="В очередь"
-                  >
-                    <Icon name="plus" size={18} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="hw-iconbtn hw-iconbtn--small"
-                  onClick={onQueue}
-                  aria-label="Очередь видео"
-                  title="Очередь"
-                >
-                  <Icon name="list" size={18} />
-                </button>
-                <button
-                  type="button"
-                  className="hw-iconbtn hw-iconbtn--small"
-                  onClick={onToggleControls}
-                  aria-label="Скрыть панель"
-                  title="Скрыть"
-                >
-                  <Icon name="chevron-down" size={18} />
-                </button>
-              </div>
             </PlaybackControls>
           )}
         </>

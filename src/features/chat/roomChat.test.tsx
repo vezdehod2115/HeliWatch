@@ -1,6 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import type { ChatMessage } from '../../net/protocol';
 import { ChatDock } from './ChatDock';
 import { ChatPanel } from './ChatPanel';
 import { QUICK_REACTIONS } from './emoji';
@@ -41,21 +40,20 @@ it('сохраняет панель эмодзи и быстрые реакци�
   expect(reactions.match(/<button\b/g)).toHaveLength(QUICK_REACTIONS.length);
 });
 
-const message: ChatMessage = {
-  id: 'm', from: 'guest', name: 'Гость', color: '#6ff0c4', ts: 1, kind: 'text', text: 'Привет',
-};
-
-it.each([null, message])('показывает в нижнем доке только микрофон и превью чата (%s)', (lastMessage) => {
+it.each([
+  { active: false, muted: false, status: 'Нажмите на микрофон, чтобы говорить', label: 'Включить голос' },
+  { active: true, muted: false, status: 'Вас слышат участники', label: 'Выключить микрофон' },
+  { active: true, muted: true, status: 'Микрофон выключен', label: 'Включить микрофон' },
+])('показывает состояние голоса: $status', ({ active, muted, status, label }) => {
   const html = renderToStaticMarkup(
     <ChatDock
-      lastMessage={lastMessage}
-      voice={{ supported: true, active: false, muted: false, level: 0, speaking: [], busy: false, canStart: true }}
+      voice={{ supported: true, active, muted, level: 0, speaking: [], busy: false, canStart: true }}
       onToggleMic={noop}
     />,
   );
   expect(html).toContain('data-hw-region="chatdock"');
-  expect(html).toContain(lastMessage ? 'Привет' : 'Чат комнаты — напишите первым');
+  expect(html).toContain(status);
   expect(html.match(/<button\b/g)).toHaveLength(1);
-  expect(html).toContain('aria-label="Включить голос"');
+  expect(html).toContain(`aria-label="${label}"`);
   expect(html).not.toContain('data-hw-region="reactions"');
 });

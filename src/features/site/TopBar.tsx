@@ -143,8 +143,8 @@ export function TopBar({
     return (
       <header className="hw-panel hw-topbar is-compact" data-hw-region="topbar" aria-label="Навигация сайта">
         <div className="hw-navrow">
-          <SiteNavButton action="back" onNav={onNav} disabled={!status.canGoBack} />
-          <SiteNavButton action="forward" onNav={onNav} disabled={!status.canGoForward} />
+          {status.canGoBack && <SiteNavButton action="back" onNav={onNav} />}
+          {status.canGoForward && <SiteNavButton action="forward" onNav={onNav} />}
           <SiteNavButton action="reload" onNav={onNav} />
 
           {status.loading && <span className="hw-dot is-busy" aria-hidden="true" />}

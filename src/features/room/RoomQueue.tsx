@@ -100,11 +100,15 @@ export function RoomQueue({
         </header>
 
         {items.length === 0 ? (
-          <p className="hw-note">
-            {canEdit
-              ? 'Очередь пуста. Откройте ролик в поиске и нажмите «В очередь» или добавьте текущее видео.'
-              : 'В очереди пока нет видео.'}
-          </p>
+          <div className="hw-queue-empty">
+            <span className="hw-chatempty-icon"><Icon name="list" size={26} /></span>
+            <strong>Что посмотрим дальше?</strong>
+            <p className="hw-note">
+              {canEdit
+                ? 'Добавляйте видео из поиска — они будут ждать здесь своей очереди.'
+                : 'Хост добавит сюда следующие видео.'}
+            </p>
+          </div>
         ) : (
           <ul className="hw-queue-list">
             {items.map((item, itemIndex) => {

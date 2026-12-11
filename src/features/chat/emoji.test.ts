@@ -24,9 +24,9 @@ describe('каталог эмодзи', () => {
     }
   });
 
-  it('быстрых реакций ровно 6–8 и все с подписями', () => {
+  it('быстрые реакции содержат 💯, уникальны и все с подписями', () => {
     expect(QUICK_REACTIONS.length).toBeGreaterThanOrEqual(6);
-    expect(QUICK_REACTIONS.length).toBeLessThanOrEqual(8);
+    expect(QUICK_REACTIONS).toContain('💯');
     expect(new Set(QUICK_REACTIONS).size).toBe(QUICK_REACTIONS.length);
     for (const emoji of QUICK_REACTIONS) {
       expect(isReactionPayload({ emoji })).toBe(true);

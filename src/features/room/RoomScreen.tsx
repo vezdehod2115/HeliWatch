@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEV_TOOLS } from '../../app/flags';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
 import { TopBar } from '../site/TopBar';
@@ -7,6 +7,7 @@ import { RoomBar } from './RoomBar';
 import { roomTitleOrCode } from './roomCopy';
 import { VideoWindow, type VideoWindowRect } from './VideoWindow';
 import { siteWindowRect } from './videoWindowGeometry';
+import { observeRoomViewport } from './roomViewport';
 import { RoomBackdrop } from './RoomBackdrop';
 import { RoomQueue } from './RoomQueue';
 import { BrowseOverlay } from './BrowseOverlay';
@@ -41,7 +42,6 @@ import { ImageViewer } from '../chat/ImageViewer';
 import { RemoteAudio } from '../voice/RemoteAudio';
 import { imageUrlFromBytes, prepareImage, type PreparedImage } from '../chat/imagePrep';
 import type { SiteController } from '../site/useSiteController';
-import { SiteQualityDialog } from '../site/quality/SiteQuality';
 import { useSiteQuality } from '../site/quality/useSiteQuality';
 import {
   BLANK_URL,
@@ -202,6 +202,11 @@ export function RoomScreen({
   onJoined,
   notify,
 }: RoomScreenProps) {
+  const roomRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = roomRef.current;
+    return element ? observeRoomViewport(element) : undefined;
+  }, []);
   const relayRoom = isRelayRoomCode(code);
   const snapshot = useRoomStore();
   const chat = useChatStore();
@@ -219,6 +224,7 @@ export function RoomScreen({
   const [pipActive, setPipActive] = useState(false);
   const [pipSupported, setPipSupported] = useState(true);
   const [moderationOpen, setModerationOpen] = useState(false);
+  const [playbackSettingsOpen, setPlaybackSettingsOpen] = useState(false);
   // Стрим файла хоста (этап 5): у хоста — исходящий поток, у зрителя — входящий.
   const [hostStreaming, setHostStreaming] = useState(false);
   const [streamInfo, setStreamInfo] = useState<StreamStartData | null>(null);
@@ -597,7 +603,11 @@ export function RoomScreen({
       if (!client) {
         return;
       }
-      const sent = client.sendReaction(emoji, { x: DEFAULT_REACTION_X, y: DEFAULT_REACTION_Y });
+      const position = {
+        x: DEFAULT_REACTION_X + (Math.random() - 0.5) * 0.32,
+        y: DEFAULT_REACTION_Y + (Math.random() - 0.5) * 0.06,
+      };
+      const sent = client.sendReaction(emoji, position);
       if (!sent) {
         return;
       }
@@ -605,8 +615,8 @@ export function RoomScreen({
         emoji,
         from: identity.userId,
         name: profile.displayName,
-        x: DEFAULT_REACTION_X,
-        y: DEFAULT_REACTION_Y,
+        x: sent.x ?? position.x,
+        y: sent.y ?? position.y,
         self: true,
       });
       rememberEmoji(emoji);
@@ -1557,6 +1567,7 @@ export function RoomScreen({
             setWindowControls(false);
             setViewerImageId(null);
             setModerationOpen(false);
+            setPlaybackSettingsOpen(false);
             setQueueOpen(false);
             exitBrowse();
           }
@@ -1585,6 +1596,10 @@ export function RoomScreen({
         if (event.t === 'error' && queueLaunch.current) queueLaunch.current = null;
         if (event.t === 'back-overlay') {
           if (dismissQuality()) return;
+          if (playbackSettingsOpen) {
+            setPlaybackSettingsOpen(false);
+            return;
+          }
           // Очередь поверх fullscreen: первый Back закрывает только меню.
           if (queueOpenRef.current) {
             setQueueOpen(false);
@@ -1641,17 +1656,23 @@ export function RoomScreen({
         if (action) {
           reportAction(action, sample);
         }
+        // Autoplay мог быть заблокирован: убираем ролик и после ручного запуска.
+        const client = clientRef.current;
+        if (videoEvent === 'playing' && sample.playing && client?.selfIsHost &&
+            canStartSitePlayback(client.playback.src.url ?? '', siteRef.current.status)) {
+          client.confirmQueuePlayback();
+        }
         // Очередь: по окончании ролика хост включает следующий.
         if (videoEvent === 'ended') {
           nextQueueRef.current();
         }
       }),
-    [site.onEvent, reportAction, moderationOpen, setQueueOpen, dismissQuality],
+    [site.onEvent, reportAction, moderationOpen, playbackSettingsOpen, setQueueOpen, dismissQuality],
   );
 
   // Постоянный чат не перехватывает «Назад»; его временные панели — да.
   const captureBack = chat.emojiOpen || viewerImageId !== null ||
-    moderationOpen || queueOpen || quality.open || browse || fullscreen;
+    moderationOpen || playbackSettingsOpen || queueOpen || quality.open || browse || fullscreen;
   useEffect(() => {
     siteRef.current.setBackCapture(captureBack);
   }, [captureBack]);
@@ -1696,6 +1717,7 @@ export function RoomScreen({
         queueLaunch.current = null;
         if (launch.replay) client.publishAction({ kind: 'seek', t: video.time }, video);
         client.publishAction({ kind: 'play' }, video);
+        client.confirmQueuePlayback();
       } else if (!video.playing && !launch.playRequested) {
         launch.playRequested = true;
         site.applyPlayback({ kind: 'play' });
@@ -1726,6 +1748,10 @@ export function RoomScreen({
     if (site.status.backRootAt > backAtMount.current) {
       backAtMount.current = site.status.backRootAt;
       if (dismissQuality()) return;
+      if (playbackSettingsOpen) {
+        setPlaybackSettingsOpen(false);
+        return;
+      }
       if (queueOpenRef.current) {
         setQueueOpen(false);
         return;
@@ -1736,7 +1762,7 @@ export function RoomScreen({
       }
       leave();
     }
-  }, [site.status.backRootAt, leave, dismissQuality]);
+  }, [site.status.backRootAt, leave, dismissQuality, playbackSettingsOpen]);
 
   const stopHostStream = useCallback(
     (reason: 'host-stop' | 'error' | 'ended' = 'host-stop') => {
@@ -2403,6 +2429,8 @@ export function RoomScreen({
   };
 
   const playbackActions: PlaybackControlActions = {
+    settingsOpen: playbackSettingsOpen,
+    onSettingsOpenChange: setPlaybackSettingsOpen,
     onSeekTo: (seconds) => applyAndReport({ kind: 'seek', t: seconds }),
     onSeekBy: seekBy,
     onRate: (rate) => applyAndReport({ kind: 'rate', rate }),
@@ -2437,6 +2465,7 @@ export function RoomScreen({
 
   return (
     <div
+      ref={roomRef}
       className={`hw-app hw-app--room hw-app--${snapshot.mode}${
         pipActive ? ' hw-app--pip' : ''
       }${browse ? ' hw-app--browsing' : ''}${fullscreen ? ' hw-app--fullscreen' : ''}`}
@@ -2557,8 +2586,7 @@ export function RoomScreen({
                   playbackActions={playbackActions}
                   onSearch={enterBrowse}
                   onQueue={() => setQueueOpen(true)}
-                  onAddToQueue={addCurrentToQueue}
-                  onOpenQuality={quality.enabled ? quality.show : undefined}
+                  quality={quality}
                   onToggleFullscreen={() => setFullscreen((value) => !value)}
                 />
               )}
@@ -2688,7 +2716,6 @@ export function RoomScreen({
 
       {showRoomPanels && (
         <ChatDock
-          lastMessage={lastMessage}
           voice={{
             supported: isVoiceSupported() && (!relayRoom || isRelayVoiceSupported()),
             unavailableReason: relayRoom && !isRelayVoiceSupported()
@@ -2783,7 +2810,6 @@ export function RoomScreen({
         />
       )}
 
-      <SiteQualityDialog controller={quality} />
       <RemoteAudio streams={remoteStreams} volume={settings.voiceVolume} />
 
       {(unavailable || snapshot.phase === 'closed' || snapshot.phase === 'error') && (

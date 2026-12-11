@@ -1,5 +1,6 @@
 @import './theme.css';
 @import './navigation.css';
+@import './room.css';
 
 @layer base {
   html,
@@ -1981,7 +1982,7 @@
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -230%) scale(0.94);
+    transform: translate(calc(-50% + var(--hw-reaction-drift, 0px)), -230%) scale(0.94);
   }
 }
 

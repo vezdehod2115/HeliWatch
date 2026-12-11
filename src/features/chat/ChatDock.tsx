@@ -1,7 +1,4 @@
 import { Icon } from '../../app/icons';
-import type { ChatMessage } from '../../net/protocol';
-import { Avatar } from '../profile/Avatar';
-import { useRoomChatAvatarResolver } from './roomChatAvatars';
 
 export interface VoiceView {
   supported: boolean;
@@ -17,33 +14,33 @@ export interface VoiceView {
 }
 
 interface ChatDockProps {
-  lastMessage: ChatMessage | null;
   voice: VoiceView;
   onToggleMic: () => void;
 }
 
-function lastMessageText(message: ChatMessage | null): string {
-  if (!message) {
-    return 'Чат комнаты — напишите первым';
-  }
-  if (message.kind === 'image') {
-    return message.pending ? 'Фото передаётся…' : '📷 Фото';
-  }
-  return message.text ?? '';
-}
-
-/** Нижний док комнаты: микрофон и строка последнего сообщения. */
-export function ChatDock({ lastMessage, voice, onToggleMic }: ChatDockProps) {
+/** Состояние голоса и крупная кнопка микрофона под чатом. */
+export function ChatDock({ voice, onToggleMic }: ChatDockProps) {
   const micLabel = voice.unavailableReason ?? (voice.active
     ? voice.muted
       ? 'Включить микрофон'
       : 'Выключить микрофон'
     : 'Включить голос');
   const speaker = voice.speaking.filter(Boolean);
-  const avatarFor = useRoomChatAvatarResolver();
+  const micOn = voice.active && !voice.muted;
+  const status = !voice.supported
+    ? voice.unavailableReason ?? 'Микрофон недоступен'
+    : voice.busy
+      ? 'Подключаем микрофон…'
+      : !voice.canStart && !voice.active
+        ? 'Голос появится после подключения'
+        : micOn
+          ? 'Вас слышат участники'
+          : voice.active
+            ? 'Микрофон выключен'
+            : 'Нажмите на микрофон, чтобы говорить';
 
   return (
-    <div className="hw-chatdock" data-hw-region="chatdock">
+    <div className={`hw-chatdock${micOn ? ' is-live' : ''}`} data-hw-region="chatdock">
       <button
         type="button"
         className={`hw-mic${voice.active ? ' is-on' : ''}${voice.muted ? ' is-muted' : ''}`}
@@ -61,27 +58,12 @@ export function ChatDock({ lastMessage, voice, onToggleMic }: ChatDockProps) {
         />
       </button>
 
-      <div className="hw-lastmsg">
-        {speaker.length > 0 ? (
-          <span className="hw-speakline">
-            <span className="hw-speaking-dot" aria-hidden="true" />
-            {speaker.length === 1 ? `Говорит ${speaker[0]}` : `Говорят: ${speaker.join(', ')}`}
-          </span>
-        ) : (
-          <>
-            {lastMessage && <Avatar {...avatarFor(lastMessage)} size={22} />}
-            <span className="hw-lastmsg-text" dir="auto">
-              {lastMessage && (
-                <>
-                  <b style={{ color: lastMessage.self ? undefined : lastMessage.color }}>
-                    {lastMessage.self ? 'Вы' : lastMessage.name}:
-                  </b>{' '}
-                </>
-              )}
-              {lastMessageText(lastMessage)}
-            </span>
-          </>
-        )}
+      <div className="hw-voice-copy" role="status">
+        <strong className={speaker.length > 0 ? 'hw-speakline' : undefined}>
+          {speaker.length > 0 && <span className="hw-speaking-dot" aria-hidden="true" />}
+          <span>{speaker.length === 1 ? `Говорит ${speaker[0]}` : speaker.length > 1 ? `Говорят: ${speaker.join(', ')}` : 'Голосовой чат'}</span>
+        </strong>
+        <small>{status}</small>
       </div>
     </div>
   );

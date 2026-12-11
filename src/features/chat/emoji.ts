@@ -65,9 +65,9 @@ export const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   },
 ];
 
-/** Быстрые реакции: 8 штук — по ширине панели без прокрутки (§7). */
+/** Быстрые реакции; на узком экране ряд прокручивается по горизонтали. */
 export const QUICK_REACTIONS: readonly string[] = [
-  '👍', '❤️', '😂', '😮', '😢', '🔥', '👏', '💀',
+  '👍', '❤️', '😂', '😮', '😢', '🔥', '💯', '👏', '💀',
 ];
 
 export const REACTION_LABELS: Record<string, string> = {
@@ -77,6 +77,7 @@ export const REACTION_LABELS: Record<string, string> = {
   '😮': 'Ого',
   '😢': 'Грустно',
   '🔥': 'Огонь',
+  '💯': 'На все сто',
   '👏': 'Браво',
   '💀': 'Умер от смеха',
 };

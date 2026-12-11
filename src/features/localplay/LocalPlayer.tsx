@@ -328,26 +328,16 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
               </button>
             </div>
             {controlsVisible && (
-              <PlaybackControls {...playbackView} actions={playbackActions}>
-                <div className="hw-videowindow-row">
+              <PlaybackControls {...playbackView} actions={playbackActions} onToggleControls={onToggleControls}
+                qualityNote="Определяется выбранным файлом">
                   <button
                     type="button"
                     className="hw-videowindow-playbtn"
                     onClick={toggle}
                     aria-label={playbackView.playing ? 'Пауза' : 'Играть'}
                   >
-                    <Icon name={playbackView.playing ? 'pause' : 'play'} size={22} />
+                    <Icon name={playbackView.playing ? 'pause' : 'play'} size={30} />
                   </button>
-                  <button
-                    type="button"
-                    className="hw-iconbtn hw-iconbtn--small"
-                    onClick={onToggleControls}
-                    aria-label="Скрыть панель"
-                    title="Скрыть"
-                  >
-                    <Icon name="chevron-down" size={18} />
-                  </button>
-                </div>
               </PlaybackControls>
             )}
           </>

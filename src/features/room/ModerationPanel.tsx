@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../app/icons';
 import {
   ROOM_LIMIT_MAX,
@@ -9,6 +9,7 @@ import {
 } from '../../net/protocol';
 import type { RoomPhase } from '../../net/room';
 import { ROOM_PHASE_LABELS } from './roomCopy';
+import { Avatar } from '../profile/Avatar';
 
 const MODE_LABELS: Record<RoomMode, string> = {
   site: 'сайт',
@@ -82,11 +83,25 @@ export function ModerationPanel({
   onCloseRoom,
 }: ModerationPanelProps) {
   const [banFor, setBanFor] = useState<string | null>(null);
+  const [actionsFor, setActionsFor] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState(title);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (open) {
       setBanFor(null);
+      setActionsFor(null);
       setTitleDraft(title);
     }
   }, [open, title]);
@@ -103,6 +118,29 @@ export function ModerationPanel({
       aria-label="Участники комнаты"
       data-hw-region="moderation"
       data-hw-block
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        } else if (event.key === 'Tab') {
+          const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), select:not(:disabled), summary',
+          )].filter((control) => control.getClientRects().length > 0);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (event.shiftKey && event.target === first) {
+            event.preventDefault();
+            last?.focus();
+          } else if (!event.shiftKey && event.target === last) {
+            event.preventDefault();
+            first?.focus();
+          }
+        }
+      }}
     >
       <div className="hw-modal-card hw-moderation">
         <header className="hw-modal-head">
@@ -112,6 +150,7 @@ export function ModerationPanel({
             {members.length}/{limit}
           </span>
           <button
+            ref={closeRef}
             type="button"
             className="hw-iconbtn"
             onClick={onClose}
@@ -149,7 +188,7 @@ export function ModerationPanel({
             const isHost = member.userId === hostUserId || member.host;
             return (
               <li key={member.userId} className="hw-moderation-row">
-                <span className="hw-member-dot" style={{ background: member.color }} />
+                <Avatar hash={member.avatarHash} name={member.name} color={member.color} size={36} />
                 <div className="hw-moderation-name">
                   <strong>{member.name}</strong>
                   <span className="hw-moderation-flags">
@@ -163,49 +202,65 @@ export function ModerationPanel({
                   </span>
                 </div>
 
-                {canModerate && !isSelf ? (
-                  <div className="hw-moderation-actions">
+                {canModerate && !isSelf && (
+                  <button
+                    type="button"
+                    className={`hw-iconbtn${actionsFor === member.userId ? ' is-active' : ''}`}
+                    aria-label={`Действия для ${member.name}`}
+                    aria-expanded={actionsFor === member.userId}
+                    aria-controls={`hw-member-actions-${member.userId}`}
+                    onClick={() => {
+                      setActionsFor(actionsFor === member.userId ? null : member.userId);
+                      setBanFor(null);
+                    }}
+                  >
+                    <Icon name="more" size={20} />
+                  </button>
+                )}
+
+                {canModerate && !isSelf && actionsFor === member.userId ? (
+                  <div className="hw-moderation-actions" id={`hw-member-actions-${member.userId}`}>
                     <button
                       type="button"
-                      className="hw-iconbtn"
+                      className="hw-ghost"
                       title={relayRoom ? 'Голос доступен в прямой комнате' : 'Попросить выключить микрофон'}
                       disabled={relayRoom}
                       aria-label={`Попросить ${member.name} выключить микрофон`}
                       onClick={() => onMute(member.userId)}
                     >
-                      <Icon name="mic-off" size={16} />
+                      <Icon name="mic-off" size={16} /> Микрофон
                     </button>
                     <button
                       type="button"
-                      className="hw-iconbtn"
+                      className="hw-ghost"
                       title="Передать хост"
                       aria-label={`Передать хост ${member.name}`}
                       onClick={() => onTransfer(member.userId)}
                     >
-                      <Icon name="crown" size={16} />
+                      <Icon name="crown" size={16} /> Передать хост
                     </button>
                     <button
                       type="button"
-                      className="hw-iconbtn"
+                      className="hw-ghost is-danger"
                       title="Исключить"
                       aria-label={`Исключить ${member.name}`}
                       onClick={() => onKick(member.userId)}
                     >
-                      <Icon name="close" size={16} />
+                      <Icon name="close" size={16} /> Исключить
                     </button>
                     <button
                       type="button"
-                      className="hw-iconbtn is-danger"
+                      className="hw-ghost is-danger"
                       title="Забанить"
                       aria-label={`Забанить ${member.name}`}
                       onClick={() => setBanFor(banFor === member.userId ? null : member.userId)}
                     >
-                      <Icon name="lock" size={16} />
+                      <Icon name="lock" size={16} /> Забанить
                     </button>
                   </div>
                 ) : null}
 
-                {banFor === member.userId ? (
+                {canModerate && !isSelf && banFor === member.userId ? (
                   <div className="hw-banrow">
                     <span>Бан:</span>
                     <button
@@ -263,10 +318,12 @@ export function ModerationPanel({
         )}
 
         {canModerate ? (
-          <section className="hw-moderation-settings">
-            <h3>
-              <Icon name="settings" size={15} /> Настройки комнаты
-            </h3>
+          <details className="hw-moderation-settings">
+            <summary>
+              <Icon name="settings" size={18} /> Настройки комнаты
+              <Icon name="chevron-down" size={18} />
+            </summary>
+            <div className="hw-moderation-settings-body">
             <div className="hw-inlineform">
               <input
                 className="hw-field"
@@ -330,7 +387,8 @@ export function ModerationPanel({
             <button type="button" className="hw-ghost is-danger hw-close-room" onClick={onCloseRoom}>
               Закрыть комнату для всех
             </button>
-          </section>
+            </div>
+          </details>
         ) : (
           <p className="hw-note">
             Управлять комнатой может только хост. Он же видит «стук» и решает,

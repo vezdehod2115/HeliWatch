@@ -212,6 +212,47 @@ describe('Очередь сайта: порядок и подтверждени�
 });
 
 describe('RoomClient: синхронизация очереди сайта', () => {
+  it('удаляет видео после начала воспроизведения у хоста, гостей и поздно вошедших', async () => {
+    const host = await participant('host', 'host');
+    const guest = await participant('guest', 'guest');
+    host.client.publishQueue([FIRST, SECOND, THIRD], 0);
+    host.channel.link(guest.channel);
+    await vi.waitFor(() => expect(guest.client.phase).toBe('joined'));
+
+    expect(host.client.selectQueueItem(1)).toEqual(SECOND);
+    expect(host.client.confirmQueuePlayback()).toBe(false);
+    expect(queueEvents(host.events).at(-1)).toEqual(queueEvent([FIRST, SECOND, THIRD], 1));
+    host.client.publishAction({ kind: 'play' }, VIDEO_SAMPLE);
+    expect(guest.client.confirmQueuePlayback()).toBe(false);
+    expect(host.client.confirmQueuePlayback()).toBe(true);
+    expect(host.client.confirmQueuePlayback()).toBe(false);
+    expect(host.client.playback.src.url).toBe(SECOND.url);
+    expect(host.client.playback.playing).toBe(true);
+    await vi.waitFor(() => expect(queueEvents(guest.events).at(-1)).toEqual(queueEvent([FIRST, THIRD], 0)));
+    expect(nextSiteQueueIndex([FIRST, THIRD], SECOND.url)).toBe(0);
+
+    const late = await participant('late', 'guest');
+    host.channel.link(late.channel);
+    await vi.waitFor(() => expect(queueEvents(late.events).at(-1)).toEqual(queueEvent([FIRST, THIRD], 0)));
+    await Promise.all([host.client.stop(), guest.client.stop(), late.client.stop()]);
+  });
+
+  it('при одинаковом адресе удаляет только запущенный плеер, включая последний элемент', async () => {
+    const host = await participant('host', 'host');
+    const first = { url: 'https://film.example/123', title: 'Первый плеер', player: [] };
+    const second = { ...first, title: 'Второй плеер', player: [{ url: 'https://player.example/embed', index: 0 }] };
+    host.client.publishQueue([first, second], 0);
+    host.client.selectQueueItem(1);
+    host.client.publishAction({ kind: 'play' }, VIDEO_SAMPLE);
+    expect(host.client.confirmQueuePlayback()).toBe(true);
+    expect(queueEvents(host.events).at(-1)).toEqual(queueEvent([first], 0));
+    host.client.selectQueueItem(0);
+    host.client.publishAction({ kind: 'play' }, VIDEO_SAMPLE);
+    expect(host.client.confirmQueuePlayback()).toBe(true);
+    expect(queueEvents(host.events).at(-1)).toEqual(queueEvent([], 0));
+    await host.client.stop();
+  });
+
   it('передаёт выбор обоих плееров при том же URL, включая поздний вход и смену очереди', async () => {
     const host = await participant('host', 'host');
     const player = [{ url: 'https://player.example/embed', index: 0 }];

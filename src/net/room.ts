@@ -690,6 +690,19 @@ export class RoomClient {
     return item;
   }
 
+  /** Убираем запущенный ролик только после подтверждения воспроизведения хостом. */
+  confirmQueuePlayback(): boolean {
+    if (!this.selfIsHost || this.meta.mode !== 'site' || !this.canPublish() || !this.stateValue.playing) {
+      return false;
+    }
+    const queue = this.siteQueue;
+    const source = this.stateValue.src;
+    const index = queue?.items.findIndex((item) => item.url === source.url &&
+      JSON.stringify(item.player ?? []) === JSON.stringify(source.player ?? [])) ?? -1;
+    if (!queue || index < 0) return false;
+    return this.publishQueue(queue.items.filter((_, itemIndex) => itemIndex !== index), 0);
+  }
+
   private sendSiteUrl(url: string, sample?: PlaybackSample, player?: PlaybackSource['player']): void {
     this.setLocalPlayback(
       { mode: 'site', url, duration: sample?.duration ?? 0, ...(player !== undefined ? { player } : {}) },

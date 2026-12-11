@@ -50,9 +50,39 @@ function help(state: QualityDialogState): string {
   }
 }
 
-/** Room overlay stays in the app WebView, outside the video window and its tap handler. */
+/** Shared by the player submenu and the standalone quality dialog. */
+export function SiteQualityOptions({ controller }: { controller: SiteQualityController }) {
+  const { state, retry, select } = controller;
+  if (!state) return null;
+  const message = help(state);
+  const current = state.options.find(({ id }) => id === state.current)?.label;
+  const retryable = state.status === 'stale' || state.status === 'unsupported' || state.status === 'timeout';
+  return <>
+    <p className="hw-quality-note">Только на вашем устройстве. Выбор не меняет качество у других участников.</p>
+    {current && <p className="hw-quality-current">Сейчас в плеере: <strong>{current}</strong></p>}
+    {state.status === 'ready' && (
+      <ul className="hw-quality-options" aria-label="Доступное качество видео">
+        {state.options.map(({ id, label }) => (
+          <li key={id}>
+            <button type="button" className="hw-quality-option"
+              aria-pressed={state.selected === id} aria-disabled={state.pending !== null}
+              onClick={() => { if (!state.pending) select(id); }}>
+              <span>{label}</span>
+              {state.selected === id && <span className="hw-quality-tag">Выбрано</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    )}
+    <div className="hw-quality-status" role="status">{message}</div>
+    {retryable && <button type="button" className="hw-quality-retry" onClick={retry}>
+      <Icon name="reload" size={16} /> Проверить ещё раз
+    </button>}
+  </>;
+}
+
 export function SiteQualityDialog({ controller }: { controller: SiteQualityController }) {
-  const { state, dismiss, retry, select } = controller;
+  const { state, dismiss } = controller;
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const visible = controller.open && !!state;
@@ -66,9 +96,6 @@ export function SiteQualityDialog({ controller }: { controller: SiteQualityContr
   }, [visible]);
 
   if (!visible || !state) return null;
-  const message = help(state);
-  const current = state.options.find(({ id }) => id === state.current)?.label;
-  const retryable = state.status === 'stale' || state.status === 'unsupported' || state.status === 'timeout';
   return (
     <div
       className="hw-modal hw-quality"
@@ -108,32 +135,7 @@ export function SiteQualityDialog({ controller }: { controller: SiteQualityContr
             <Icon name="close" size={18} />
           </button>
         </header>
-        <p className="hw-quality-note">Только на вашем устройстве. Выбор не меняет качество у других участников.</p>
-        {current && <p className="hw-quality-current">Сейчас в плеере: <strong>{current}</strong></p>}
-        {state.status === 'ready' && (
-          <ul className="hw-quality-options" aria-label="Доступное качество видео">
-            {state.options.map(({ id, label }) => (
-              <li key={id}>
-                <button
-                  type="button"
-                  className="hw-quality-option"
-                  aria-pressed={state.selected === id}
-                  aria-disabled={state.pending !== null}
-                  onClick={() => { if (!state.pending) select(id); }}
-                >
-                  <span>{label}</span>
-                  {state.selected === id && <span className="hw-quality-tag">Выбрано</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="hw-quality-status" role="status">{message}</div>
-        {retryable && (
-          <button type="button" className="hw-quality-retry" onClick={retry}>
-            <Icon name="reload" size={16} /> Проверить ещё раз
-          </button>
-        )}
+        <SiteQualityOptions controller={controller} />
       </div>
     </div>
   );

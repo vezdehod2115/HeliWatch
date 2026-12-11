@@ -71,12 +71,19 @@ describe('панель сайта в комнате', () => {
   it('оставляет навигацию, поиск, очередь и полный доступный заголовок на открытой странице', () => {
     const title = 'Полное название очень длинного видео / часть 1';
     const html = render({ url: pageUrl, title, canGoBack: true });
-    for (const label of ['Назад по истории сайта', 'Вперёд по истории сайта', 'Перезагрузить сайт', 'Очередь видео', 'Найти видео']) {
+    for (const label of ['Назад по истории сайта', 'Перезагрузить сайт', 'Очередь видео', 'Найти видео']) {
       expect(html).toContain(`aria-label="${label}"`);
     }
     expect(html).toContain(`title="${title}" aria-busy="false">${title}</span>`);
-    expect(html).toContain('disabled="" aria-label="Вперёд по истории сайта"');
+    expect(html).not.toContain('aria-label="Вперёд по истории сайта"');
     expect(html).not.toContain('hw-dot');
+  });
+
+  it('показывает обе кнопки истории, когда в обоих направлениях есть страницы', () => {
+    const html = render({ url: pageUrl, canGoBack: true, canGoForward: true });
+    expect(html).toContain('aria-label="Назад по истории сайта"');
+    expect(html).toContain('aria-label="Вперёд по истории сайта"');
+    expect(html).not.toContain('disabled');
   });
 
   it.each(['', pageUrl, '/library/video-one', 'library/video-one', 'video-one', 'video-one?token=private'])('не использует %j как название страницы', (title) => {

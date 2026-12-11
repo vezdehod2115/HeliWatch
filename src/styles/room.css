@@ -1,0 +1,820 @@
+/* Комната: компактное видео, читаемый чат и действия размером с касание. */
+.hw-app--room:not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing) {
+  top: var(--hw-room-top, 0px);
+  bottom: auto;
+  height: var(--hw-room-height, 100%);
+  overflow-anchor: none;
+}
+
+.hw-app--room .hw-room-backdrop:not(.is-full) {
+  top: calc(var(--hw-backdrop-y, 0px) - var(--hw-room-top, 0px));
+}
+
+.hw-app--room[data-hw-keyboard] .hw-chatdock {
+  display: none;
+}
+
+.hw-app--room[data-hw-keyboard] .hw-roombar-summary {
+  display: none;
+}
+
+.hw-app--room .hw-roombar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 4px;
+  margin-inline: calc(var(--hw-safe-left) + 10px) calc(var(--hw-safe-right) + 10px);
+  padding: 4px;
+  border-radius: 20px;
+  box-shadow: none;
+}
+
+.hw-app--room .hw-roombar-invite {
+  min-width: 0;
+}
+
+.hw-app--room .hw-roombar-actions {
+  gap: 0;
+}
+
+.hw-app--room .hw-roombar .hw-roomcode {
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: clamp(10px, 3.15vw, 14px);
+}
+
+.hw-app--room .hw-roombar-summary {
+  grid-column: 1 / -1;
+  padding: 0 8px 4px;
+}
+
+.hw-app--room .hw-roombar-members {
+  border-radius: 14px;
+  background: var(--hw-glass);
+}
+
+.hw-app--room .hw-topbar.is-compact {
+  margin: 8px calc(var(--hw-safe-right) + 10px) 0 calc(var(--hw-safe-left) + 10px);
+  padding: 4px;
+  border-radius: 18px;
+  box-shadow: none;
+}
+
+.hw-app--room .hw-topbar.is-compact .hw-iconbtn {
+  width: 44px;
+  height: 44px;
+}
+
+.hw-app--room .hw-pagetitle {
+  font-size: 13px;
+}
+
+.hw-app--room .hw-chatpanel {
+  --hw-room-composer-height: 64px;
+  min-height: 0;
+  margin: 8px calc(var(--hw-safe-right) + 10px) 0 calc(var(--hw-safe-left) + 10px);
+  padding: 0;
+  border: 1px solid var(--hw-surface-line);
+  border-radius: 22px;
+  overflow: hidden;
+}
+
+.hw-app--room .hw-chathead {
+  padding: 4px 8px 4px 14px;
+}
+
+.hw-app--room .hw-chathead strong {
+  font-size: 14px;
+}
+
+.hw-app--room .hw-chatpanel .hw-iconbtn {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+}
+
+.hw-app--room .hw-chatmessages {
+  padding: 12px;
+  gap: 10px;
+}
+
+.hw-app--room .hw-bubble {
+  padding: 9px 12px 7px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.hw-app--room .hw-msg-author {
+  font-size: 11px;
+}
+
+.hw-app--room .hw-msg-time {
+  font-size: 10px;
+}
+
+.hw-app--room .hw-chatempty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-block: 12px;
+  color: var(--color-hw-muted);
+  font-size: 13px;
+}
+
+.hw-chatempty-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 18px;
+  background: var(--color-hw-accent-soft);
+  color: var(--color-hw-accent);
+}
+
+.hw-app--room .hw-chatempty strong {
+  color: var(--color-hw-ink);
+  font-size: 15px;
+}
+
+.hw-app--room .hw-chatempty p {
+  margin: 0;
+}
+
+.hw-app--room .hw-reactionsrow {
+  gap: 2px;
+  padding: 2px 6px;
+  scroll-padding-inline: 6px;
+}
+
+.hw-app--room .hw-reactionbtn {
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 14px;
+}
+
+.hw-app--room .hw-chatpanel .hw-composer {
+  min-height: var(--hw-room-composer-height);
+  height: auto;
+  padding: 8px;
+  gap: 2px;
+  align-items: center;
+}
+
+.hw-app--room .hw-chatinput {
+  min-height: 44px;
+  padding: 11px 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.hw-app--room .hw-send {
+  width: 44px;
+  height: 44px;
+  border-radius: 16px;
+}
+
+/* Эмодзи раскрываются над полем, не выталкивая его с низкого экрана. */
+.hw-app--room .hw-chatpanel .hw-emojipanel {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  bottom: calc(var(--hw-room-composer-height) + 49px);
+  max-height: calc(100% - var(--hw-room-composer-height) - 49px);
+  width: 100%;
+  box-shadow: 0 -12px 24px rgb(0 0 0 / 0.12);
+}
+
+.hw-app--room .hw-chatdock {
+  margin: 8px calc(var(--hw-safe-right) + 10px) calc(var(--hw-safe-bottom) + 8px)
+    calc(var(--hw-safe-left) + 10px);
+  padding: 6px 10px 6px 6px;
+  gap: 10px;
+  border-radius: 20px;
+  box-shadow: none;
+}
+
+.hw-app--room .hw-chatdock.is-live {
+  border-color: var(--color-hw-line-strong);
+}
+
+.hw-app--room .hw-mic {
+  width: 44px;
+  height: 44px;
+  border-radius: 15px;
+}
+
+.hw-voice-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hw-voice-copy strong,
+.hw-voice-copy small,
+.hw-voice-copy .hw-speakline > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hw-voice-copy strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.hw-voice-copy small {
+  font-size: 11px;
+  color: var(--color-hw-muted);
+}
+
+.hw-app--room .hw-modal[data-hw-region='moderation'],
+.hw-app--room .hw-modal.hw-queue {
+  z-index: 81;
+}
+
+.hw-app--room .hw-moderation,
+.hw-app--room .hw-queue-card {
+  padding: 0 16px 16px;
+  gap: 14px;
+  border-radius: 28px;
+}
+
+.hw-app--room :is(.hw-moderation, .hw-queue-card) > .hw-modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  min-height: 64px;
+  margin-inline: -16px;
+  padding: 8px 12px 8px 20px;
+  background: var(--hw-surface-gradient);
+  border-bottom: 1px solid var(--hw-surface-line);
+}
+
+.hw-app--room :is(.hw-moderation, .hw-queue-card) .hw-modal-head h2 {
+  min-width: 0;
+  font-size: 18px;
+}
+
+.hw-app--room :is(.hw-moderation, .hw-queue-card) .hw-iconbtn {
+  width: 44px;
+  height: 44px;
+}
+
+.hw-app--room .hw-roomdetails {
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--hw-surface-inset);
+}
+
+.hw-app--room .hw-moderation-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 18px;
+}
+
+.hw-app--room .hw-moderation-name {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.hw-app--room .hw-moderation-name strong {
+  font-size: 14px;
+}
+
+.hw-app--room .hw-moderation-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hw-surface-line);
+}
+
+.hw-app--room .hw-moderation-actions .hw-ghost {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  height: auto;
+  padding: 8px;
+  font-size: 12px;
+}
+
+.hw-app--room .hw-banrow {
+  grid-column: 1 / -1;
+}
+
+.hw-app--room .hw-banrow .hw-ghost {
+  min-height: 44px;
+}
+
+.hw-app--room .hw-moderation-settings {
+  display: block;
+  padding-top: 0;
+}
+
+.hw-moderation-settings > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  color: var(--color-hw-ink);
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+
+.hw-moderation-settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.hw-moderation-settings > summary svg:last-child {
+  margin-inline-start: auto;
+  color: var(--color-hw-muted);
+}
+
+.hw-moderation-settings[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+.hw-moderation-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hw-app--room .hw-moderation-settings .hw-inlineform {
+  flex-wrap: wrap;
+}
+
+.hw-app--room .hw-moderation-settings .hw-field {
+  min-width: 0;
+  min-height: 44px;
+}
+
+.hw-app--room .hw-close-room {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  margin-top: 8px;
+}
+
+.hw-app--room .hw-queue-row {
+  padding: 8px;
+  border-radius: 18px;
+}
+
+.hw-app--room .hw-queue-main {
+  min-height: 48px;
+}
+
+.hw-app--room .hw-queue-index {
+  width: 32px;
+  height: 32px;
+  border-radius: 12px;
+}
+
+.hw-app--room .hw-queue-text strong {
+  font-size: 14px;
+}
+
+.hw-app--room .hw-queue-text small {
+  font-size: 11px;
+}
+
+.hw-queue-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 8px;
+  text-align: center;
+}
+
+.hw-queue-empty strong {
+  font-size: 17px;
+}
+
+.hw-queue-empty .hw-note {
+  max-width: 300px;
+  margin: 0;
+  font-size: 13px;
+}
+
+/* Управление плеером: главное действие в центре, время и инструменты у края. */
+.hw-app--room .hw-videowindow-controls {
+  inset: 0;
+  padding: 0;
+  display: block;
+  color: #f3faf7;
+  background: linear-gradient(0deg, rgb(0 0 0 / 0.78), transparent 55%, rgb(0 0 0 / 0.12));
+}
+
+.hw-app--room .hw-videowindow-top {
+  padding: 0 6px 6px 12px;
+  gap: 4px;
+}
+
+.hw-app--room .hw-videowindow-title {
+  font-size: 13px;
+}
+
+.hw-playback-main {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 7vw, 40px);
+  pointer-events: none;
+}
+
+.hw-playback-main > button {
+  pointer-events: auto;
+}
+
+.hw-app--room .hw-videowindow-playbtn {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  color: #10221c;
+  background: var(--color-hw-accent);
+  box-shadow: 0 4px 22px rgb(0 0 0 / 0.3);
+}
+
+.hw-playback-skip {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.32);
+  color: #f3faf7;
+}
+
+.hw-playback-skip:active,
+.hw-playback-tool:active {
+  background: rgb(255 255 255 / 0.2);
+}
+
+.hw-playback-bottom {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 12px;
+}
+
+.hw-app--room .hw-playback-bottom .hw-seek {
+  display: block;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+}
+
+.hw-playback-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: -4px;
+}
+
+.hw-playback-time {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 3px #000;
+}
+
+.hw-playback-time > span {
+  color: #b7c6bf;
+}
+
+.hw-playback-tool {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  height: 44px;
+  padding-inline: 4px;
+  border-radius: 14px;
+  font-size: 11px;
+  color: #f3faf7;
+  pointer-events: auto;
+}
+
+.hw-app--room .hw-playback-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 8px;
+  background: rgb(0 0 0 / 0.2);
+  pointer-events: auto;
+}
+
+.hw-playback-settings-card {
+  --color-hw-ink: #f3faf7;
+  --color-hw-muted: #b7c6bf;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(248px, 100%);
+  max-height: 100%;
+  padding: 0 8px 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: 12px;
+  background: #17221f;
+  color: var(--color-hw-ink);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.4);
+}
+
+.hw-playback-settings-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  background: #17221f;
+}
+
+.hw-playback-settings-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+}
+
+.hw-playback-settings-card .hw-iconbtn {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  color: #f3faf7;
+}
+
+.hw-playback-settings-card > :not(.hw-playback-settings-head) {
+  flex-shrink: 0;
+}
+
+.hw-playback-settings-card :is(.hw-ghost, .hw-field, .hw-quality-option, .hw-quality-retry) {
+  background: rgb(255 255 255 / 0.06);
+  color: #f3faf7;
+}
+
+.hw-playback-settings-card option {
+  background: #17221f;
+  color: #f3faf7;
+}
+
+.hw-app--room .hw-videowindow.is-fullscreen .hw-playback-settings,
+.hw-app--room .hw-mid--fullscreen .hw-playback-settings {
+  padding: calc(var(--hw-safe-top) + 12px) calc(var(--hw-safe-right) + 12px)
+    calc(var(--hw-safe-bottom) + 64px) calc(var(--hw-safe-left) + 12px);
+}
+
+.hw-playback-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding-inline: 8px;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.hw-playback-setting .hw-field {
+  width: 76px;
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.hw-playback-menurow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  text-align: start;
+  color: #f3faf7;
+}
+
+.hw-playback-menurow:hover,
+.hw-playback-menurow:focus-visible {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.hw-playback-menuvalue {
+  margin-inline-start: auto;
+  color: var(--color-hw-muted);
+  font-size: 12px;
+}
+
+.hw-playback-settings-card .hw-quality-note {
+  font-size: 11px;
+}
+
+.hw-playback-settings-card .hw-quality-option {
+  font-size: 13px;
+  border: 0;
+  background: transparent;
+}
+
+.hw-app--room .hw-player-file {
+  z-index: 1;
+  pointer-events: none;
+}
+
+.hw-app--room .hw-player-file button {
+  pointer-events: auto;
+  min-height: 44px;
+}
+
+.hw-app--room .hw-videowindow.is-fullscreen .hw-playback-bottom,
+.hw-app--room .hw-mid--fullscreen .hw-playback-bottom {
+  inset-inline: calc(var(--hw-safe-left) + 16px) calc(var(--hw-safe-right) + 16px);
+  bottom: var(--hw-safe-bottom);
+}
+
+.hw-app--room .hw-videowindow.is-fullscreen .hw-videowindow-top {
+  padding-top: var(--hw-safe-top);
+  padding-inline: calc(var(--hw-safe-left) + 16px) calc(var(--hw-safe-right) + 8px);
+}
+
+@media (orientation: landscape) and (max-height: 560px) and (min-width: 560px) {
+  .hw-app--room .hw-roombar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-block: 2px;
+  }
+
+  .hw-app--room .hw-roombar-summary {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 0 4px;
+  }
+
+  .hw-app--room .hw-roombar-actions {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .hw-app--room .hw-chatpanel {
+    --hw-room-composer-height: 56px;
+    margin-top: 6px;
+    margin-left: 6px;
+    border-radius: 18px;
+  }
+
+  .hw-app--room .hw-chatpanel .hw-composer {
+    padding: 4px;
+  }
+
+  .hw-app--room .hw-chathead {
+    padding-block: 0;
+  }
+
+  .hw-app--room .hw-chatmessages {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .hw-app--room .hw-chatdock {
+    margin-top: 6px;
+    padding-block: 3px;
+  }
+
+  .hw-app--room:not(.hw-app--fullscreen) .hw-videowindow-top,
+  .hw-app--room:not(.hw-app--fullscreen) .hw-player-file {
+    display: none;
+  }
+
+  .hw-app--room:not(.hw-app--fullscreen) .hw-playback-main {
+    top: 33%;
+    gap: 20px;
+  }
+
+  .hw-app--room:not(.hw-app--fullscreen) .hw-videowindow-playbtn {
+    width: 48px;
+    height: 48px;
+  }
+}
+
+/* Узкое окно с клавиатурой сохраняет вертикальный чат и доступ к отправке. */
+@media (max-width: 559px) and (max-height: 600px) {
+  .hw-app--room .hw-mid--with-chat {
+    flex-direction: column;
+  }
+
+  .hw-app--room .hw-mid--with-chat .hw-room-media {
+    flex: 0 1 auto;
+    max-height: 28vh;
+    overflow: hidden;
+  }
+
+  .hw-app--room .hw-mid--with-chat .hw-videowindow {
+    max-height: 16vh;
+  }
+
+  .hw-app--room:is(.hw-app--local, .hw-app--stream) .hw-mid--with-chat .hw-room-media {
+    flex: 0 0 28%;
+  }
+
+  .hw-app--room .hw-chatpanel {
+    flex: 1 1 0;
+    margin-left: calc(var(--hw-safe-left) + 10px);
+    --hw-room-composer-height: 56px;
+  }
+
+  .hw-app--room .hw-chathead {
+    display: none;
+  }
+
+  .hw-app--room .hw-chatpanel .hw-composer {
+    padding: 4px;
+  }
+
+  .hw-app--room .hw-chatmessages {
+    padding-block: 4px;
+  }
+}
+
+@media (max-width: 559px) {
+  .hw-app--room[data-hw-keyboard] .hw-mid--with-chat {
+    flex-direction: column;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-room-media > .hw-topbar {
+    display: none;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-mid--with-chat .hw-room-media {
+    flex: 0 1 auto;
+    max-height: 42%;
+    overflow: hidden;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-mid--with-chat .hw-videowindow {
+    max-height: 100%;
+  }
+
+  .hw-app--room:is(.hw-app--local, .hw-app--stream)[data-hw-keyboard] .hw-mid--with-chat .hw-room-media {
+    flex: 0 0 42%;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-chatpanel {
+    flex: 1 1 0;
+    margin-left: calc(var(--hw-safe-left) + 10px);
+    margin-bottom: calc(var(--hw-safe-bottom) + 6px);
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-chathead {
+    display: none;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-videowindow-top,
+  .hw-app--room[data-hw-keyboard] .hw-player-file,
+  .hw-app--room[data-hw-keyboard] .hw-playback-bottom {
+    display: none;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-playback-main {
+    top: 50%;
+  }
+
+  .hw-app--room[data-hw-keyboard] .hw-videowindow-playbtn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hw-app--room .hw-floating {
+    animation-name: hw-reaction-fade;
+  }
+
+  @keyframes hw-reaction-fade {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
+}

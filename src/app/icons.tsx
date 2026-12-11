@@ -2,6 +2,9 @@ export type IconName =
   | 'home'
   | 'person'
   | 'info'
+  | 'more'
+  | 'rewind10'
+  | 'forward10'
   | 'back'
   | 'forward'
   | 'reload'
@@ -57,6 +60,24 @@ export function Icon({ name, size = 20 }: IconProps) {
   };
 
   switch (name) {
+    case 'rewind10':
+    case 'forward10':
+      return (
+        <svg {...common}>
+          <g transform={name === 'forward10' ? 'translate(24 0) scale(-1 1)' : undefined}>
+            <path d="M4 8a9 9 0 1 1-.5 7M4 3v5h5" />
+          </g>
+          <text x="12" y="15.5" textAnchor="middle" fill="currentColor" stroke="none" fontSize="9" fontWeight="700">10</text>
+        </svg>
+      );
+    case 'more':
+      return (
+        <svg {...common} fill="currentColor" stroke="none">
+          <circle cx="5" cy="12" r="2" />
+          <circle cx="12" cy="12" r="2" />
+          <circle cx="19" cy="12" r="2" />
+        </svg>
+      );
     case 'info':
       return (
         <svg {...common}>
@@ -285,8 +306,8 @@ export function Icon({ name, size = 20 }: IconProps) {
     case 'settings':
       return (
         <svg {...common}>
-          <circle cx="12" cy="12" r="3.2" />
-          <path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18" />
+          <path d="M10 3h4l.6 2.5 2 .9 2.3-.8 2 3.5-1.8 1.7v2.4l1.8 1.7-2 3.5-2.3-.8-2 .9L14 21h-4l-.6-2.5-2-.9-2.3.8-2-3.5 1.8-1.7v-2.4L3.1 9.1l2-3.5 2.3.8 2-.9L10 3Z" />
+          <circle cx="12" cy="12" r="3" />
         </svg>
       );
     case 'search':
