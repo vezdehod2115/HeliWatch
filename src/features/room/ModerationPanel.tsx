@@ -17,10 +17,6 @@ const MODE_LABELS: Record<RoomMode, string> = {
   local: 'локальный файл',
 };
 
-function shortId(value: string | null): string {
-  return value?.replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || '—';
-}
-
 interface ModerationPanelProps {
   open: boolean;
   members: MemberInfo[];
@@ -39,7 +35,6 @@ interface ModerationPanelProps {
   peerCount: number;
   hint: string | null;
   error: string | null;
-  diagnostics?: { seq: number; drift: number | null; onShowZones?: () => void; onCopySite?: () => void };
   pendingCount: number;
   onClose: () => void;
   onKick: (userId: string) => void;
@@ -72,7 +67,6 @@ export function ModerationPanel({
   peerCount,
   hint,
   error,
-  diagnostics,
   pendingCount,
   onClose,
   onKick,
@@ -296,26 +290,6 @@ export function ModerationPanel({
             );
           })}
         </ul>
-
-        {diagnostics && (
-          <details className="hw-roomdiagnostics">
-            <summary>Диагностика</summary>
-            <div className="hw-roomdebug">
-              <span>вы {shortId(selfUserId)}</span>
-              <span>ведёт {driverId === selfUserId ? 'вы' : shortId(driverId)}</span>
-              <span>seq {diagnostics.seq}</span>
-              <span>drift {diagnostics.drift === null ? '—' : `${diagnostics.drift.toFixed(2)} с`}</span>
-              <span>участников {members.length}</span>
-              <span>{canModerate ? 'хост' : 'гость'}</span>
-            </div>
-            {diagnostics.onShowZones && <button type="button" className="hw-ghost" onClick={diagnostics.onShowZones}>
-              <Icon name="bug" size={16} /> Зоны касания
-            </button>}
-            {diagnostics.onCopySite && <button type="button" className="hw-ghost" onClick={diagnostics.onCopySite}>
-              <Icon name="copy" size={16} /> Скопировать сведения о плеере
-            </button>}
-          </details>
-        )}
 
         {canModerate ? (
           <details className="hw-moderation-settings">

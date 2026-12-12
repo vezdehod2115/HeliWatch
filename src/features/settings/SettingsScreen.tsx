@@ -292,7 +292,6 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
             >
               <span>
                 <strong>Только TURN</strong>
-                <small>для отладки</small>
               </span>
             </button>
           </div>

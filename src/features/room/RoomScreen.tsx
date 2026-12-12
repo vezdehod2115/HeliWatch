@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DEV_TOOLS } from '../../app/flags';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
 import { createPlaybackControlsTimer } from '../../app/playbackControlsTimer';
 import { TopBar } from '../site/TopBar';
@@ -56,7 +55,6 @@ import {
   openBrowseSite,
   sendSiteCommand,
   setVideoFullscreen,
-  siteDiagnostics,
 } from '../../native/siteBridge';
 import type { LocalProfile } from '../../db/repo/identity';
 import { isRelayRoomCode, LOBBY_ROOM_ID, roomLink } from '../../net/protocol';
@@ -2272,20 +2270,6 @@ export function RoomScreen({
     }
   };
 
-  const copyPlayerDiagnostics = async (): Promise<void> => {
-    const native = await siteDiagnostics();
-    const { loading, hookReady, video } = siteRef.current.status;
-    const report = JSON.stringify({ app: __APP_VERSION__, role: selfHost ? 'host' : 'guest',
-      loading, hookReady, video: { found: video.found, count: video.count, playing: video.playing,
-        width: video.width, height: video.height, hasSource: !!video.src }, native }, null, 2);
-    try {
-      await navigator.clipboard.writeText(report);
-      notifyRef.current('Сведения о плеере скопированы');
-    } catch {
-      notifyRef.current('Не удалось скопировать сведения о плеере');
-    }
-  };
-
   // ---------- Этап 8: видео-окно, полноэкранный поиск и очередь ----------
 
   const publishQueueState = (items: QueueItem[]): boolean => {
@@ -2436,11 +2420,12 @@ export function RoomScreen({
       previous.w === rect.w && previous.h === rect.h ? previous : rect);
     const radius = fullscreenRef.current ? 0 : WINDOW_RADIUS;
     const frame = siteWindowRect(rect, window.devicePixelRatio, window.visualViewport);
-    const signature = `${frame.x}:${frame.y}:${frame.w}:${frame.h}:${radius}:${frame.dpr}`;
+    const cropFullscreen = fullscreenRef.current;
+    const signature = `${frame.x}:${frame.y}:${frame.w}:${frame.h}:${radius}:${frame.dpr}:${cropFullscreen}`;
     if (signature === lastWindowSig.current) return;
     lastWindowSig.current = signature;
     // The native player keeps the latest rect across documents; hook-ready never replays old React layout.
-    void sendSiteCommand({ cmd: 'setWindow', on: true, ...frame, radius });
+    void sendSiteCommand({ cmd: 'setWindow', on: true, ...frame, radius, fullscreen: cropFullscreen });
   }, []);
 
   const { cancel: holdWindowControls, restart: restartWindowControls } = useMemo(() =>
@@ -2836,15 +2821,6 @@ export function RoomScreen({
           peerCount={snapshot.peerCount}
           hint={snapshot.hint}
           error={snapshot.error}
-          diagnostics={DEV_TOOLS || snapshot.mode === 'site' ? {
-            seq: snapshot.playback?.seq ?? 0,
-            drift: snapshot.drift,
-            onCopySite: snapshot.mode === 'site' ? () => { void copyPlayerDiagnostics(); } : undefined,
-            onShowZones: DEV_TOOLS ? () => {
-              setModerationOpen(false);
-              if (!zonesOpen) onToggleZones();
-            } : undefined,
-          } : undefined}
           pendingCount={snapshot.joinRequests.length}
           onClose={() => setModerationOpen(false)}
           onKick={moderateKick}

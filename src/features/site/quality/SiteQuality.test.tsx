@@ -27,6 +27,16 @@ const dialog = (state: SiteQualityController['state'], open = true) => renderToS
 );
 
 describe('элементы управления локальным качеством', () => {
+  it.each([
+    [1920, 800, '1920 / 800'],
+    [720, 1280, '720 / 1280'],
+  ])('задаёт окну пропорции кадра любого сайта (%s×%s)', (width, height, ratio) => {
+    const html = renderToStaticMarkup(
+      <VideoWindow {...windowProps} videoWidth={width} videoHeight={height} isHost viewOnly={false} />,
+    );
+    expect(html).toContain(`style="aspect-ratio:${ratio}"`);
+  });
+
   it.each([false, true])('качество открывается внутри меню плеера (fullscreen=%s)', (fullscreen) => {
     const state = applyQualityEvent(initial, message({ ...ready, selected: 'auto' }));
     const quality = { enabled: true, open: true, state, show: noop, dismiss: () => true, retry: noop, select: noop };

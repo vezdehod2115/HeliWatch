@@ -181,12 +181,13 @@ describe('video in open shadow DOM (VK Video)', () => {
     expect(page.confirm()).toBe(true);
     expect(page.selected().at(-1)).toMatchObject({ found: true, count: 1, player: [] });
     page.hook.apply({ cmd: 'adoptPlayback', document: 42, player: [] });
-    expect(page.hook.apply({ cmd: 'setWindow', on: true, x: 5, y: 40, w: 360, h: 203 })).toBe(true);
+    expect(page.hook.apply({ cmd: 'setWindow', on: true, x: 5, y: 40, w: 360, h: 203, fullscreen: true })).toBe(true);
     expect(main.classList.contains('hw-frame-video')).toBe(true);
     expect(host.classList.contains('hw-frame-plain')).toBe(true);
     expect(innerHost.classList.contains('hw-frame-plain')).toBe(true);
     const sheet = inner.appendChild.mock.calls.at(-1)[0];
     expect(sheet.textContent).toContain(':host-context(html.hw-framed) .hw-frame-video');
+    expect(sheet.textContent).toContain(':host-context(html.hw-framed.hw-fill-crop) video.hw-frame-video{object-fit:cover !important;}');
     expect(sheet.textContent).toContain('zoom:1 !important;');
     sheet.remove();
     page.mutate({ type: 'childList', target: inner });
@@ -1069,6 +1070,25 @@ describe('native PiP window dimensions', () => {
 
 describe('кадрирование и звук через site-hook', () => {
   const frame = { cmd: 'setWindow', on: true, x: 20, y: 40, w: 200, h: 120, radius: 8 };
+
+  it('оставляет чёрную подложку и обрезает поля только в полноэкранном режиме', () => {
+    const clip = video();
+    const page = load({ videos: [clip] });
+    const root = page.document.documentElement;
+
+    expect(page.hook.apply(frame)).toBe(true);
+    const [style] = page.document.head.appendChild.mock.calls[0];
+    expect(style.textContent).toContain('html.hw-framed{background:#000 !important;}');
+    expect(style.textContent).toContain('object-fit:contain !important;');
+    expect(root.classList.contains('hw-fill-crop')).toBe(false);
+
+    expect(page.hook.apply({ ...frame, fullscreen: true })).toBe(true);
+    expect(root.classList.contains('hw-fill-crop')).toBe(true);
+    expect(style.textContent).toContain('html.hw-framed.hw-fill-crop video.hw-frame-video{object-fit:cover !important;}');
+
+    expect(page.hook.apply(frame)).toBe(true);
+    expect(root.classList.contains('hw-fill-crop')).toBe(false);
+  });
 
   it('назначает класс кадра только активному видео и переносит его при замене', () => {
     const player = element();

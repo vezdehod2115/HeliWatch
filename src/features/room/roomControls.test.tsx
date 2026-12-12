@@ -99,14 +99,11 @@ describe('панель участников', () => {
     expect(html).not.toContain('Диагностика');
   });
 
-  it('переносит отладку и кнопку зон касания в отдельный раздел', () => {
-    const html = renderToStaticMarkup(
-      <ModerationPanel {...moderationProps} diagnostics={{ seq: 123, drift: 0.5, onShowZones: noop }} />,
-    );
-    expect(html).toContain('<summary>Диагностика</summary>');
-    expect(html).toContain('seq 123');
-    expect(html).toContain('drift 0.50 с');
-    expect(html).toContain('Зоны касания');
+  it('не показывает технические подписи в панели комнаты', () => {
+    const html = renderToStaticMarkup(<ModerationPanel {...moderationProps} />);
+    for (const label of ['Диагностика', 'seq ', 'drift ', 'Зоны касания', 'Скопировать сведения о плеере']) {
+      expect(html).not.toContain(label);
+    }
   });
 });
 
