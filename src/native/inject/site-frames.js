@@ -65,6 +65,9 @@
         var frame = frames[i];
         if (frameAddress(frame) !== preferred[0].url) continue;
         if (index++ !== preferred[0].index) continue;
+        // The room is framed before the site's off-screen lazy iframe is loaded.
+        // The chosen player must not wait for scrolling or a facade click.
+        if (frame.loading === 'lazy') frame.loading = 'eager';
         // Lazy player tabs expose their fresh URL here; never reuse another device's signed query token.
         if ((!frame.src || frame.src === 'about:blank') && frame.getAttribute) {
           var lazy = frame.getAttribute('data-src');
@@ -219,7 +222,8 @@
           // Player sites may briefly detach/recreate their <video> while loading or
           // changing renditions. Keep the last selected frame until it recovers.
           if (active === child) {
-            deferActiveLoss();
+            if (!child.hadPlayback && payload.count > 0) relay(child, payload);
+            else deferActiveLoss();
           } else if (!active && preferred && preferred.length && child.frame === findPreferred() && payload.count > 0) {
             // Initial metadata may not be ready yet; report the selected route so the
             // room can retain its source and start it when the first frame arrives.
@@ -228,6 +232,7 @@
           }
           return;
         }
+        child.hadPlayback = true;
         if (!options.search && ((preferred && preferred.length) || !options.localPlayable())) {
           var chosen = preferred === null && active && current(active) && active.video && active.video.found ? active : best(false);
           if (!chosen) {

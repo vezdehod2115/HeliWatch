@@ -14,6 +14,8 @@ export interface VideoInfo {
   height: number;
   /** URL видео (currentSrc): используется очередью и окном комнаты. */
   src: string;
+  /** The site's player API can prepare a source even before video.src exists. */
+  startable?: boolean;
 }
 
 export interface SiteNotice {

@@ -209,6 +209,7 @@
         if (video.videoWidth) {
           score += 1;
         }
+        if (videoSource(video) || playbackOwner(video)) score += 3;
       } catch (error) {
         /* элемент мог исчезнуть */
       }
@@ -236,7 +237,20 @@
   }
 
   function videoSource(video) {
-    return String(video.currentSrc || video.src || '');
+    var source = video.querySelector && video.querySelector('source[src]');
+    return String(video.currentSrc || video.src || (source && source.src) || '');
+  }
+
+  // Allplay prepares its HLS source in play(). Calling the bare media element
+  // before that leaves preload=none with no src and never starts the player.
+  function playbackOwner(video) {
+    if (!video) return null;
+    var candidates = [video.allplay, video.plyr, window.player];
+    for (var i = 0; i < candidates.length; i += 1) {
+      var player = candidates[i];
+      if (player && player.media === video && typeof player.play === 'function') return player;
+    }
+    return null;
   }
 
   function isVideoPage() {
@@ -409,6 +423,7 @@
       width: video && video.videoWidth ? video.videoWidth : 0,
       height: video && video.videoHeight ? video.videoHeight : 0,
       src: video ? videoSource(video).slice(0, 2048) : '',
+      startable: !!(video && (videoSource(video) || playbackOwner(video))),
       readyState: video ? video.readyState : 0,
       networkState: video ? video.networkState || 0 : 0,
       error: video && video.error ? video.error.code : 0,
@@ -1267,7 +1282,8 @@
         if (name === 'play') {
           // Автоплей сайт часто начинает без звука: в комнате звук обязателен.
           ensureSound(video);
-          var promise = video.play();
+          var owner = playbackOwner(video);
+          var promise = owner ? owner.play() : video.play();
           if (promise && typeof promise.catch === 'function') {
             promise.then(function () { emitVideo('remote-play'); }, function (error) {
               emitVideo('remote-play');

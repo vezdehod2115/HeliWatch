@@ -161,6 +161,43 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('video in open shadow DOM (VK Video)', () => {
+  it('starts the VK shadow video with a source child before currentSrc and metadata exist', () => {
+    const url = 'https://vkvideo.ru/video-1_2';
+    const main = video({ tagName: 'VIDEO', currentSrc: '', src: '', readyState: 0,
+      videoWidth: 0, videoHeight: 0, paused: true, muted: true,
+      querySelector: () => ({ src: 'blob:vk-local-source' }),
+      play: vi.fn(function () {
+        this.currentSrc = 'blob:vk-local-source';
+        this.readyState = 4;
+        this.videoWidth = 1280;
+        this.videoHeight = 720;
+        this.paused = false;
+        this.emit('loadedmetadata');
+        this.emit('playing');
+      }),
+    });
+    const empty = video({ currentSrc: '', src: '', readyState: 0, videoWidth: 0,
+      videoHeight: 0, paused: true, play: vi.fn() });
+    const host = element();
+    host.shadowRoot = element({ host, querySelectorAll: s => /^(video|video,audio)$/.test(s) ? [main, empty] : [] });
+    const page = load({ href: url, videos: [], configureWindow(window) { window.__heliwatchPlayer = []; },
+      configureDocument(doc) {
+        host.parentElement = doc.body;
+        const query = doc.querySelectorAll;
+        doc.querySelectorAll = s => s === '*' ? [host] : query(s);
+      } });
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    page.hook.samplePlayback();
+    const status = () => page.messages.reduce((state, data) =>
+      applySiteEvent(state, { t: 'page', event: data.t, data }), { ...EMPTY_STATUS, url });
+    expect(status().video).toMatchObject({ found: false, src: 'blob:vk-local-source', startable: true });
+    expect(canStartSitePlayback(url, status())).toBe(true);
+    page.hook.apply({ cmd: 'play' });
+    expect(main.play).toHaveBeenCalledOnce();
+    expect(empty.play).not.toHaveBeenCalled();
+    expect(status().video).toMatchObject({ found: true, playing: true, muted: false });
+  });
+
   it('discovers nested shadow media, confirms and adopts the same video, and frames across shadow hosts', () => {
     const main = video({ tagName: 'VIDEO', pause: vi.fn(), play: vi.fn() });
     const host = element();
@@ -318,6 +355,66 @@ function embedded(parent, frames, options = {}) {
 }
 
 describe('cross-origin embedded players', () => {
+  it.each([0, 1, 2])('bootstraps Allplay with no media source through its own API (%s iframe levels)', (depth) => {
+    const url = 'https://aida-lordfilm.lol/';
+    const clip = video({ currentSrc: '', src: '', readyState: 0, videoWidth: 0, videoHeight: 0,
+      paused: true, play: vi.fn(() => Promise.reject(new Error('No media source'))) });
+    const owner = { media: clip, play: vi.fn(function () {
+      clip.src = 'blob:fresh-allplay-source';
+      clip.readyState = 4;
+      clip.videoWidth = 1280;
+      clip.videoHeight = 720;
+      clip.paused = false;
+      clip.emit('loadedmetadata');
+      clip.emit('playing');
+    }) };
+    const choice = { url: 'https://player.other-domain.example/embed/film', index: 0 };
+    const frames = [];
+    const page = load({ href: url, videos: depth ? [] : [clip], frames,
+      configureWindow(window) {
+        window.__heliwatchPlayer = Array.from({ length: depth }, () => choice);
+        if (!depth) window.player = owner;
+      } });
+    let leaf = page;
+    let children = frames;
+    for (let i = 0; i < depth; i++) {
+      const next = [];
+      const result = embedded(leaf, children, { search: false, videos: i === depth - 1 ? [clip] : [], frames: next });
+      result.frame.loading = 'lazy';
+      leaf = result.child;
+      children = next;
+    }
+    // Allplay publishes window.player only after its bundle initializes; .allplay
+    // on the replacement media element is absent on the real site.
+    leaf.window.player = owner;
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    vi.advanceTimersByTime(1500);
+    const status = () => page.messages.reduce((state, data) =>
+      applySiteEvent(state, { t: 'page', event: data.t, data }), { ...EMPTY_STATUS, url });
+    expect(status().video).toMatchObject({ found: false, count: 1, src: '', startable: true });
+    expect(canStartSitePlayback(url, status())).toBe(true);
+    page.hook.apply({ cmd: 'play' });
+    vi.advanceTimersByTime(80);
+    expect(owner.play).toHaveBeenCalledOnce();
+    expect(clip.play).not.toHaveBeenCalled();
+    expect(status().video).toMatchObject({ found: true, playing: true });
+    expect(frames.every(frame => frame.loading === 'eager')).toBe(true);
+    const network = { by: 'host', seq: 1, playing: true, t: 15, rate: 1,
+      src: { mode: 'site', url, duration: 42 } };
+    expect(planSiteAlignment(url, status(), network, 1000, 1000)).toEqual([{ kind: 'seek', t: 15 }]);
+  });
+
+  it('does not start an unrelated player or claim an empty media element is startable', () => {
+    const clip = video({ currentSrc: '', src: '', readyState: 0, videoWidth: 0, paused: true });
+    const unrelated = { media: video(), play: vi.fn() };
+    const page = load({ videos: [clip], configureWindow(window) { window.player = unrelated; } });
+    expect(page.messages.filter(m => m.t === 'video').at(-1)).toMatchObject({ startable: false });
+    const status = page.messages.reduce((state, data) =>
+      applySiteEvent(state, { t: 'page', event: data.t, data }), EMPTY_STATUS);
+    expect(canStartSitePlayback(page.location.href, status)).toBe(false);
+    expect(unrelated.play).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('waits for the selected iframe before probing quality (cancel=%s)', (cancel) => {
     const main = video();
     main.hls = {

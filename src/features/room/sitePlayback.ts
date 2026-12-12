@@ -8,7 +8,7 @@ export function canStartSitePlayback(
   page: Pick<SiteStatus, 'url' | 'loading' | 'video'>,
 ): boolean {
   return !!targetUrl && !page.loading && sameSiteQueueUrl(page.url, targetUrl) &&
-    (page.video.found || (page.video.count > 0 && !!page.video.src));
+    (page.video.found || (page.video.count > 0 && (!!page.video.src || page.video.startable === true)));
 }
 
 /** `null`: документ ещё не готов. Пустой массив: ролик уже синхронизирован. */

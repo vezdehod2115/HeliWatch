@@ -55,6 +55,7 @@ function applyPageEvent(
         width: num(data.width, state.video.width),
         height: num(data.height, state.video.height),
         src: str(data.src, state.video.src),
+        startable: bool(data.startable),
       };
       return { ...state, video };
     }
