@@ -9,8 +9,10 @@
     var children = [];
     var active = null;
     var pending = null;
+    var activeLossTimer = null;
     var settings = {};
     var channel = 'heliwatch-frame-v1';
+    var activeLossGraceMs = 5000;
     function playerPath(value) {
       return Array.isArray(value) ? value.map(function (entry) { return { url: entry.url, index: entry.index }; }) : null;
     }
@@ -115,6 +117,9 @@
     }
 
     function activate(child) {
+      if ((child && child.video && child.video.found) || !child) {
+        if (activeLossTimer !== null) { clearTimeout(activeLossTimer); activeLossTimer = null; }
+      }
       if (active === child) return;
       active = child;
       options.render();
@@ -126,6 +131,15 @@
       if (!active) return;
       activate(null);
       publish({ t: 'video', event: 'lost', found: false, playing: false });
+    }
+
+    function deferActiveLoss() {
+      if (!active || activeLossTimer !== null) return;
+      activeLossTimer = setTimeout(function () {
+        activeLossTimer = null;
+        if (active && active.video && active.video.found) return;
+        loseActive();
+      }, activeLossGraceMs);
     }
 
     function publish(payload) {
@@ -201,9 +215,26 @@
           relay(child, Object.assign({}, payload, { href: location.href, key: request.parentKey }));
           return;
         }
+        if (!payload.found) {
+          // Player sites may briefly detach/recreate their <video> while loading or
+          // changing renditions. Keep the last selected frame until it recovers.
+          if (active === child) {
+            deferActiveLoss();
+          } else if (!active && preferred && preferred.length && child.frame === findPreferred() && payload.count > 0) {
+            // Initial metadata may not be ready yet; report the selected route so the
+            // room can retain its source and start it when the first frame arrives.
+            activate(child);
+            relay(child, payload);
+          }
+          return;
+        }
         if (!options.search && ((preferred && preferred.length) || !options.localPlayable())) {
           var chosen = preferred === null && active && current(active) && active.video && active.video.found ? active : best(false);
-          if (!chosen) loseActive();
+          if (!chosen) {
+            deferActiveLoss();
+            return;
+          }
+          if (activeLossTimer !== null) { clearTimeout(activeLossTimer); activeLossTimer = null; }
           activate(chosen);
           if (active === child) relay(child, payload);
         }
@@ -264,7 +295,9 @@
         if (JSON.stringify(player) === JSON.stringify(preferred)) return true;
         command(active, { cmd: 'pause' });
         qualityProbe = null;
-        loseActive();
+        // Keep the room's last visible frame until the newly selected player reports
+        // ready; a false sample here makes guests hide the video window mid-switch.
+        activate(null);
         preferred = playerPath(player);
         children.forEach(function (child) { child.preference = null; });
         restore();

@@ -502,7 +502,13 @@ export function RoomScreen({
     loadedPlayer.current = playerKey;
     guestSiteSyncUrl.current = url;
     guestStartupSource.current = '';
-    if (playerChanged || !sameSiteQueueUrl(url, siteRef.current.status.url)) void siteRef.current.openUrl(url, player);
+    const page = siteRef.current.status;
+    const samePage = sameSiteQueueUrl(url, page.url);
+    if (playerChanged && samePage && !page.loading && page.hookReady && Array.isArray(player)) {
+      void sendSiteCommand({ cmd: 'selectPlayer', player });
+    } else if (playerChanged || !samePage) {
+      void siteRef.current.openUrl(url, player);
+    }
   }, [clearRateCorrection]);
 
   const stopRoomMedia = useCallback(() => {
@@ -1669,6 +1675,8 @@ export function RoomScreen({
         if (event.event !== 'video' || queueLaunch.current || guestSiteSyncUrl.current) return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
         if (data.found !== true || !videoEvent || videoEvent === 'selected' || videoEvent.startsWith('remote-')) return;
+        const host = clientRef.current;
+        if (host?.selfIsHost && Array.isArray(data.player)) host.publishSitePlayer(data.player);
         if (Date.now() < applyingRemoteUntil.current) {
           if (videoEvent === 'ended') nextQueueRef.current();
           return;

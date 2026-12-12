@@ -1436,6 +1436,21 @@ describe('RoomClient: открытые/закрытые комнаты и пар
 });
 
 describe('RoomClient: очередь видео (этап 8)', () => {
+  it('shares the host iframe choice with guests without letting guests replace it', async () => {
+    const { host, guest } = await createPair();
+    const player = [{ url: 'https://farmer.stravers.live/', index: 0 }];
+
+    expect(host.publishSitePlayer(player)).toBe(true);
+    await settle(host, guest);
+    expect(guest.playback.src.player).toEqual(player);
+    expect(host.publishSitePlayer(player)).toBe(true);
+
+    expect(guest.publishSitePlayer([{ url: 'https://other.example/embed', index: 0 }])).toBe(false);
+    await settle(host, guest);
+    expect(guest.playback.src.player).toEqual(player);
+    await Promise.all([host.stop(), guest.stop()]);
+  });
+
   it('распространяет качество хоста, сохраняет при перемотке и входе, сбрасывает при смене видео', async () => {
     const { host, guest, hostChannel, guestChannel } = await createPair();
     host.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false });

@@ -53,6 +53,7 @@ import {
   isTypingPayload,
   isValidState,
   isSiteQualityPreference,
+  normalizeSitePlayer,
   normalizeChatText,
   normalizePassword,
   normalizeQueueData,
@@ -660,6 +661,19 @@ export class RoomClient {
       return;
     }
     this.sendSiteUrl(url, sample);
+  }
+
+  /** Share the host's selected iframe route so each guest attaches to the same player. */
+  publishSitePlayer(player: unknown): boolean {
+    if (!this.selfIsHost || this.meta.mode !== 'site' || !this.canPublish()) return false;
+    const normalized = normalizeSitePlayer(player);
+    if (!normalized) return false;
+    if (JSON.stringify(this.stateValue.src.player ?? null) === JSON.stringify(normalized)) return true;
+    const sample = sampleFromState(this.stateValue, this.stateReceivedAt, this.now());
+    this.setLocalPlayback({ ...this.stateValue.src, player: normalized }, sample);
+    this.sendState();
+    this.emitDebug();
+    return true;
   }
 
   /** Quality shares the source lifecycle and welcome/resync without reloading it. */

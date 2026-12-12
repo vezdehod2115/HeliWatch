@@ -563,6 +563,46 @@ describe('cross-origin embedded players', () => {
     expect(page.messages.filter(({ t }) => t === 'video').at(-1)).toMatchObject({ found: false, playing: false });
   });
 
+  it('keeps the room window visible while switching iframe players', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames });
+    const clip = video();
+    const { child, frame } = embedded(page, frames, { search: false, videos: [clip] });
+    vi.advanceTimersByTime(300);
+    expect(page.messages.some(({ t, found }) => t === 'video' && found)).toBe(true);
+
+    page.messages.length = 0;
+    expect(page.hook.apply({ cmd: 'selectPlayer', player: [{ url: new URL(frame.src).origin + new URL(frame.src).pathname, index: 0 }] })).toBe(true);
+    expect(page.messages.some(({ t, found }) => t === 'video' && found === false)).toBe(false);
+    vi.advanceTimersByTime(30);
+    expect(page.messages.filter(({ t, found }) => t === 'video' && found).length).toBeGreaterThan(0);
+    expect(child.hook.samplePlayback()).toBe(true);
+  });
+
+  it('does not hide an iframe for a transient not-found sample, but clears a sustained loss', () => {
+    const frames = [];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames });
+    const clip = video();
+    const { child } = embedded(page, frames, { search: false, videos: [clip] });
+    vi.advanceTimersByTime(300);
+    expect(page.messages.filter(({ t, found }) => t === 'video' && found).length).toBeGreaterThan(0);
+
+    clip.readyState = 0;
+    child.hook.samplePlayback();
+    vi.advanceTimersByTime(50);
+    expect(page.messages.some(({ t, event }) => t === 'video' && event === 'lost')).toBe(false);
+
+    clip.readyState = 4;
+    child.hook.samplePlayback();
+    vi.advanceTimersByTime(50);
+    expect(page.messages.some(({ t, event }) => t === 'video' && event === 'lost')).toBe(false);
+
+    clip.readyState = 0;
+    child.hook.samplePlayback();
+    vi.advanceTimersByTime(5200);
+    expect(page.messages.filter(({ t }) => t === 'video').at(-1)).toMatchObject({ found: false, event: 'lost' });
+  });
+
   it('uses the visible embedded player when another player tab retains a hidden video', () => {
     const frames = [];
     const hidden = video({ rect: rect(0, 0, 0, 0), paused: true });
