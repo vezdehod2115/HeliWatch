@@ -10,6 +10,7 @@ export type { VideoWindowRect } from './videoWindowGeometry';
 interface VideoWindowProps {
   /** На странице нашлось видео: в окне показывается кадр сайта. */
   found: boolean;
+  sourceSelected?: boolean;
   playing: boolean;
   time: number;
   duration: number;
@@ -45,6 +46,7 @@ interface VideoWindowProps {
  */
 export function VideoWindow({
   found,
+  sourceSelected = false,
   playing,
   time,
   duration,
@@ -78,7 +80,7 @@ export function VideoWindow({
   return (
     <div
       ref={boxRef}
-      className={`hw-videowindow${found ? ' is-found' : ' is-empty'}${
+      className={`hw-videowindow${found ? ' is-found' : sourceSelected ? ' is-loading' : ' is-empty'}${
         controlsVisible ? ' has-controls' : ''
       }${fullscreen ? ' is-fullscreen' : ''}`}
       data-hw-region="videowindow"
@@ -99,17 +101,17 @@ export function VideoWindow({
       aria-label="Окно видео комнаты"
     >
       {!found && (
-        <div className="hw-videowindow-empty">
+        <div className="hw-videowindow-empty" role={sourceSelected ? 'status' : undefined}>
           <span className="hw-videowindow-mark">
-            <Icon name={isHost ? 'search' : 'video'} size={30} />
+            <Icon name={sourceSelected ? 'video' : isHost ? 'search' : 'video'} size={30} />
           </span>
-          <strong>{isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
+          <strong>{sourceSelected ? 'Загружаем видео…' : isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
           <p>
-            {isHost
+            {sourceSelected ? 'Страница открыта. Ждём готовности плеера.' : isHost
               ? 'Откройте ролик на сайте и нажмите «Смотреть в комнате».'
               : 'Хост выбирает сайт и ролик. Видео появится здесь автоматически.'}
           </p>
-          {isHost && browserAvailable ? (
+          {!sourceSelected && isHost && browserAvailable ? (
             <button
               type="button"
               className="hw-primary hw-primary--compact"

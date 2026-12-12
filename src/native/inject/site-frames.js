@@ -38,8 +38,10 @@
 
     function frameAddress(frame) {
       try {
-        var value = frame.src;
-        if (!value || value === 'about:blank') value = frame.getAttribute && frame.getAttribute('data-src');
+        // Sites rotate player mirrors by replacing src. Their lazy address is
+        // the stable identity of the tab, shared across independently loaded pages.
+        var value = frame.getAttribute && frame.getAttribute('data-src');
+        if (!value || value === 'about:blank') value = frame.src;
         if (!value) return null;
         var url = new URL(value, location.href);
         return /^https?:$/.test(url.protocol) ? url.origin + url.pathname : null;

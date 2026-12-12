@@ -784,6 +784,25 @@ describe('cross-origin embedded players', () => {
     expect(defaultClip.pause).toHaveBeenCalledOnce();
   });
 
+  it('keeps the chosen player when the site rotates its iframe mirror', () => {
+    const frames = [];
+    const path = [{ url: 'https://player.other-domain.example/embed/film', index: 0 }];
+    const page = load({ href: 'https://films.example/film/123', videos: [], frames,
+      configureWindow(window) { window.__heliwatchPlayer = path; } });
+    const clip = video({ currentSrc: 'https://cdn.example/chosen.mp4', pause: vi.fn() });
+    const { frame } = embedded(page, frames, { search: false, videos: [clip] });
+    frame.getAttribute = (name) => name === 'data-src' ? path[0].url + '?token=device-local' : null;
+    frame.src = 'https://rotated-mirror.example/film?token=device-local';
+    page.hook.apply({ cmd: 'setWindow', on: true, x: 10, y: 100, w: 360, h: 203 });
+    vi.advanceTimersByTime(1200);
+    expect(frame.src).toBe('https://rotated-mirror.example/film?token=device-local');
+    expect(frame.classList.contains('hw-frame-video')).toBe(true);
+    expect(page.messages.filter(({ t, found }) => t === 'video' && found).at(-1)?.player).toEqual(path);
+    page.hook.apply({ cmd: 'seek', t: 17 });
+    vi.advanceTimersByTime(30);
+    expect(clip.currentTime).toBe(17);
+  });
+
   it('keeps an explicitly selected main-document player instead of switching to an iframe', () => {
     const frames = [];
     const main = video({ currentSrc: 'https://cdn.example/player-1.mp4', readyState: 0, videoWidth: 0 });

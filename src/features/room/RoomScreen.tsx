@@ -2607,6 +2607,7 @@ export function RoomScreen({
               {!pipActive && !browse && connected && (
                 <VideoWindow
                   found={siteVideo.found}
+                  sourceSelected={!siteStandby}
                   videoWidth={siteVideo.width}
                   videoHeight={siteVideo.height}
                   playing={view.playing}

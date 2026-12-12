@@ -3447,7 +3447,8 @@
   transition: border-color var(--duration-fast) var(--ease-hw);
 }
 
-.hw-videowindow.is-empty {
+.hw-videowindow.is-empty,
+.hw-videowindow.is-loading {
   background: var(--hw-surface-gradient);
   border-style: dashed;
 }
