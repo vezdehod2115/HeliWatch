@@ -11,6 +11,7 @@ interface VideoWindowProps {
   /** На странице нашлось видео: в окне показывается кадр сайта. */
   found: boolean;
   sourceSelected?: boolean;
+  loadFailed?: boolean;
   playing: boolean;
   time: number;
   duration: number;
@@ -47,6 +48,7 @@ interface VideoWindowProps {
 export function VideoWindow({
   found,
   sourceSelected = false,
+  loadFailed = false,
   playing,
   time,
   duration,
@@ -80,7 +82,7 @@ export function VideoWindow({
   return (
     <div
       ref={boxRef}
-      className={`hw-videowindow${found ? ' is-found' : sourceSelected ? ' is-loading' : ' is-empty'}${
+      className={`hw-videowindow${found ? ' is-found' : sourceSelected && !loadFailed ? ' is-loading' : ' is-empty'}${
         controlsVisible ? ' has-controls' : ''
       }${fullscreen ? ' is-fullscreen' : ''}`}
       data-hw-region="videowindow"
@@ -105,9 +107,9 @@ export function VideoWindow({
           <span className="hw-videowindow-mark">
             <Icon name={sourceSelected ? 'video' : isHost ? 'search' : 'video'} size={30} />
           </span>
-          <strong>{sourceSelected ? 'Загружаем видео…' : isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
+          <strong>{loadFailed ? 'Страница не загрузилась' : sourceSelected ? 'Загружаем видео…' : isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
           <p>
-            {sourceSelected ? 'Страница открыта. Ждём готовности плеера.' : isHost
+            {loadFailed ? 'Откройте ошибку в верхней панели, чтобы увидеть причину и повторить загрузку.' : sourceSelected ? 'Страница открыта. Ждём готовности плеера.' : isHost
               ? 'Откройте ролик на сайте и нажмите «Смотреть в комнате».'
               : 'Хост выбирает сайт и ролик. Видео появится здесь автоматически.'}
           </p>

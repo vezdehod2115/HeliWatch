@@ -53,6 +53,8 @@ export interface SiteStatus {
   fullscreen: boolean;
   lastTap: { target: TapTarget; x: number; y: number; at: number } | null;
   notice: SiteNotice | null;
+  /** Ошибка загрузки страницы сохраняется до повторной навигации. */
+  loadError?: { message: string; url: string; code?: number } | null;
   /** Код из ссылки heliwatch://r/<code>, пришедшей в Activity. */
   deepLink: DeepLink | null;
   /** userId из ссылки heliwatch://f/<userId>: заявка в друзья. */

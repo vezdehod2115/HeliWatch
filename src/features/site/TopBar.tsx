@@ -148,7 +148,17 @@ export function TopBar({
           <SiteNavButton action="reload" onNav={onNav} />
 
           {status.loading && <span className="hw-dot is-busy" aria-hidden="true" />}
-          <span className="hw-pagetitle" dir="auto" title={pageLabel} aria-busy={status.loading}>{pageLabel}</span>
+          {status.loadError ? (
+            <details className="hw-site-load-error">
+              <summary>Не удалось загрузить сайт</summary>
+              <div role="alert">
+                <p>{status.loadError.message}</p>
+                <p>{status.loadError.url}</p>
+                {status.loadError.code !== undefined && <p>Код WebView: {status.loadError.code}</p>}
+                <button type="button" onClick={() => onNav('reload')}>Повторить загрузку</button>
+              </div>
+            </details>
+          ) : <span className="hw-pagetitle" dir="auto" title={pageLabel} aria-busy={status.loading}>{pageLabel}</span>}
 
           {onQueue && <SiteQueueButton onQueue={onQueue} count={queueCount} />}
 

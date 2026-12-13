@@ -1,6 +1,13 @@
 import { projectState, type PlaybackAction, type PlaybackState } from '../../net/protocol';
 import type { SiteStatus } from '../site/types';
 import { sameSiteQueueUrl } from './siteQueue';
+import { BLANK_URL } from '../../native/siteBridge';
+
+/** A desktop host's startup page exists only in its own WebView. */
+export function guestSiteUrl(url: string): string {
+  const page = url.split(/[?#]/, 1)[0];
+  return page === 'http://hw-site.localhost/blank.html' || page === BLANK_URL ? BLANK_URL : url;
+}
 
 /** A reloaded player may need play() before Android exposes its metadata/dimensions. */
 export function canStartSitePlayback(

@@ -819,6 +819,20 @@ describe('cross-origin embedded players', () => {
 });
 
 describe('authoritative site playback samples', () => {
+  it('не публикует запоздалое подтверждение setRate и пропускает ручную смену', () => {
+    const media = video({ playbackRate: 1 });
+    const page = load({ videos: [media] });
+    page.hook.apply({ cmd: 'setRate', rate: 0.95 });
+    vi.advanceTimersByTime(1500);
+    media.emit('ratechange');
+    media.emit('ratechange');
+    media.playbackRate = 1.25;
+    media.emit('ratechange');
+    expect(page.messages.filter(({ event }) => event === 'ratechange')).toEqual([
+      expect.objectContaining({ rate: 1.25 }),
+    ]);
+  });
+
   it('publishes a fresh full sample for an initially paused video without media events', () => {
     const clip = video({ paused: true, currentTime: 11, duration: 125, playbackRate: 1.25 });
     const page = load({ videos: [clip] });

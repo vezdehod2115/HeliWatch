@@ -124,6 +124,7 @@ export function applySiteEvent(state: SiteStatus, event: SiteEvent): SiteStatus 
         canGoBack: bool(event.canGoBack, state.canGoBack),
         canGoForward: bool(event.canGoForward, state.canGoForward),
         loading,
+        loadError: loading ? null : state.loadError,
       };
     }
     case 'hook': {
@@ -171,6 +172,16 @@ export function applySiteEvent(state: SiteStatus, event: SiteEvent): SiteStatus 
     case 'error':
       return {
         ...state,
+        ...(event.pageLoad === true ? {
+          loading: false,
+          hookReady: false,
+          video: EMPTY_STATUS.video,
+          loadError: {
+            message: str(event.message, 'Страница не загрузилась'),
+            url: str(event.url, state.url),
+            code: typeof event.errorCode === 'number' ? event.errorCode : undefined,
+          },
+        } : {}),
         notice: {
           text: str(event.message, 'Ошибка нативного слоя'),
           at: Date.now(),

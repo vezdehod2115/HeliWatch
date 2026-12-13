@@ -492,6 +492,8 @@ export interface WelcomeData {
 }
 
 export interface StateData {
+  /** Идентификатор адресного resync, только в ответе ведущего. */
+  replyTo?: string;
   playing: boolean;
   t: number;
   rate: number;

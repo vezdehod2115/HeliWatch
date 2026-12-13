@@ -243,7 +243,7 @@ export function FriendsScreen({
               {inviteOnline ? 'друг на связи' : 'ждём, пока откроют ссылку'}
             </span>
           </div>
-          {linkValue ? <p className="hw-note hw-selectable">{linkValue}</p> : null}
+          {linkValue ? <input className="hw-field" aria-label="Ссылка-приглашение" readOnly value={linkValue} /> : null}
         </section>
 
         <section className="hw-card">

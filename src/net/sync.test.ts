@@ -50,14 +50,24 @@ describe('planCorrection', () => {
   });
 
   it('расхождение 0.3–1.5 с — временная скорость', () => {
-    const ahead = plan(local({ time: 13 }), remote());
+    const file = remote({ src: { mode: 'local', duration: 100 } });
+    const ahead = plan(local({ time: 13 }), file);
     expect(ahead?.kind).toBe('rate');
     expect(ahead?.rate).toBeCloseTo(0.95, 5);
     expect(ahead?.holdMs).toBe(4000);
 
-    const behind = plan(local({ time: 11 }), remote());
+    const behind = plan(local({ time: 11 }), file);
     expect(behind?.kind).toBe('rate');
     expect(behind?.rate).toBeCloseTo(1.05, 5);
+  });
+
+  it('сайт догоняет позицию без изменения выбранной скорости', () => {
+    expect(plan(local({ time: 11.2 }), remote())).toEqual({ kind: 'seek', t: 12 });
+    expect(plan(local({ time: 12.8 }), remote())).toEqual({ kind: 'seek', t: 12 });
+    expect(plan(local({ time: 13, rate: 1.5 }), remote({ rate: 1.5 }))).toBeNull();
+    expect(plan(local({ time: 14, rate: 1.5 }), remote({ rate: 1.5 }))).toEqual({ kind: 'seek', t: 13 });
+    expect(plan(local({ time: 11, rate: 0.95 }), remote())).toEqual({ kind: 'rate', rate: 1 });
+    expect(plan(local({ time: 11, rate: 1.05 }), remote())).toEqual({ kind: 'rate', rate: 1 });
   });
 
   it('расхождение < 0.3 с игнорируется', () => {

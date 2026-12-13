@@ -246,6 +246,8 @@ interface PeerAuth {
   pending?: boolean;
   /** `peer-ready` уже отправлен: не дублируем при повторных welcome. */
   readyNotified?: boolean;
+  syncProbe?: { id?: string; at: number };
+  siteDelayMs?: number;
   relayMedia?: boolean;
   profile?: ProfilePayload;
   joinedAt?: number;
@@ -619,6 +621,7 @@ export class RoomClient {
     if (!this.canControl()) {
       return;
     }
+    sample = { ...sample, rate: action.kind === 'rate' ? action.rate ?? this.stateValue.rate : this.stateValue.rate };
     this.setLocalPlayback(this.sourceWithDuration(sample), sample);
     // Сначала назначаем driver'а на принимающей стороне, затем отправляем действие.
     this.sendState();
@@ -631,7 +634,7 @@ export class RoomClient {
     if (!this.canControl()) {
       return;
     }
-    this.setLocalPlayback(this.sourceWithDuration(sample), sample);
+    this.setLocalPlayback(this.sourceWithDuration(sample), { ...sample, rate: this.stateValue.rate });
     this.sendState();
     this.emitDebug();
   }
@@ -641,7 +644,16 @@ export class RoomClient {
     if (!this.canPublish()) {
       return;
     }
-    this.send('resync', {});
+    const driver = this.peerForUser(this.stateValue.by);
+    if (this.meta.mode === 'site' && driver) this.probeSite(driver);
+    else this.send('resync', {});
+  }
+
+  private probeSite(peer: PeerAuth): void {
+    const at = this.now();
+    const id = createUlid(at);
+    peer.syncProbe = { id, at };
+    this.send('resync', { to: peer.userId }, peer.peerId, id);
   }
 
   /** Смена источника (URL сайта или выбранный файл). */
@@ -997,6 +1009,16 @@ export class RoomClient {
     this.send('capability', capability);
   }
 
+  /** После паузы timeupdate может больше не прийти. Сохраняем точный кадр без смены ведущего. */
+  confirmSitePause(sample: PlaybackSample): void {
+    if (!this.canControl() || this.meta.mode !== 'site' || this.stateValue.playing || sample.playing) return;
+    const previous = this.stateValue.t;
+    this.checkCorrection(sample);
+    if (this.stateValue.by === this.selfUserId && Math.abs(previous - this.stateValue.t) > 0.01) {
+      this.sendState();
+    }
+  }
+
   /** Отметить локальное воспроизведение и, если нужно, скорректировать. */
   checkCorrection(sample: PlaybackSample): void {
     if (!this.canControl()) return;
@@ -1005,7 +1027,8 @@ export class RoomClient {
     if (this.stateValue.by === this.selfUserId) {
       // Heartbeat/resync должны отражать плеер (в т. ч. после буферизации), а
       // не позицию последнего явного play/seek. Версию при семплировании не меняем.
-      this.stateValue = stateFromSample(sample, this.sourceWithDuration(sample), this.stateValue.seq, this.selfUserId);
+      this.stateValue = stateFromSample({ ...sample, rate: this.stateValue.rate },
+        this.sourceWithDuration(sample), this.stateValue.seq, this.selfUserId);
       this.stateReceivedAt = this.lastLocalAt;
     } else {
       this.applyCorrection();
@@ -1446,7 +1469,12 @@ export class RoomClient {
   }
 
   private heartbeat(): void {
-    if (this.phaseValue !== 'joined' || this.stateValue.by !== this.selfUserId) {
+    if (this.phaseValue !== 'joined') return;
+    if (this.stateValue.by !== this.selfUserId) {
+      if (this.meta.mode === 'site' && this.stateValue.playing) {
+        const driver = this.peerForUser(this.stateValue.by);
+        if (driver && (!driver.syncProbe || this.now() - driver.syncProbe.at >= 20000)) this.probeSite(driver);
+      }
       return;
     }
     // Периодический state не двигает seq: у остальных это refresh, а не конфликт.
@@ -1577,7 +1605,7 @@ export class RoomClient {
         this.handleHostClaim(raw);
         return;
       case 'state':
-        this.handleState(raw);
+        this.handleState(raw, peer);
         return;
       case 'play':
       case 'pause':
@@ -2292,7 +2320,7 @@ export class RoomClient {
     this.emit({ type: 'error', message });
   }
 
-  private handleState(envelope: { from: string; d: unknown }): void {
+  private handleState(envelope: Envelope, peer: PeerAuth): void {
     if (!isValidState(envelope.d, envelope.from)) {
       return;
     }
@@ -2322,7 +2350,20 @@ export class RoomClient {
       by: next.by,
     };
     this.version = { seq: next.seq, by: next.by };
-    this.stateReceivedAt = this.now();
+    const now = this.now();
+    this.stateReceivedAt = now;
+    if (next.src.mode === 'site') {
+      // Оба замера на одних часах. Обычный heartbeat и старые ответы не измеряют RTT.
+      const probe = peer.syncProbe;
+      if (probe?.id && next.replyTo === probe.id) {
+        const rtt = now - probe.at;
+        if (rtt >= 0 && rtt <= 1000) {
+          peer.siteDelayMs = peer.siteDelayMs === undefined ? rtt / 2 : (3 * peer.siteDelayMs + rtt / 2) / 4;
+        }
+        peer.syncProbe = { at: probe.at };
+      }
+      if (next.playing) this.stateReceivedAt -= peer.siteDelayMs ?? 0;
+    }
     const drift = this.lastLocal
       ? this.lastLocal.time -
         sampleFromState(this.stateValue, this.stateReceivedAt, this.now()).time
@@ -2352,7 +2393,7 @@ export class RoomClient {
     this.emit({ type: 'command', action, from: envelope.from });
   }
 
-  private handleResync(envelope: { d: unknown }, peer: PeerAuth): void {
+  private handleResync(envelope: Envelope, peer: PeerAuth): void {
     const data = envelope.d as { to?: unknown };
     const to = typeof data.to === 'string' ? data.to : undefined;
     if (to && to !== this.selfUserId) {
@@ -2362,7 +2403,9 @@ export class RoomClient {
     if (this.stateValue.by !== this.selfUserId) {
       return;
     }
-    this.sendState(to ? peer.peerId : undefined);
+    if (to && this.meta.mode === 'site') {
+      this.send('state', { ...this.playbackSnapshot(), replyTo: envelope.id }, peer.peerId);
+    } else this.sendState(to ? peer.peerId : undefined);
   }
 
   private handleSiteUrl(envelope: { from: string; d: unknown }): void {
@@ -2635,7 +2678,10 @@ export class RoomClient {
     const sample = this.lastLocal;
     // Между timeupdate и heartbeat может пройти до секунды. Сравниваем
     // позиции на одном времени, чтобы равные плееры не притормаживали друг друга.
-    const elapsed = Math.min(1000, Math.max(0, now - this.lastLocalAt)) / 1000;
+    const age = Math.max(0, now - this.lastLocalAt);
+    const site = this.meta.mode === 'site';
+    if (site && sample.playing && this.stateValue.playing && age > 1500) return;
+    const elapsed = (site ? age : Math.min(1000, age)) / 1000;
     const time = sample.playing ? sample.time + elapsed * sample.rate : sample.time;
     const local = { ...sample, time: sample.duration > 0 ? Math.min(time, sample.duration) : time };
     const action = planCorrection({

@@ -4,6 +4,7 @@ import { BLANK_URL, TEST_PAGE_URL } from '../../native/siteBridge';
 import { TopBar } from './TopBar';
 import { isSiteStandby, sitePageLabel } from './sitePresentation';
 import { EMPTY_STATUS, type SiteStatus } from './types';
+import { applySiteEvent } from './applySiteEvent';
 
 const noop = () => undefined;
 const render = (status: Partial<SiteStatus> = {}, addressLocked = false, queueCount = 0) =>
@@ -27,6 +28,26 @@ const render = (status: Partial<SiteStatus> = {}, addressLocked = false, queueCo
 const pageUrl = 'https://www.example.com/library/video-one?token=private#episode';
 
 describe('панель сайта в комнате', () => {
+  it('ошибка страницы останавливает ожидание и сохраняется до повторной загрузки', () => {
+    const failed = applySiteEvent({ ...EMPTY_STATUS, url: pageUrl, loading: true }, {
+      t: 'error', pageLoad: true, message: 'net::ERR_CONNECTION_RESET', errorCode: -6, url: pageUrl.split('?')[0],
+    });
+    expect(failed.loading).toBe(false);
+    expect(failed.loadError?.code).toBe(-6);
+    expect(applySiteEvent(failed, { t: 'nav', loading: false }).loadError).toEqual(failed.loadError);
+    expect(applySiteEvent(failed, { t: 'nav', loading: true }).loadError).toBeNull();
+    expect(applySiteEvent(failed, { t: 'error', pageLoad: true, browseId: 'other' })).toBe(failed);
+  });
+
+  it('гость может развернуть полную ошибку загрузки и повторить открытие', () => {
+    const html = render({ url: pageUrl, title: 'Не удалось открыть веб-страницу',
+      loadError: { message: 'Страница не загрузилась: net::ERR_CONNECTION_RESET', url: pageUrl.split('?')[0]!, code: -6 } }, true);
+    expect(html).toContain('<summary>Не удалось загрузить сайт</summary>');
+    expect(html).toContain('net::ERR_CONNECTION_RESET');
+    expect(html).toContain('Код WebView: -6');
+    expect(html).toContain('Повторить загрузку');
+  });
+
   it.each(['', BLANK_URL, 'about:blank', 'about:blank#start'])('пустой документ %j не показывает браузерную навигацию', (url) => {
     const status = { ...EMPTY_STATUS, url, title: 'Устаревший заголовок', hookReady: true, loading: true };
     expect(isSiteStandby(status)).toBe(true);

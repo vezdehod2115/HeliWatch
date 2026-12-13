@@ -398,7 +398,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
             Без ключей в файле ваш ID сохранится; с ключами восстановится ID из бэкапа.
             После импорта интерфейс перезапустится.
           </p>
-          {message ? <p className="hw-note hw-selectable">{message}</p> : null}
+          {message ? <p className="hw-note">{message}</p> : null}
         </section>
 
         <section className="hw-card">

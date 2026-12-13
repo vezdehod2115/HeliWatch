@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PlaybackState } from '../../net/protocol';
 import { EMPTY_STATUS } from '../site/types';
-import { planSiteAlignment } from './sitePlayback';
+import { BLANK_URL } from '../../native/siteBridge';
+import { guestSiteUrl, planSiteAlignment } from './sitePlayback';
 
 const target = 'https://youtu.be/next-video';
 const page = {
@@ -15,6 +16,14 @@ const state: PlaybackState = {
 };
 
 describe('Синхронизация после загрузки страницы', () => {
+  it('открывает пустую комнату локально, не меняя адрес сайта и параметры серии', () => {
+    expect(guestSiteUrl('http://hw-site.localhost/blank.html#start')).toBe(BLANK_URL);
+    expect(guestSiteUrl(BLANK_URL)).toBe(BLANK_URL);
+    for (const url of ['https://example.com/blank.html', 'https://aida-lordfilm.lol/season-1-episode-4.html?x=1#v']) {
+      expect(guestSiteUrl(url)).toBe(url);
+    }
+  });
+
   it('не расходует отложенную синхронизацию на старой или ещё не готовой странице', () => {
     expect(planSiteAlignment(target, { ...page, url: 'https://youtu.be/previous' }, state, 1000, 3000)).toBeNull();
     expect(planSiteAlignment(target, { ...page, loading: true }, state, 1000, 3000)).toBeNull();

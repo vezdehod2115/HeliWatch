@@ -19,7 +19,7 @@ import {
   type BrowseQueueIntent,
 } from './siteQueue';
 import { SiteBrowseSession } from './siteBrowseSession';
-import { canStartSitePlayback, planSiteAlignment } from './sitePlayback';
+import { canStartSitePlayback, guestSiteUrl, planSiteAlignment } from './sitePlayback';
 import { LocalPlayer, type LocalPlayerHandle } from '../localplay/LocalPlayer';
 import {
   RemoteStreamPlayer,
@@ -493,6 +493,7 @@ export function RoomScreen({
   const loadedPlayer = useRef('null');
   const loadSiteOnce = useCallback((url: string, realign = false, player?: SitePlayer) => {
     if (!url) return;
+    url = guestSiteUrl(url);
     const playerKey = JSON.stringify(player ?? null);
     const playerChanged = loadedPlayer.current !== playerKey;
     const sameTarget = sameSiteQueueUrl(url, lastLoadedUrl.current) && !playerChanged;
@@ -500,7 +501,7 @@ export function RoomScreen({
     clearRateCorrection();
     lastLoadedUrl.current = url;
     loadedPlayer.current = playerKey;
-    guestSiteSyncUrl.current = url;
+    guestSiteSyncUrl.current = url === BLANK_URL ? '' : url;
     guestStartupSource.current = '';
     const page = siteRef.current.status;
     const samePage = sameSiteQueueUrl(url, page.url);
@@ -1674,7 +1675,13 @@ export function RoomScreen({
         if (event.event === 'note' && queueLaunch.current?.playRequested) queueLaunch.current = null;
         if (event.event !== 'video' || queueLaunch.current || guestSiteSyncUrl.current) return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
-        if (data.found !== true || !videoEvent || videoEvent === 'selected' || videoEvent.startsWith('remote-')) return;
+        if (data.found !== true || !videoEvent || videoEvent === 'selected') return;
+        if (videoEvent.startsWith('remote-')) {
+          if (videoEvent === 'remote-pause' || videoEvent === 'remote-seek') {
+            clientRef.current?.confirmSitePause(videoDataSample(data));
+          }
+          return;
+        }
         const host = clientRef.current;
         if (host?.selfIsHost && Array.isArray(data.player)) host.publishSitePlayer(data.player);
         if (Date.now() < applyingRemoteUntil.current) {
@@ -2608,6 +2615,7 @@ export function RoomScreen({
                 <VideoWindow
                   found={siteVideo.found}
                   sourceSelected={!siteStandby}
+                  loadFailed={!!site.status.loadError}
                   videoWidth={siteVideo.width}
                   videoHeight={siteVideo.height}
                   playing={view.playing}

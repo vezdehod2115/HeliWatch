@@ -457,6 +457,11 @@
     // Явная команда pause сначала снимает защиту PiP. Пауза от Android
     // может прийти сразу после remote-play и тоже требует восстановления.
     if (type === 'pause' && pipPlayback && pipPlayback.onPause(state.video, emitPause)) return;
+    // Плеер может подтвердить setRate уже после окончания защиты по времени.
+    if (type === 'ratechange' && state.remoteRateVideo === state.video) {
+      if (Math.abs(state.video.playbackRate - state.remoteRate) < 0.0001) return;
+      state.remoteRateVideo = null;
+    }
     // События, вызванные нашей же командой, не должны уходить обратно.
     if (
       (type === 'play' || type === 'pause' || type === 'seeked' || type === 'ratechange') &&
@@ -498,6 +503,7 @@
       video.removeEventListener(VIDEO_EVENTS[i], onMediaEvent, true);
     }
     state.video = null;
+    state.remoteRateVideo = null;
   }
 
   function attachVideo(video) {
@@ -1312,6 +1318,8 @@
           if (!isFinite(rate) || rate < 0.25 || rate > 4) {
             return false;
           }
+          state.remoteRateVideo = video;
+          state.remoteRate = rate;
           video.playbackRate = rate;
         } else {
           return false;

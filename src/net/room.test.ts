@@ -422,7 +422,7 @@ describe('RoomClient: nonce-аутентификация и синхрониза
   });
 
   it('play/pause/seek/rate доходят и seq растёт', async () => {
-    const { host, guest } = await createPair();
+    const { host, guest } = await createPair('site', undefined, () => 10000);
     host.publishAction({ kind: 'play' }, SAMPLE);
     await settle(host, guest);
 
@@ -972,6 +972,81 @@ async function addStage6Guest(
   return { guest, channel, events };
 }
 
+describe('RoomClient: скорость и остановка сайта', () => {
+  it('учитывает половину времени ответа только при воспроизведении, даже если часы разные', async () => {
+    let now = 10000;
+    const { host, guest, guestEvents, hostChannel, guestChannel } = await createPair('site', undefined, () => now);
+    const send = hostChannel.send.bind(hostChannel);
+    hostChannel.send = (message, to) => {
+      const packet = message as { ts: number; d: { replyTo?: string } };
+      if (packet.d.replyTo) now += 160;
+      send({ ...packet, ts: now - 9600 }, to);
+    };
+    const request = guestChannel.send.bind(guestChannel);
+    guestChannel.send = (message, to) => {
+      if ((message as { t: string }).t === 'resync') now += 160;
+      request(message, to);
+    };
+    host.publishAction({ kind: 'rate', rate: 1.25 }, SAMPLE);
+    await settle(host, guest);
+    guest.requestResync();
+    await settle(host, guest);
+    expect(guestEvents.filter(e => e.type === 'state').at(-1)).toMatchObject({ receivedAt: 10160 });
+    guest.checkCorrection({ ...SAMPLE, rate: 1.25, time: 12 });
+    expect(guestEvents).toContainEqual({ type: 'correction', action: { kind: 'seek', t: expect.closeTo(12.4, 5) } });
+    host.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false });
+    await settle(host, guest);
+    expect(guestEvents.filter(e => e.type === 'state').at(-1)).toMatchObject({ receivedAt: now, state: { t: 12 } });
+  });
+
+  it('не перематывает синхронный сайт из-за задержки timeupdate', async () => {
+    let now = 10000;
+    const { host, guest, guestEvents } = await createPair('site', undefined, () => now);
+    host.publishAction({ kind: 'play' }, SAMPLE);
+    await settle(host, guest);
+    guest.checkCorrection(SAMPLE);
+    now += 1400;
+    guest.requestResync();
+    await settle(host, guest);
+    now += 1800;
+    guest.requestResync();
+    await settle(host, guest);
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([]);
+  });
+
+  it('сохраняет выбор скорости при семплировании, паузе и передаче управления', async () => {
+    const { host, guest } = await stage6Pair();
+    host.publishAction({ kind: 'rate', rate: 1.25 }, { ...SAMPLE, rate: 0.95 });
+    await settle(host, guest);
+    host.checkCorrection({ ...SAMPLE, rate: 1.05 });
+    expect(host.playback.rate).toBe(1.25);
+    guest.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false, rate: 0.95 });
+    await settle(host, guest);
+    expect(host.playback.rate).toBe(1.25);
+    host.takeover({ ...SAMPLE, rate: 1.05 });
+    await settle(host, guest);
+    expect(guest.playback.rate).toBe(1.25);
+    host.publishAction({ kind: 'rate', rate: 1 }, { ...SAMPLE, rate: 1.05 });
+    await settle(host, guest);
+    expect(guest.playback.rate).toBe(1);
+  });
+
+  it('уточняет паузу фактическим кадром хоста и корректирует гостя без нового timeupdate', async () => {
+    const { host, guest, guestEvents } = await stage6Pair({ now: () => 10000 });
+    const paused = { ...SAMPLE, playing: false, time: 58 };
+    host.publishAction({ kind: 'pause' }, paused);
+    await settle(host, guest);
+    guest.confirmSitePause(paused);
+    host.confirmSitePause({ ...paused, time: 58.4 });
+    await settle(host, guest);
+    expect(guest.playback).toMatchObject({ t: 58.4, seq: 1, by: host.selfUserId });
+    expect(guestEvents).toContainEqual({ type: 'correction', action: { kind: 'seek', t: 58.4 } });
+    host.publishAction({ kind: 'play' }, SAMPLE);
+    host.confirmSitePause(paused);
+    expect(host.playback.playing).toBe(true);
+  });
+});
+
 describe('RoomClient: режим через реле', () => {
   it('после допуска получает подтверждение фото, проверяет аватар и подключает микрофон', async () => {
     const bytes = new Uint8Array(12 * 1024).fill(17);
@@ -1387,7 +1462,7 @@ describe('RoomClient: открытые/закрытые комнаты и пар
   });
 
   it('гость-гость: состояние принимается после поручительства хоста', async () => {
-    const { host, guest, hostChannel, guestChannel } = await stage6Pair();
+    const { host, guest, hostChannel, guestChannel } = await stage6Pair({ now: () => 10000 });
     const second = await addStage6Guest(host, hostChannel, 'Гость-2');
     // trystero поднимает mesh: гости соединены друг с другом напрямую.
     guestChannel.link(second.channel);

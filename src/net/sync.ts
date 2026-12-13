@@ -2,8 +2,8 @@
  * Автокоррекция расхождения воспроизведения (§4.5.3) и лимиты команд.
  *
  * Чистые функции без таймеров и DOM: их проверяют тесты, а UI лишь исполняет
- * решение. Пороги из плана: > 1.5 с — seek, 0.3–1.5 с — временная скорость
- * 1.05/0.95 на 4 секунды, < 0.3 с — ничего. Не чаще одной коррекции в 2 с.
+ * решение. Сайты выравниваем перемоткой от 0.3 с. Для файлов при дрейфе
+ * 0.3–1.5 с временно меняем скорость. Не чаще одной коррекции в 2 с.
  */
 
 import type { PlaybackAction, PlaybackSample, PlaybackState } from './protocol';
@@ -47,6 +47,11 @@ export function planCorrection(input: CorrectionInput): PlaybackAction | null {
 
   const drift = local.time - target;
   const distance = Math.abs(drift);
+  if (remote.src.mode === 'site') {
+    const rate = clampRate(remote.rate);
+    if (Math.abs(local.rate - rate) > 0.01) return { kind: 'rate', rate };
+    return distance >= RATE_THRESHOLD_SEC ? { kind: 'seek', t: target } : null;
+  }
   if (distance > SEEK_THRESHOLD_SEC || (!shouldPlay && distance >= RATE_THRESHOLD_SEC)) {
     return { kind: 'seek', t: target };
   }

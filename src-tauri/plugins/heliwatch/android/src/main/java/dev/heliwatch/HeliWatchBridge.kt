@@ -595,11 +595,14 @@ object HeliWatchBridge {
     })
   }
 
-  fun onPageError(webView: WebView, message: String?) {
+  fun onPageError(webView: WebView, message: String?, failedUrl: Uri, code: Int) {
     if (!isCurrentSite(webView) || isBlankSite(webView)) return
     emitSiteEvent(webView, JSObject().apply {
       put("t", "error")
       put("message", "Страница не загрузилась: ${message ?: "неизвестная ошибка"}")
+      put("pageLoad", true)
+      put("errorCode", code)
+      put("url", failedUrl.buildUpon().clearQuery().fragment(null).build().toString())
     })
   }
 

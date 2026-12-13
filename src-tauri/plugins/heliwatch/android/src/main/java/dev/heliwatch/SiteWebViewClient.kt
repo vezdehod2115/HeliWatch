@@ -55,7 +55,7 @@ class SiteWebViewClient(
     error: WebResourceError,
   ) {
     if (request.isForMainFrame) {
-      HeliWatchBridge.onPageError(view, error.description?.toString())
+      HeliWatchBridge.onPageError(view, error.description?.toString(), request.url, error.errorCode)
     }
   }
 }
