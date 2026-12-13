@@ -661,6 +661,7 @@ export class RoomClient {
     if (!this.canControl()) {
       return;
     }
+    if (source.mode === 'site') sample = { ...sample, rate: this.stateValue.rate };
     this.setLocalPlayback({ ...source, duration: sample.duration || source.duration }, sample);
     this.sendState();
     this.emitDebug();
@@ -745,7 +746,7 @@ export class RoomClient {
   private sendSiteUrl(url: string, sample?: PlaybackSample, player?: PlaybackSource['player']): void {
     this.setLocalPlayback(
       { mode: 'site', url, duration: sample?.duration ?? 0, ...(player !== undefined ? { player } : {}) },
-      sample ?? { playing: false, time: 0, rate: 1, duration: 0 },
+      { ...(sample ?? { playing: false, time: 0, duration: 0 }), rate: this.stateValue.rate },
     );
     if (!sample) this.lastLocal = null;
     this.lastCorrectionAt = 0;
@@ -1030,9 +1031,8 @@ export class RoomClient {
       this.stateValue = stateFromSample({ ...sample, rate: this.stateValue.rate },
         this.sourceWithDuration(sample), this.stateValue.seq, this.selfUserId);
       this.stateReceivedAt = this.lastLocalAt;
-    } else {
-      this.applyCorrection();
     }
+    this.applyCorrection();
   }
 
   // ---------- Чат, реакции, фото (§4.3, §4.7) ----------
@@ -2668,12 +2668,10 @@ export class RoomClient {
   }
 
   private applyCorrection(): void {
-    if (!this.lastLocal || this.stateValue.by === this.selfUserId) {
-      return;
-    }
-    if (this.phaseValue !== 'joined') {
-      return;
-    }
+    if (!this.lastLocal || this.phaseValue !== 'joined') return;
+    // Ведущий задаёт позицию, но сам сайт может восстановить старую скорость.
+    const driver = this.stateValue.by === this.selfUserId;
+    if (driver && this.meta.mode !== 'site') return;
     const now = this.now();
     const sample = this.lastLocal;
     // Между timeupdate и heartbeat может пройти до секунды. Сравниваем
@@ -2691,9 +2689,7 @@ export class RoomClient {
       now,
       lastCorrectionAt: this.lastCorrectionAt,
     });
-    if (!action) {
-      return;
-    }
+    if (!action || (driver && action.kind !== 'rate')) return;
     this.lastCorrectionAt = now;
     this.emit({ type: 'correction', action });
   }

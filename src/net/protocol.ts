@@ -1583,10 +1583,10 @@ export function actionFromVideoEvent(
       return { kind: 'pause' };
     case 'seeked':
       return { kind: 'seek', t: time };
-    case 'ratechange': {
-      const rate = typeof data.rate === 'number' ? clampRate(data.rate) : 1;
-      return { kind: 'rate', rate };
-    }
+    // Сайт может восстановить свою скорость после рекламы. Выбор в панели
+    // HeliWatch уже отправлен напрямую через publishAction.
+    case 'ratechange':
+      return null;
     case 'ended': {
       const duration =
         typeof data.duration === 'number' && Number.isFinite(data.duration)

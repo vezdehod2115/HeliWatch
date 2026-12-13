@@ -286,6 +286,7 @@ describe('RoomClient: синхронизация очереди сайта', () 
     const now = () => clock;
     const host = await participant('host', 'host', 'site', false, now);
     host.client.publishSource({ mode: 'site', url: FIRST.url, duration: 300 }, VIDEO_SAMPLE);
+    host.client.publishAction({ kind: 'rate', rate: VIDEO_SAMPLE.rate }, VIDEO_SAMPLE);
     clock += 2000;
     // Плеер сообщил актуальную позицию; отличие от проекции означает буферизацию.
     host.client.checkCorrection({ ...VIDEO_SAMPLE, time: 91 });

@@ -190,7 +190,7 @@ describe('воспроизведение', () => {
   it('превращает события page-hook в действия', () => {
     expect(actionFromVideoEvent('play', {})).toEqual({ kind: 'play' });
     expect(actionFromVideoEvent('seeked', { time: 42 })).toEqual({ kind: 'seek', t: 42 });
-    expect(actionFromVideoEvent('ratechange', { rate: 1.5 })).toEqual({ kind: 'rate', rate: 1.5 });
+    expect(actionFromVideoEvent('ratechange', { rate: 1.25 })).toBeNull();
     expect(actionFromVideoEvent('ended', { duration: 99 })).toEqual({ kind: 'pause', t: 99 });
     expect(actionFromVideoEvent('timeupdate', { time: 5 })).toBeNull();
     expect(actionFromVideoEvent('remote-play', {})).toBeNull();

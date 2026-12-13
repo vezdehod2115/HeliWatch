@@ -973,6 +973,35 @@ async function addStage6Guest(
 }
 
 describe('RoomClient: скорость и остановка сайта', () => {
+  it('возвращает плеер ведущего гостя с 1.25× на 1× без новой команды в комнату', async () => {
+    const { host, guest, guestEvents, guestChannel } = await stage6Pair({ now: () => 10000 });
+    guest.publishAction({ kind: 'play' }, { ...SAMPLE, rate: 1.25 });
+    await settle(host, guest);
+    const send = vi.spyOn(guestChannel, 'send');
+    guestEvents.length = 0;
+    guest.checkCorrection({ ...SAMPLE, rate: 1.25 });
+    guest.checkCorrection({ ...SAMPLE, rate: 1.25 });
+    guest.checkCorrection(SAMPLE);
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([
+      { type: 'correction', action: { kind: 'rate', rate: 1 } },
+    ]);
+    expect(send).not.toHaveBeenCalled();
+    expect(guest.playback).toMatchObject({ rate: 1, by: guest.selfUserId, seq: 1 });
+    expect(host.playback).toMatchObject({ rate: 1, by: guest.selfUserId, seq: 1 });
+  });
+
+  it('сохраняет явные 1.25× при навигации и выборе следующей серии', async () => {
+    const { host, guest, hostEvents } = await stage6Pair({ now: () => 10000 });
+    host.publishAction({ kind: 'rate', rate: 1.25 }, SAMPLE);
+    host.publishSiteUrl('https://example.com/1', { ...SAMPLE, rate: 0.95 });
+    expect(host.playback.rate).toBe(1.25);
+    host.publishSource({ mode: 'site', url: 'https://example.com/2', duration: 0 }, SAMPLE);
+    await settle(host, guest);
+    host.checkCorrection(SAMPLE);
+    expect(hostEvents).toContainEqual({ type: 'correction', action: { kind: 'rate', rate: 1.25 } });
+    expect(guest.playback).toMatchObject({ rate: 1.25, src: { url: 'https://example.com/2' } });
+  });
+
   it('учитывает половину времени ответа только при воспроизведении, даже если часы разные', async () => {
     let now = 10000;
     const { host, guest, guestEvents, hostChannel, guestChannel } = await createPair('site', undefined, () => now);
