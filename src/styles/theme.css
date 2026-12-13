@@ -9,47 +9,29 @@
  */
 @import 'tailwindcss';
 
-/* Зарегистрированные цвета градиента мягко интерполируются в Chromium. */
-@property --hw-ambient-start {
+/* Переходы этих цветов затрагивают только фон комнаты. */
+@property --hw-backdrop-start {
   syntax: '<color>';
-  inherits: true;
+  inherits: false;
   initial-value: #1a3330;
 }
 
-@property --hw-ambient-end {
+@property --hw-backdrop-end {
   syntax: '<color>';
-  inherits: true;
+  inherits: false;
   initial-value: #091216;
 }
 
-@property --hw-ambient-glow {
+@property --hw-backdrop-glow {
   syntax: '<color>';
-  inherits: true;
+  inherits: false;
   initial-value: #1a3330;
 }
 
-@property --hw-ambient-bloom {
+@property --hw-backdrop-bloom {
   syntax: '<color>';
-  inherits: true;
+  inherits: false;
   initial-value: #091216;
-}
-
-@property --hw-flow-x {
-  syntax: '<percentage>';
-  inherits: true;
-  initial-value: 12%;
-}
-
-@property --hw-action-color {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #6ff0c4;
-}
-
-@property --hw-flow-y {
-  syntax: '<percentage>';
-  inherits: true;
-  initial-value: 20%;
 }
 
 :root {
@@ -95,29 +77,10 @@
   --duration-base: 200ms;
   --duration-slow: 250ms;
   --ease-hw: cubic-bezier(0.22, 1, 0.36, 1);
-  transition:
-    --hw-ambient-start 1400ms var(--ease-hw),
-    --hw-ambient-end 1400ms var(--ease-hw),
-    --hw-ambient-glow 1400ms var(--ease-hw),
-    --hw-ambient-bloom 1400ms var(--ease-hw),
-    --hw-action-color 1400ms var(--ease-hw);
-  animation: hw-ambient-drift 28s ease-in-out infinite alternate paused;
-}
-
-:root[data-hw-ambient-enabled='true'][data-hw-ambient-playing='true']:not([data-hw-ambient-pip='true'], [data-hw-ambient-hidden='true']) {
-  animation-play-state: running;
 }
 
 :root[data-hw-ambient-frame='true'] {
   --hw-app-gradient: var(--hw-ambient-gradient);
-}
-
-@keyframes hw-ambient-drift {
-  to { --hw-flow-x: 78%; --hw-flow-y: 66%; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root { animation: none; transition: none; }
 }
 
 @supports (color: color-mix(in srgb, white, black)) {

@@ -127,34 +127,38 @@ export async function listConversation(
 }
 
 export async function listLastMessages(): Promise<Map<string, DmMessage>> {
+  // При равных ts сохраняем первое сообщение в прежнем порядке обхода таблицы.
   const rows = await selectRows<DmMessageRow>(
-    `SELECT ${COLUMNS} FROM dm_messages AS m
-     WHERE ts = (SELECT MAX(ts) FROM dm_messages WHERE peer_user_id = m.peer_user_id)`,
+    `SELECT ${COLUMNS} FROM dm_messages
+     WHERE rowid IN (
+       SELECT (
+         SELECT rowid FROM dm_messages
+         WHERE peer_user_id = latest.peer_user_id AND ts = latest.ts
+         ORDER BY rowid LIMIT 1
+       )
+       FROM (SELECT peer_user_id, MAX(ts) AS ts FROM dm_messages GROUP BY peer_user_id) AS latest
+     )
+     ORDER BY rowid`,
   );
-  const result = new Map<string, DmMessage>();
-  for (const row of rows) {
-    const message = toMessage(row);
-    const existing = result.get(message.peerUserId);
-    if (!existing || existing.ts < message.ts) {
-      result.set(message.peerUserId, message);
-    }
-  }
-  return result;
+  return new Map(rows.map((row) => [row.peer_user_id, toMessage(row)]));
 }
 
 /** Сколько входящих пришло после отметки прочтения (по каждому другу). */
 export async function countUnread(readMarks: Record<string, number>): Promise<Record<string, number>> {
-  const rows = await selectRows<{ peer_user_id: string; ts: number }>(
-    `SELECT peer_user_id, ts FROM dm_messages WHERE dir = 'in'`,
+  // Встроенная SQLite поддерживает json_each, поэтому число отметок не ограничено числом параметров SQL.
+  const rows = await selectRows<{ peer_user_id: string; unread: number }>(
+    `WITH marks AS MATERIALIZED (SELECT key, value FROM json_each($1))
+     SELECT m.peer_user_id, COUNT(*) AS unread
+     FROM (SELECT DISTINCT peer_user_id FROM dm_messages) AS peers
+     LEFT JOIN marks ON marks.key = peers.peer_user_id
+     CROSS JOIN dm_messages AS m
+       ON m.peer_user_id = peers.peer_user_id AND m.ts > COALESCE(marks.value, 0)
+     WHERE m.dir = 'in'
+     GROUP BY m.peer_user_id
+     ORDER BY MIN(m.rowid)`,
+    [JSON.stringify(readMarks)],
   );
-  const unread: Record<string, number> = {};
-  for (const row of rows) {
-    const mark = readMarks[row.peer_user_id] ?? 0;
-    if (Number(row.ts) > mark) {
-      unread[row.peer_user_id] = (unread[row.peer_user_id] ?? 0) + 1;
-    }
-  }
-  return unread;
+  return Object.fromEntries(rows.map((row) => [row.peer_user_id, row.unread]));
 }
 
 export async function listAllDmMessages(): Promise<DmMessage[]> {

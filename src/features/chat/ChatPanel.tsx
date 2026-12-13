@@ -1,7 +1,7 @@
-import { useEffect, useRef, type ChangeEvent, type ComponentProps, type KeyboardEvent } from 'react';
+import { memo, useEffect, useRef, type ChangeEvent, type ComponentProps, type KeyboardEvent } from 'react';
 import { Icon } from '../../app/icons';
 import type { ChatMessage } from '../../net/protocol';
-import type { ChatTransfer } from '../../stores/chat';
+import { useChatStore, type ChatTransfer } from '../../stores/chat';
 import { Avatar } from '../profile/Avatar';
 import { EmojiPanel } from './EmojiPanel';
 import { QUICK_REACTIONS, REACTION_LABELS } from './emoji';
@@ -10,7 +10,6 @@ import { useRoomChatAvatarResolver } from './roomChatAvatars';
 interface ChatPanelProps {
   messages: ChatMessage[];
   images: Record<string, string>;
-  transfers: Record<string, ChatTransfer>;
   typingNames: string[];
   draft: string;
   emojiOpen: boolean;
@@ -44,9 +43,11 @@ function progressPercent(transfer: ChatTransfer | undefined): number {
   return Math.min(100, Math.round((transfer.progress / transfer.total) * 100));
 }
 
-function MessageBubble({
+const MessageBubble = memo(function MessageBubble({
   message,
-  avatar,
+  hash,
+  name,
+  color,
   imageUrl,
   transfer,
   onOpenImage,
@@ -54,17 +55,16 @@ function MessageBubble({
   onCancelTransfer,
 }: {
   message: ChatMessage;
-  avatar: Pick<ComponentProps<typeof Avatar>, 'hash' | 'name' | 'color'>;
   imageUrl?: string;
   transfer?: ChatTransfer;
   onOpenImage: (imageId: string) => void;
   onRetry: (messageId: string) => void;
   onCancelTransfer: (id: string) => void;
-}) {
+} & Pick<ComponentProps<typeof Avatar>, 'hash' | 'name' | 'color'>) {
   const mine = message.self === true;
   return (
     <div className={`hw-msg${mine ? ' is-self' : ''}`}>
-      <Avatar {...avatar} size={28} />
+      <Avatar hash={hash} name={name} color={color} size={28} />
       <div className="hw-msg-main">
         {!mine && (
           <span className="hw-msg-author" style={{ color: message.color }} dir="auto">
@@ -132,7 +132,40 @@ function MessageBubble({
       </div>
     </div>
   );
+});
+
+function ImageMessageBubble(props: ComponentProps<typeof MessageBubble>) {
+  const id = props.message.imageId;
+  const transfer = useChatStore((state) => id ? state.transfers[id] : undefined);
+  return <MessageBubble {...props} transfer={transfer} />;
 }
+
+const ChatHistory = memo(function ChatHistory({ messages, images, onOpenImage, onRetry, onCancelTransfer }: Pick<
+  ChatPanelProps, 'messages' | 'images' | 'onOpenImage' | 'onRetry' | 'onCancelTransfer'
+>) {
+  const avatarFor = useRoomChatAvatarResolver();
+  if (messages.length === 0) {
+    return (
+      <div className="hw-chatempty">
+        <span className="hw-chatempty-icon"><Icon name="chat" size={24} /></span>
+        <strong>Обсуждайте вместе</strong>
+        <p>Напишите первое сообщение или отправьте реакцию на видео.</p>
+      </div>
+    );
+  }
+  return messages.map((message) => {
+    const Bubble = message.imageId ? ImageMessageBubble : MessageBubble;
+    return <Bubble
+      key={message.id}
+      message={message}
+      {...avatarFor(message)}
+      imageUrl={message.imageId ? images[message.imageId] : undefined}
+      onOpenImage={onOpenImage}
+      onRetry={onRetry}
+      onCancelTransfer={onCancelTransfer}
+    />;
+  });
+});
 
 /**
  * Панель чата комнаты: сообщения, фото с прогрессом, эмодзи-панель,
@@ -143,7 +176,6 @@ function MessageBubble({
 export function ChatPanel({
   messages,
   images,
-  transfers,
   typingNames,
   draft,
   emojiOpen,
@@ -165,7 +197,6 @@ export function ChatPanel({
   const listRef = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
-  const avatarFor = useRoomChatAvatarResolver();
 
   useEffect(() => {
     const list = listRef.current;
@@ -224,26 +255,8 @@ export function ChatPanel({
         const list = event.currentTarget;
         followBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
       }}>
-        {messages.length === 0 ? (
-          <div className="hw-chatempty">
-            <span className="hw-chatempty-icon"><Icon name="chat" size={24} /></span>
-            <strong>Обсуждайте вместе</strong>
-            <p>Напишите первое сообщение или отправьте реакцию на видео.</p>
-          </div>
-        ) : (
-          messages.map((message) => (
-            <MessageBubble
-              key={message.id}
-              message={message}
-              avatar={avatarFor(message)}
-              imageUrl={message.imageId ? images[message.imageId] : undefined}
-              transfer={message.imageId ? transfers[message.imageId] : undefined}
-              onOpenImage={onOpenImage}
-              onRetry={onRetry}
-              onCancelTransfer={onCancelTransfer}
-            />
-          ))
-        )}
+        <ChatHistory messages={messages} images={images} onOpenImage={onOpenImage}
+          onRetry={onRetry} onCancelTransfer={onCancelTransfer} />
         {typingNames.length > 0 && (
           <p className="hw-typing" role="status">
             {typingNames.length === 1

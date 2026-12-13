@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Icon } from '../../app/icons';
 import { PlaybackControls, type PlaybackControlActions } from '../../app/PlaybackControls';
+import { usePlaybackPosition, type PlaybackPosition } from '../../app/playbackPosition';
 import { observeVideoWindow, type VideoWindowRect } from './videoWindowGeometry';
 import { SiteQualityOptions } from '../site/quality/SiteQuality';
 import type { SiteQualityController } from '../site/quality/useSiteQuality';
@@ -14,6 +15,7 @@ interface VideoWindowProps {
   loadFailed?: boolean;
   playing: boolean;
   time: number;
+  position?: PlaybackPosition;
   duration: number;
   rate: number;
   videoWidth?: number;
@@ -51,6 +53,7 @@ export function VideoWindow({
   loadFailed = false,
   playing,
   time,
+  position,
   duration,
   rate,
   videoWidth = 0,
@@ -72,6 +75,7 @@ export function VideoWindow({
 }: VideoWindowProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const controlsVisible = found && controlsOpen && !viewOnly;
+  const currentTime = usePlaybackPosition(position, controlsVisible, time);
 
   // Read the committed layout before painting the hole, including when only the fullscreen class changed.
   useLayoutEffect(() => {
@@ -155,7 +159,7 @@ export function VideoWindow({
           ) : null}
 
           {controlsVisible && (
-            <PlaybackControls time={time} duration={duration} rate={rate} actions={playbackActions}
+            <PlaybackControls time={currentTime} duration={duration} rate={rate} actions={playbackActions}
               onOpenQuality={quality?.enabled ? quality.show : undefined}
               qualityNote={quality?.enabled ? undefined : 'Недоступно для этого видео'}
               qualityLabel={quality?.state?.options.find((option) => option.id ===

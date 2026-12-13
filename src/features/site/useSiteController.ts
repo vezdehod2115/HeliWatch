@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStore } from 'zustand';
+import type { PlaybackPosition } from '../../app/playbackPosition';
 import {
   BLANK_URL,
   TEST_PAGE_URL,
@@ -14,8 +16,8 @@ import {
 } from '../../native/siteBridge';
 import { isNativeRuntime } from '../../native/nativeBridge';
 import type { PlaybackAction, SitePlayer } from '../../net/protocol';
-import { applySiteEvent } from './applySiteEvent';
 import { EMPTY_STATUS, type NavAction, type SiteEvent, type SiteStatus } from './types';
+import { createSiteStatusStore } from './siteStatusStore';
 
 const notice = (text: string) => ({
   text,
@@ -23,7 +25,10 @@ const notice = (text: string) => ({
 });
 
 export interface SiteController {
+  /** Metadata snapshot. Read the live position from position or getStatus(). */
   status: SiteStatus;
+  position: PlaybackPosition;
+  getStatus: () => SiteStatus;
   open: (input: string) => Promise<boolean>;
   openUrl: (url: string, player?: SitePlayer, adoptBrowseId?: string) => Promise<boolean>;
   nav: (action: NavAction) => void;
@@ -47,9 +52,8 @@ export interface SiteController {
  * перезагружается при переходе «главная → комната → главная».
  */
 export function useSiteController(): SiteController {
-  const [status, setStatus] = useState<SiteStatus>(EMPTY_STATUS);
-  const statusRef = useRef(status);
-  statusRef.current = status;
+  const [store] = useState(createSiteStatusStore);
+  const status = useStore(store.status);
   const booted = useRef(false);
   const listeners = useRef(new Set<(event: SiteEvent) => void>());
 
@@ -63,7 +67,7 @@ export function useSiteController(): SiteController {
 
     const boot = async (): Promise<void> => {
       if (!isNativeRuntime()) {
-        setStatus((current) => ({
+        store.update((current) => ({
           ...current,
           notice: notice(
             'Открыто в браузере: второй WebView и тач-роутинг доступны только в APK',
@@ -75,18 +79,19 @@ export function useSiteController(): SiteController {
         if (disposed) {
           return;
         }
-        setStatus((current) => applySiteEvent(current, event));
-        for (const listener of listeners.current) {
-          try {
-            listener(event);
-          } catch (error) {
-            console.warn('[heliwatch] обработчик события сайта упал', error);
+        store.receive(event, (raw) => {
+          for (const listener of listeners.current) {
+            try {
+              listener(raw);
+            } catch (error) {
+              console.warn('[heliwatch] обработчик события сайта упал', error);
+            }
           }
-        }
+        });
       });
       const ok = await initSite();
       if (!ok) {
-        setStatus((current) => ({
+        store.update((current) => ({
           ...current,
           notice: notice('Инжект не принят нативным слоем: сайт откроется без моста'),
         }));
@@ -104,7 +109,7 @@ export function useSiteController(): SiteController {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [store]);
 
   const onEvent = useCallback((listener: (event: SiteEvent) => void) => {
     listeners.current.add(listener);
@@ -117,15 +122,15 @@ export function useSiteController(): SiteController {
     if (!url) {
       return false;
     }
-    setStatus((current) => ({ ...current, video: EMPTY_STATUS.video, loading: true }));
+    store.update((current) => ({ ...current, video: EMPTY_STATUS.video, loading: true }));
     return openSite(url, player, adoptBrowseId);
-  }, []);
+  }, [store]);
 
   const open = useCallback(
     async (input: string): Promise<boolean> => {
       const url = normalizeUrl(input);
       if (!url) {
-        setStatus((current) => ({
+        store.update((current) => ({
           ...current,
           notice: notice('Не понял адрес: введите youtube.com или test'),
         }));
@@ -133,7 +138,7 @@ export function useSiteController(): SiteController {
       }
       return openUrl(url);
     },
-    [openUrl],
+    [openUrl, store],
   );
 
   const nav = useCallback((action: NavAction) => {
@@ -182,6 +187,8 @@ export function useSiteController(): SiteController {
 
   return {
     status,
+    position: store.position,
+    getStatus: store.getStatus,
     open,
     openUrl,
     nav,

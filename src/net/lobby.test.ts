@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  LOBBY_CARD_TTL_MS,
   LOBBY_ROOM_ID,
   createEnvelope,
   type Envelope,
   type LobbyCard,
 } from './protocol';
 import { createIdentity, signEnvelope, type Identity } from './identity';
-import { LobbyClient, LobbyPublisher } from './lobby';
+import { LobbyClient, LobbyPublisher, type LobbyEvent } from './lobby';
 import type { Channel } from './transport';
 
 class FakeChannel implements Channel {
@@ -148,6 +149,162 @@ afterEach(() => {
   for (const publisher of publishers.splice(0)) {
     publisher.stop();
   }
+  vi.useRealTimers();
+});
+
+describe('жизненный цикл поиска в лобби', () => {
+  it('не публикует неизменный список и отменяет все таймеры и подключение при остановке', async () => {
+    vi.useFakeTimers();
+    const channel = new FakeChannel('viewer');
+    const leave = vi.spyOn(channel, 'leave');
+    const connect = vi.fn(async () => channel);
+    const onEvent = vi.fn<(event: LobbyEvent) => void>();
+    const client = new LobbyClient({ connect, onEvent });
+    clients.push(client);
+
+    await client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onEvent.mock.calls.filter(([event]) => event.type === 'cards')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(2);
+
+    client.stop();
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(channel.onMessage).toBeNull();
+    expect(channel.onPeerJoin).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'игнорирует поздний %s после stop и восстанавливает одно подключение',
+    async (result) => {
+      vi.useFakeTimers();
+      const lateChannel = new FakeChannel('old');
+      const currentChannel = new FakeChannel('new');
+      const leaveLate = vi.spyOn(lateChannel, 'leave');
+      let resolveOld!: (channel: Channel) => void;
+      let rejectOld!: (error: Error) => void;
+      const pending = new Promise<Channel>((resolve, reject) => {
+        resolveOld = resolve;
+        rejectOld = reject;
+      });
+      const connect = vi.fn(async () => currentChannel as Channel).mockReturnValueOnce(pending);
+      const onEvent = vi.fn<(event: LobbyEvent) => void>();
+      const client = new LobbyClient({ connect, onEvent });
+      clients.push(client);
+
+      const old = client.start();
+      await Promise.resolve();
+      expect(connect).toHaveBeenCalledTimes(1);
+      client.stop();
+      const newRun = client.start();
+      await client.start();
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      if (result === 'resolve') resolveOld(lateChannel);
+      else rejectOld(new Error('late failure'));
+      await Promise.all([old, newRun]);
+
+      expect(leaveLate).toHaveBeenCalledTimes(result === 'resolve' ? 1 : 0);
+      expect(lateChannel.onMessage).toBeNull();
+      expect(currentChannel.onMessage).toBeTypeOf('function');
+      expect(connect.mock.calls).toHaveLength(2);
+      expect(onEvent.mock.calls.map(([event]) => event.type === 'phase' ? event.phase : event.type))
+        .toEqual(['connecting', 'closed', 'connecting', 'open', 'strategy']);
+      expect(vi.getTimerCount()).toBe(2);
+    },
+  );
+
+  it('ждёт закрытия старого подключения при перемонтировании главной', async () => {
+    const channel = new FakeChannel('shared');
+    const leave = vi.spyOn(channel, 'leave');
+    let resolveOld!: (channel: Channel) => void;
+    const pending = new Promise<Channel>((resolve) => { resolveOld = resolve; });
+    const connect = vi.fn(async (): Promise<Channel> => {
+      expect(leave).toHaveBeenCalledTimes(1);
+      return channel;
+    }).mockReturnValueOnce(pending);
+    const options = { connect, onEvent: () => undefined, autoTimers: false };
+    const old = new LobbyClient(options);
+    const current = new LobbyClient(options);
+    clients.push(old, current);
+
+    const opening = old.start();
+    await Promise.resolve();
+    old.stop();
+    const reopening = current.start();
+    expect(connect).toHaveBeenCalledTimes(1);
+    resolveOld(channel);
+    await Promise.all([opening, reopening]);
+
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(current.phase).toBe('open');
+    expect(channel.onMessage).toBeTypeOf('function');
+  });
+
+  it('отменяет отложенную попытку после перебора стратегий', async () => {
+    vi.useFakeTimers();
+    const connect = vi.fn(async () => { throw new Error('offline'); });
+    const client = new LobbyClient({ connect, onEvent: () => undefined });
+    clients.push(client);
+
+    await client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.phase).toBe('error');
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(2);
+
+    client.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(3);
+  });
+
+  it('продлевает TTL повторным объявлением и публикует изменения блок-листа', async () => {
+    vi.useFakeTimers({ now: 1_700_000_000_000 });
+    const identity = await createIdentity();
+    const channel = new FakeChannel('viewer');
+    const onEvent = vi.fn<(event: LobbyEvent) => void>();
+    let blocked = false;
+    const client = new LobbyClient({
+      connect: async () => channel,
+      isBlockedHost: () => blocked,
+      onEvent,
+    });
+    clients.push(client);
+    await client.start();
+
+    const announce = async (updatedAt: number) => {
+      const envelope = createEnvelope('lobby-announce', {
+        card: { ...CARD, hostUserId: identity.userId, updatedAt },
+      }, identity.userId, LOBBY_ROOM_ID);
+      envelope.sig = await signEnvelope(envelope, identity.privateJwk);
+      channel.onMessage?.(envelope, 'host');
+      await client.whenIdle();
+    };
+    const cardEvents = () => onEvent.mock.calls.flatMap(([event]) => event.type === 'cards' ? [event.cards.length] : []);
+    await announce(Date.now());
+    await vi.advanceTimersByTimeAsync(25_000);
+    const refreshedAt = Date.now();
+    await announce(refreshedAt);
+    expect(client.cardList[0]?.updatedAt).toBe(refreshedAt);
+    expect(cardEvents()).toEqual([1]);
+
+    blocked = true;
+    client.refreshCards();
+    client.refreshCards();
+    blocked = false;
+    client.refreshCards();
+    expect(cardEvents()).toEqual([1, 0, 1]);
+
+    await vi.advanceTimersByTimeAsync(LOBBY_CARD_TTL_MS);
+    expect(cardEvents()).toEqual([1, 0, 1]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(cardEvents()).toEqual([1, 0, 1, 0]);
+  });
 });
 
 describe('лобби: карточки и подписи', () => {

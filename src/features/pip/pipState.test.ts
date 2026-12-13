@@ -181,6 +181,8 @@ describe('sessionPayload', () => {
     const playing = sessionPayload({ ...base, position: 10, duration: 300 });
     const playingLater = sessionPayload({ ...base, position: 10.5, duration: 300 });
     expect(sessionSignature(playingLater)).toBe(sessionSignature(playing));
+    const nextBucket = sessionPayload({ ...base, position: 12, duration: 300 });
+    expect(sessionSignature(nextBucket)).not.toBe(sessionSignature(playing));
     const paused = sessionPayload({ ...base, playing: false, position: 10 });
     const pausedLater = sessionPayload({ ...base, playing: false, position: 10.5 });
     expect(sessionSignature(pausedLater)).not.toBe(sessionSignature(paused));

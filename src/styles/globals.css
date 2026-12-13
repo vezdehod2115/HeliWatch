@@ -89,6 +89,34 @@
   background-image: var(--hw-app-gradient);
 }
 
+:root[data-hw-ambient-frame='true']
+  .hw-app--room:not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing):is(.hw-app--local, .hw-app--stream),
+:root[data-hw-ambient-frame='true']
+  .hw-app--room:not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing) .hw-room-backdrop {
+  --hw-backdrop-start: var(--hw-ambient-start);
+  --hw-backdrop-end: var(--hw-ambient-end);
+  --hw-backdrop-glow: var(--hw-ambient-glow);
+  --hw-backdrop-bloom: var(--hw-ambient-bloom);
+  transition-property: none;
+  background-image:
+    radial-gradient(ellipse at var(--hw-flow-x) var(--hw-flow-y), var(--hw-backdrop-glow), transparent 66%),
+    radial-gradient(ellipse at calc(100% - var(--hw-flow-x)) calc(100% - var(--hw-flow-y)), var(--hw-backdrop-bloom), transparent 72%),
+    linear-gradient(var(--hw-gradient-angle), var(--hw-backdrop-start), var(--hw-backdrop-end));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-hw-ambient-frame='true'][data-hw-ambient-playing='true']:not([data-hw-ambient-enabled='false'], [data-hw-ambient-pip='true'], [data-hw-ambient-hidden='true'])
+    .hw-app--room:not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing):is(.hw-app--local, .hw-app--stream),
+  :root[data-hw-ambient-frame='true'][data-hw-ambient-playing='true']:not([data-hw-ambient-enabled='false'], [data-hw-ambient-pip='true'], [data-hw-ambient-hidden='true'])
+    .hw-app--room:not(.hw-app--pip, .hw-app--fullscreen, .hw-app--browsing) .hw-room-backdrop {
+    transition:
+      --hw-backdrop-start 700ms var(--ease-hw),
+      --hw-backdrop-end 700ms var(--ease-hw),
+      --hw-backdrop-glow 700ms var(--ease-hw),
+      --hw-backdrop-bloom 700ms var(--ease-hw);
+  }
+}
+
 .hw-panel {
   pointer-events: auto;
   background: var(--hw-surface-gradient);

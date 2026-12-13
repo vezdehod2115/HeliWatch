@@ -90,9 +90,37 @@ const initial = {
 };
 
 let reactionSeq = 0;
+const imageViewers = new Map<string, { count: number }>();
+const evictedImages = new Set<string>();
+const evictedOutgoing = new Map<string, string>();
 
 function isIncomingDelivered(message: ChatMessage): boolean {
   return !message.self && !message.pending && !message.failed;
+}
+
+/** Оставляем вытесненный URL доступным по imageId до закрытия просмотрщика. */
+export function retainChatImage(url: string): (() => void) | undefined {
+  if (!Object.values(useChatStore.getState().images).includes(url)) return;
+  const viewers = imageViewers.get(url) ?? { count: 0 };
+  viewers.count += 1;
+  imageViewers.set(url, viewers);
+  let released = false;
+  return () => {
+    if (released || imageViewers.get(url) !== viewers) return;
+    released = true;
+    viewers.count -= 1;
+    if (viewers.count > 0) return;
+    imageViewers.delete(url);
+
+    const state = useChatStore.getState();
+    if (!Object.values(state.images).includes(url)) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const ids = [...evictedImages].filter((id) => state.images[id] === url);
+    const images = pruneEvictedImages(state, ids);
+    if (images !== state.images) useChatStore.setState({ images });
+  };
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -127,9 +155,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (exists) {
       return;
     }
-    const messages = [...state.messages, message].slice(-MAX_MESSAGES);
+    evictedOutgoing.delete(message.id);
+    const next = [...state.messages, message];
+    const messages = next.slice(-MAX_MESSAGES);
     const latestIncoming = isIncomingDelivered(message) ? message : state.latestIncoming;
-    set({ messages, latestIncoming });
+    const images = evictPhotos({ ...state, messages }, next.slice(0, -MAX_MESSAGES));
+    set({ messages, latestIncoming, images });
   },
 
   updateMessage: (id, patch) =>
@@ -144,6 +175,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         return updated;
       });
+      const imageId = evictedOutgoing.get(id);
+      if (imageId && patch.pending === false) {
+        evictedOutgoing.delete(id);
+        if (!patch.failed) {
+          evictedImages.add(imageId);
+          return { messages, latestIncoming, images: pruneEvictedImages({ ...state, messages }, [imageId]) };
+        }
+      }
       return { messages, latestIncoming };
     }),
 
@@ -154,10 +193,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const liveIds = new Set(state.messages.map((message) => message.id));
       const stored = new Map(history.filter((message) => !liveIds.has(message.id))
         .map((message) => [message.id, message]));
-      return { messages: [...stored.values(), ...state.messages].slice(-MAX_MESSAGES) };
+      const next = [...stored.values(), ...state.messages];
+      const messages = next.slice(-MAX_MESSAGES);
+      for (const message of stored.values()) evictedOutgoing.delete(message.id);
+      const images = evictPhotos({ ...state, messages }, next.slice(0, -MAX_MESSAGES));
+      return { messages, images };
     }),
 
-  setImage: (id, url) => set((state) => ({ images: { ...state.images, [id]: url } })),
+  setImage: (id, url) => set((state) => {
+    const previous = state.images[id];
+    if (previous === url) return state;
+    const images = { ...state.images, [id]: url };
+    evictedImages.delete(id);
+    if (previous) revokeUnusedImage(previous, images);
+    return { images };
+  }),
 
   clearImage: (id) =>
     set((state) => {
@@ -165,10 +215,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (!url) {
         return state;
       }
-      URL.revokeObjectURL(url);
-      const next = { ...state.images };
-      delete next[id];
-      return { images: next };
+      const images = { ...state.images };
+      delete images[id];
+      evictedImages.delete(id);
+      revokeUnusedImage(url, images);
+      return { images };
     }),
 
   setTransfer: (transfer) =>
@@ -179,9 +230,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (!state.transfers[id]) {
         return state;
       }
-      const next = { ...state.transfers };
-      delete next[id];
-      return { transfers: next };
+      const transfers = { ...state.transfers };
+      delete transfers[id];
+      return { transfers, images: pruneEvictedImages({ ...state, transfers }, [id]) };
     }),
 
   addReaction: (reaction) => {
@@ -240,11 +291,50 @@ function sanitize(values: string[]): string[] {  const seen = new Set<string>();
   return result;
 }
 
-/** Object URL'ы фото освобождаем при выходе из комнаты — иначе утечка памяти. */
-function revokeImages(images: Record<string, string>): void {
-  for (const url of Object.values(images)) {
-    if (url) {
-      URL.revokeObjectURL(url);
+type ImageState = Pick<ChatState, 'images' | 'messages' | 'transfers'>;
+
+function evictPhotos(state: ImageState, evicted: ChatMessage[]): ChatState['images'] {
+  const ids = new Set<string>();
+  for (const { kind, id, imageId, pending, failed } of evicted) {
+    if (kind !== 'image' || !imageId || failed) continue;
+    if (pending) {
+      // Входящее фото при завершении снова добавится в чат; исходящее только обновится.
+      if (state.transfers[imageId]?.direction === 'out') evictedOutgoing.set(id, imageId);
+    } else {
+      ids.add(imageId);
+      evictedImages.add(imageId);
     }
   }
+  return pruneEvictedImages(state, ids);
+}
+
+function pruneEvictedImages(state: ImageState, ids: Iterable<string>): ChatState['images'] {
+  let images = state.images;
+  for (const id of ids) {
+    if (!evictedImages.has(id)) continue;
+    const url = images[id];
+    if (!url || state.messages.some((message) => message.imageId === id)) {
+      evictedImages.delete(id);
+      continue;
+    }
+    if (state.transfers[id] || imageViewers.has(url)) continue;
+    evictedImages.delete(id);
+    if (images === state.images) images = { ...images };
+    delete images[id];
+    revokeUnusedImage(url, images);
+  }
+  return images;
+}
+
+function revokeUnusedImage(url: string, images: ChatState['images']): void {
+  if (!imageViewers.has(url) && !Object.values(images).includes(url)) URL.revokeObjectURL(url);
+}
+
+function revokeImages(images: Record<string, string>): void {
+  for (const url of new Set([...Object.values(images), ...imageViewers.keys()])) {
+    if (url) URL.revokeObjectURL(url);
+  }
+  imageViewers.clear();
+  evictedImages.clear();
+  evictedOutgoing.clear();
 }

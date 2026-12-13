@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LobbyClient, type LobbyPhase } from '../../net/lobby';
 import { LOBBY_ROOM_ID, type LobbyCard } from '../../net/protocol';
-import { connectTrystero } from '../../net/trystero';
+import { connectTrystero, type StrategyId } from '../../net/trystero';
 import { listBlocks, pruneBlocks } from '../../db/repo/blocklist';
+import { watchLobbyVisibility } from './watchLobbyVisibility';
 
 export interface LobbyView {
   phase: LobbyPhase;
@@ -19,42 +20,26 @@ const EMPTY: Omit<LobbyView, 'refresh'> = {
   strategy: '',
 };
 
+const connectLobby = (strategy: StrategyId) => connectTrystero(strategy, LOBBY_ROOM_ID);
+
 /**
  * Лобби на главной: подключается к `heliwatch-lobby-v1` на время показа
  * главного экрана и отключается при входе в комнату (§4.8).
  */
 export function useLobby(): LobbyView {
   const [view, setView] = useState<Omit<LobbyView, 'refresh'>>(EMPTY);
-  const [restartKey, setRestartKey] = useState(0);
-  const clientRef = useRef<LobbyClient | null>(null);
-  const blockedRef = useRef<Set<string>>(new Set());
-
-  // Локальный блок-лист: карточки тех, кого мы заблокировали, не показываем.
-  useEffect(() => {
-    let alive = true;
-    void pruneBlocks()
-      .then(() => listBlocks())
-      .then((entries) => {
-        if (!alive) {
-          return;
-        }
-        blockedRef.current = new Set(entries.map((entry) => entry.userId));
-        const client = clientRef.current;
-        if (client) {
-          setView((current) => ({ ...current, cards: client.cardList }));
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [restartKey]);
+  const refreshRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    let disposed = false;
+    let active = false;
+    let blockRead: object | null = null;
+    let blocked = new Set<string>();
     const client = new LobbyClient({
-      connect: (strategy) => connectTrystero(strategy, LOBBY_ROOM_ID),
-      isBlockedHost: (userId) => blockedRef.current.has(userId),
+      connect: connectLobby,
+      isBlockedHost: (userId) => blocked.has(userId),
       onEvent: (event) => {
+        if (disposed) return;
         if (event.type === 'cards') {
           setView((current) => ({ ...current, cards: event.cards }));
           return;
@@ -68,23 +53,54 @@ export function useLobby(): LobbyView {
           return;
         }
         if (event.type === 'strategy') {
-          setView((current) => ({ ...current, strategy: event.strategy }));
+          setView((current) => current.strategy === event.strategy ? current : { ...current, strategy: event.strategy });
           return;
         }
         setView((current) => ({ ...current, error: event.message }));
       },
     });
-    clientRef.current = client;
-    void client.start();
+
+    const start = () => {
+      const read = {};
+      blockRead = read;
+      setView(EMPTY);
+      void pruneBlocks()
+        .then(() => blockRead === read ? listBlocks() : undefined)
+        .then((entries) => {
+          if (blockRead !== read || !entries) return;
+          blocked = new Set(entries.map((entry) => entry.userId));
+          client.refreshCards();
+        })
+        .catch(() => undefined);
+      void client.start();
+    };
+
+    const unwatch = watchLobbyVisibility(document, (visible) => {
+      active = visible;
+      if (active) {
+        start();
+      } else {
+        blockRead = null;
+        client.stop();
+      }
+    });
+
+    refreshRef.current = () => {
+      if (!active) return;
+      client.stop();
+      start();
+    };
     return () => {
-      clientRef.current = null;
+      disposed = true;
+      blockRead = null;
+      refreshRef.current = null;
+      unwatch();
       client.stop();
     };
-  }, [restartKey]);
+  }, []);
 
   const refresh = useCallback(() => {
-    setView(EMPTY);
-    setRestartKey((value) => value + 1);
+    refreshRef.current?.();
   }, []);
 
   return { ...view, refresh };

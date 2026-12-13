@@ -254,14 +254,15 @@ export async function addPeerTime(input: {
 }): Promise<boolean> {
   const at = input.at ?? Date.now();
   const day = dayKey(at);
-  const rows = await selectRows<PeerStatsRow>(
-    `SELECT peer_user_id, day, sessions, seconds_total, seconds_voice, seconds_watch, modes_json, last_meet_at
-     FROM peer_stats WHERE peer_user_id = $1 AND day = $2`,
-    [input.peerUserId, day],
-  );
-  const modes = rows[0] ? parseModes(rows[0].modes_json) : {};
+  let modesJson = '{}';
   if (input.newSession) {
+    const rows = await selectRows<Pick<PeerStatsRow, 'modes_json'>>(
+      'SELECT modes_json FROM peer_stats WHERE peer_user_id = $1 AND day = $2',
+      [input.peerUserId, day],
+    );
+    const modes = rows[0] ? parseModes(rows[0].modes_json) : {};
     modes[input.mode] = (modes[input.mode] ?? 0) + 1;
+    modesJson = JSON.stringify(modes);
   }
   const total = Math.max(0, Math.round(input.secondsTotal));
   const watch = Math.max(0, Math.round(input.secondsWatch ?? 0));
@@ -274,7 +275,7 @@ export async function addPeerTime(input: {
        seconds_total = peer_stats.seconds_total + excluded.seconds_total,
        seconds_voice = peer_stats.seconds_voice + excluded.seconds_voice,
        seconds_watch = peer_stats.seconds_watch + excluded.seconds_watch,
-       modes_json = excluded.modes_json,
+       modes_json = CASE WHEN excluded.sessions = 0 THEN peer_stats.modes_json ELSE excluded.modes_json END,
        last_meet_at = MAX(peer_stats.last_meet_at, excluded.last_meet_at)`,
     [
       input.peerUserId,
@@ -283,7 +284,7 @@ export async function addPeerTime(input: {
       total,
       voice,
       watch,
-      JSON.stringify(modes),
+      modesJson,
       at,
     ],
   );

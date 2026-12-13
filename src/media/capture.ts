@@ -3,8 +3,9 @@
  *
  * Основной путь — `HTMLVideoElement.captureStream()`: Chromium отдаёт кадры
  * декодера как есть, без перерисовки. Если его нет или видео не даёт
- * видеотрек, включается фоллбэк canvas + WebAudio: кадры рисуются на canvas
- * 30 раз в секунду, звук идёт через `AudioContext.createMediaElementSource`.
+ * видеотрек, включается фоллбэк canvas + WebAudio: при воспроизведении canvas
+ * рисует до 30 кадров/с, на паузе обновляет кадр для новых зрителей раз в секунду.
+ * Звук идёт через `AudioContext.createMediaElementSource`.
  *
  * Файл выбирается штатным пикером и играет из blob-URL, поэтому canvas не
  * tainted и `drawImage` не бросает SecurityError. Для сторонних сайтов этот
@@ -116,6 +117,9 @@ type CaptureElement = HTMLVideoElement & {
   mozCaptureStream?: () => MediaStream;
 };
 
+const CANVAS_FRAME_MS = Math.round(1000 / STREAM_CAPTURE_FPS);
+const CANVAS_REFRESH_MS = 1000;
+
 function createAudioCapture(video: HTMLVideoElement): AudioCapture | null {
   const scope = globalThis as unknown as {
     AudioContext?: typeof AudioContext;
@@ -178,31 +182,49 @@ function startCanvasVideo(
   if (!context) {
     return null;
   }
+  let stream: MediaStream | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let lastTime: number | undefined;
+  let lastDrawAt = 0;
+  const events = ['playing', 'pause', 'ended', 'seeking', 'seeked', 'loadeddata', 'emptied'];
+  const draw = (force = false): void => {
+    if (video.readyState < 2 || video.seeking) return;
+    const now = Date.now();
+    const time = video.currentTime;
+    if (!force && time === lastTime && now - lastDrawAt < CANVAS_REFRESH_MS) return;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    lastTime = time;
+    lastDrawAt = now;
+  };
+  const updateTimer = (): void => {
+    if (timer !== undefined) globalThis.clearInterval(timer);
+    // rAF и video frame callbacks могут остановиться при скрытии WebView.
+    const interval = video.paused || video.ended || video.seeking ? CANVAS_REFRESH_MS : CANVAS_FRAME_MS;
+    timer = globalThis.setInterval(() => draw(interval === CANVAS_REFRESH_MS), interval);
+  };
+  const onVideoEvent = (event: Event): void => {
+    if (event.type === 'emptied') lastTime = undefined;
+    draw(event.type === 'loadeddata' || event.type === 'seeked');
+    updateTimer();
+  };
+  const stop = (): void => {
+    if (timer !== undefined) globalThis.clearInterval(timer);
+    for (const event of events) video.removeEventListener(event, onVideoEvent);
+    for (const track of stream?.getTracks() ?? []) track.stop();
+  };
   try {
-    // Захват canvas всегда доступен в Chromium; рисуем без перерисовки DOM.
-    const stream = canvas.captureStream(STREAM_CAPTURE_FPS);
+    // Canvas отдаёт кадр при рисовании. API доступен и без requestFrame.
+    stream = canvas.captureStream();
     if (stream.getVideoTracks().length === 0) {
+      stop();
       return null;
     }
-    const draw = (): void => {
-      if (video.readyState < 2) {
-        return;
-      }
-      // Кадр декодера может быть больше canvas — объект fit не искажает кадр.
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    };
-    draw();
-    const timer = globalThis.setInterval(draw, Math.round(1000 / STREAM_CAPTURE_FPS));
-    return {
-      stream,
-      stop: () => {
-        globalThis.clearInterval(timer);
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
-      },
-    };
+    draw(true);
+    for (const event of events) video.addEventListener(event, onVideoEvent);
+    updateTimer();
+    return { stream, stop };
   } catch {
+    stop();
     return null;
   }
 }

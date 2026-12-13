@@ -34,10 +34,8 @@ internal object SessionArtwork {
   )
 
   private const val TAG = "HeliWatch"
-  private const val INTERVAL_MS = 12_000L
-  private const val RETRY_MS = 1_000L
-  private const val MAX_RETRIES = 2
   private const val MAX_EDGE = 512
+  private const val REACT_FRAME_SETTLE_MS = 150L
   private val handler = Handler(Looper.getMainLooper())
   private var identity: Identity? = null
   private var target: Target? = null
@@ -47,49 +45,53 @@ internal object SessionArtwork {
   // Remains set across clear/hide/identity changes until PixelCopy returns: never queue unbounded
   // destination bitmaps, and never recycle a destination that the native request may still write.
   private var inFlight = false
-  private var lastAttemptAt: Long? = null
-  private var lastFrameAt: Long? = null
-  private var retries = 0
-  private var retryPending = false
-  private val tick = Runnable { captureCurrent() }
+  private var policy = ArtworkCapturePolicy()
+  private var scheduledAt: Long? = null
+  private val tick = Runnable {
+    scheduledAt = null
+    captureCurrent()
+  }
 
   fun onMediaIdentity(roomId: String, sourceKey: String?) {
     if (!SessionState.isCurrent(roomId)) return
-    val next = sourceKey?.takeIf { it.isNotBlank() && SessionState.hasMedia }?.let { Identity(roomId, it) }
-    if (identity == next) return
+    val key = sourceKey?.takeIf { it.isNotBlank() && SessionState.hasMedia }
+    val current = identity
+    if (current?.sourceKey == key && (current == null || current.roomId == roomId)) return
     reset()
-    identity = next
+    identity = key?.let { Identity(roomId, it) }
     SessionService.onArtworkChanged(roomId)
   }
 
-  /** Arms periodic capture; repeated calls with the same target do not reset the 12 second limit. */
+  fun onPlayback(roomId: String, progress: PlaybackProgress, frameReady: Boolean) {
+    if (identity?.roomId != roomId) return
+    if (policy.updatePlayback(progress, frameReady, SystemClock.elapsedRealtime())) scheduleCapture()
+  }
+
+  /** Reuses the target and capture deadline when playback samples report the same geometry. */
   fun requestWhileVisible(activity: Activity, videoRectInWindow: Rect, roomId: String, sourceKey: String) {
-    if (identity != Identity(roomId, sourceKey) || !SessionState.isCurrent(roomId) || !SessionState.hasMedia) return
+    val current = identity ?: return
+    if (current.roomId != roomId || current.sourceKey != sourceKey ||
+      !SessionState.isCurrent(roomId) || !SessionState.hasMedia) return
     if (videoRectInWindow.isEmpty) {
       onHidden(roomId)
       return
     }
     val previous = target
     val decor = activity.window.decorView
-    if (previous == null || previous.activity.get() !== activity || previous.rect != videoRectInWindow ||
-      previous.windowWidth != decor.width || previous.windowHeight != decor.height
-    ) {
-      generation++
-      retries = 0
-      retryPending = false
-    }
+    if (previous != null && previous.activity.get() === activity && previous.rect == videoRectInWindow &&
+      previous.windowWidth == decor.width && previous.windowHeight == decor.height) return
+    generation++
+    policy.targetChanged(SystemClock.elapsedRealtime())
     target = Target(WeakReference(activity), Rect(videoRectInWindow), decor.width, decor.height)
-    schedule(0L)
+    scheduleCapture()
   }
 
   /** Keep the last good frame in the background, but discard any pending visible-window callback. */
   fun onHidden(roomId: String) {
-    if (identity?.roomId != roomId) return
+    if (identity?.roomId != roomId || target == null) return
     generation++
     target = null
-    retries = 0
-    retryPending = false
-    handler.removeCallbacks(tick)
+    scheduleCapture()
   }
 
   /** A room-qualified clear cannot erase artwork belonging to a newer room. */
@@ -118,23 +120,28 @@ internal object SessionArtwork {
     target = null
     // Published bitmaps may still be referenced by MediaSession/Notification; let GC own them.
     bitmap = null
-    lastAttemptAt = null
-    lastFrameAt = null
-    retries = 0
-    retryPending = false
-    handler.removeCallbacks(tick)
+    policy = ArtworkCapturePolicy(frameSettleMs = if (SessionState.mode == "site") 0L else REACT_FRAME_SETTLE_MS)
+    scheduleCapture()
   }
 
-  private fun schedule(delayMs: Long) {
-    handler.removeCallbacks(tick)
-    if (target != null) handler.postDelayed(tick, delayMs.coerceAtLeast(0L))
+  private fun scheduleCapture() {
+    val deadline = if (target != null && !inFlight) policy.deadline() else null
+    if (deadline == scheduledAt) return
+    if (scheduledAt != null) handler.removeCallbacks(tick)
+    scheduledAt = deadline
+    if (deadline != null) handler.postDelayed(tick, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
   }
 
   private fun captureCurrent() {
     syncSession()
     val current = identity ?: return
     val destination = target ?: return
-    if (inFlight) return // Its callback schedules the newest target, including after a generation change.
+    val deadline = policy.deadline() ?: return
+    val now = SystemClock.elapsedRealtime()
+    if (now < deadline) {
+      scheduleCapture()
+      return
+    }
     val activity = destination.activity.get()
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity == null || activity.isFinishing ||
       activity.isDestroyed || activity.isInPictureInPictureMode || !HeliWatchBridge.isRoomVisible()
@@ -155,80 +162,60 @@ internal object SessionArtwork {
       onHidden(current.roomId)
       return
     }
-    val now = SystemClock.elapsedRealtime()
-    val anchor = if (retryPending) lastAttemptAt else lastFrameAt ?: lastAttemptAt
-    val wait = anchor?.let { (if (retryPending) RETRY_MS else INTERVAL_MS) - (now - it) } ?: 0L
-    if (wait > 0L) {
-      schedule(wait)
-      return
-    }
     val scale = minOf(1.0, MAX_EDGE.toDouble() / maxOf(rect.width(), rect.height()).toDouble())
     val width = (rect.width() * scale).roundToInt().coerceIn(1, MAX_EDGE)
     val height = (rect.height() * scale).roundToInt().coerceIn(1, MAX_EDGE)
     val capturedGeneration = generation
+    val capturedIntent = policy.frameIntent
     val windowWidth = decor.width
     val windowHeight = decor.height
     var output: Bitmap? = null
+    policy.started(now)
     try {
       val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
       output = frame
       inFlight = true
-      lastAttemptAt = now
       PixelCopy.request(activity.window, rect, frame, { result ->
         inFlight = false
         val owner = destination.activity.get()
+        val ownerDecor = owner?.window?.decorView
         if (generation != capturedGeneration || identity != current ||
           !SessionState.isCurrent(current.roomId) || !SessionState.hasMedia ||
           owner == null || owner.isFinishing || owner.isDestroyed || owner.isInPictureInPictureMode ||
-          !HeliWatchBridge.isRoomVisible() || owner.window.decorView.windowVisibility != View.VISIBLE ||
-          owner.window.decorView.width != windowWidth || owner.window.decorView.height != windowHeight
+          !HeliWatchBridge.isRoomVisible() || ownerDecor == null || !ownerDecor.isAttachedToWindow ||
+          !ownerDecor.isShown || ownerDecor.windowVisibility != View.VISIBLE ||
+          ownerDecor.width != windowWidth || ownerDecor.height != windowHeight
         ) {
           frame.recycle()
           // A changed generation already supplies a new validated target. Otherwise stop until
           // the bridge supplies fresh geometry; an old rect can include chat after a resize.
-          if (generation == capturedGeneration) onHidden(current.roomId) else schedule(0L)
+          if (generation == capturedGeneration) onHidden(current.roomId)
+        } else if (!policy.frameReady || capturedIntent != policy.frameIntent) {
+          frame.recycle()
         } else if (result == PixelCopy.SUCCESS) {
           bitmap = frame
           revision++
-          lastFrameAt = SystemClock.elapsedRealtime()
-          retries = 0
-          retryPending = false
+          policy.succeeded(capturedIntent, SystemClock.elapsedRealtime())
           SessionService.onArtworkChanged(current.roomId)
           HeliWatchBridge.onArtworkFrame(current.roomId, frame)
-          schedule(INTERVAL_MS)
         } else {
           frame.recycle()
-          failedAttempt()
+          policy.failed(capturedIntent, SystemClock.elapsedRealtime())
         }
+        scheduleCapture()
       }, handler)
     } catch (error: RuntimeException) {
       inFlight = false
       output?.recycle()
-      lastAttemptAt = now
       Log.w(TAG, "Video artwork capture unavailable", error)
-      failedAttempt()
+      policy.failed(capturedIntent, SystemClock.elapsedRealtime())
+      scheduleCapture()
     } catch (error: OutOfMemoryError) {
       inFlight = false
       output?.recycle()
-      lastAttemptAt = now
       Log.w(TAG, "Video artwork allocation unavailable", error)
-      // Allocation pressure should not trigger the short retry burst.
-      retries = MAX_RETRIES
-      failedAttempt()
-    }
-  }
-
-  private fun failedAttempt() {
-    if (retries < MAX_RETRIES) {
-      retries++
-      retryPending = true
-      schedule(RETRY_MS)
-    } else {
-      retries = 0
-      retryPending = false
-      // A failed burst starts a fresh normal interval, even with an older successful frame.
-      lastFrameAt = null
-      schedule(INTERVAL_MS)
+      policy.failed(capturedIntent, SystemClock.elapsedRealtime(), allowRetry = false)
+      scheduleCapture()
     }
   }
 }

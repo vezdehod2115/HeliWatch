@@ -47,7 +47,7 @@ internal data class SitePlaybackSample(
   }
 }
 
-/** A preview rectangle describes a viewport, so identity changes must not invalidate it. */
+/** Stores the last preview rectangle for its playback mode. */
 internal class ArtworkViewport<T> {
   private var mode: String? = null
   private var rect: T? = null

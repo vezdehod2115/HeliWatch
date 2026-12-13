@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HomeScreen } from '../features/lobby/HomeScreen';
 import { type RoomSetup } from '../features/lobby/types';
-import { RoomScreen } from '../features/room/RoomScreen';
 import { DebugZones } from '../features/site/DebugZones';
 import { DEV_TOOLS } from './flags';
 import { useSiteController } from '../features/site/useSiteController';
@@ -15,7 +14,7 @@ import { startRegionSync, type RegionPayload } from '../native/regions';
 import { touchRecentRoom } from '../db/repo/rooms';
 import { closeStaleSessions } from '../db/repo/stats';
 import { pruneOutbox } from '../db/repo/outbox';
-import { generateRelayRoomCode, generateRoomCode, type RoomMode, type RoomRole } from '../net/protocol';
+import { generateRelayRoomCode, generateRoomCode, parseFriendInput, type RoomMode, type RoomRole } from '../net/protocol';
 import { setDmChannelsActive } from '../net/dmChannels';
 import { useProfileStore } from '../stores/profile';
 import { useFriendsStore } from '../stores/friends';
@@ -24,17 +23,22 @@ import { useSettingsStore } from '../stores/settings';
 import { setAccentEnabled, startAccentTicker } from '../media/accentRuntime';
 import { BrandMark } from './icons';
 import { BottomNavigation, type NavigationTab } from './BottomNavigation';
+import { createRoomEntry } from './roomEntry';
+
+type RoomComponent = typeof import('../features/room/RoomScreen').RoomScreen;
+
+type RoomRequest = {
+  name: 'room';
+  code: string;
+  role: RoomRole;
+  mode: RoomMode | null;
+  setup: RoomSetup | null;
+  password: string | null;
+};
 
 type Screen =
   | { name: 'home' }
-  | {
-      name: 'room';
-      code: string;
-      role: RoomRole;
-      mode: RoomMode | null;
-      setup: RoomSetup | null;
-      password: string | null;
-    }
+  | (RoomRequest & { component: RoomComponent })
   | { name: 'friends'; inviteUserId: string | null }
   | { name: 'dm'; peerUserId: string | null }
   | { name: 'profile' }
@@ -47,6 +51,7 @@ const TOAST_MS = 3400;
 /** Корень приложения: главная, комната, друзья/личка и настройки. */
 export function Shell() {
   const site = useSiteController();
+  const { onEvent: onSiteEvent, setBackCapture } = site;
   const profileStatus = useProfileStore((state) => state.status);
   const identity = useProfileStore((state) => state.identity);
   const profile = useProfileStore((state) => state.profile);
@@ -64,7 +69,10 @@ export function Shell() {
   const refreshFriends = useFriendsStore((state) => state.refresh);
   const loadFriends = useFriendsStore((state) => state.load);
 
-  const [screen, setScreen] = useState<Screen>({ name: 'home' });
+  const [screen, setCurrentScreen] = useState<Screen>({ name: 'home' });
+  const [{ enter: loadRoom, cancel: cancelRoomEntry }] = useState(() => createRoomEntry(
+    () => import('../features/room/RoomScreen').then(({ RoomScreen }) => RoomScreen),
+  ));
   const [zonesOpen, setZonesOpen] = useState(false);
   const [regionPayload, setRegionPayload] = useState<RegionPayload | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -76,8 +84,13 @@ export function Shell() {
   const backRootSeen = useRef(site.status.backRootAt);
   const backOverlaySeen = useRef(site.status.backOverlayAt);
   const staleChecked = useRef(false);
+  const previousScreenName = useRef<Screen['name']>('home');
   const screenRef = useRef(screen);
-  screenRef.current = screen;
+  const setScreen = useCallback((next: Screen) => {
+    cancelRoomEntry();
+    screenRef.current = next;
+    setCurrentScreen(next);
+  }, [cancelRoomEntry]);
 
   const notify = useCallback((text: string) => {
     setToast(text);
@@ -133,11 +146,12 @@ export function Shell() {
 
   useEffect(
     () => () => {
+      cancelRoomEntry();
       if (toastTimer.current !== null) {
         window.clearTimeout(toastTimer.current);
       }
     },
-    [],
+    [cancelRoomEntry],
   );
 
   // Нативные уведомления (ошибки страницы, инжект, back-root и т.п.).
@@ -152,16 +166,23 @@ export function Shell() {
     }
   }, [notice, notify]);
 
-  // Фон закрывает парные и инвайт-комнаты; возврат возобновляет нужные каналы.
-  useEffect(
-    () =>
-      site.onEvent((event) => {
-        if (event.t === 'app-state' && typeof event.active === 'boolean') {
-          setDmChannelsActive(event.active);
-        }
-      }),
-    [site],
-  );
+  useEffect(() => {
+    const unsubscribe = onSiteEvent((event) => {
+      if (event.t === 'app-state' && typeof event.active === 'boolean') {
+        // Фон закрывает парные и инвайт-комнаты; возврат возобновляет нужные каналы.
+        setDmChannelsActive(event.active);
+      } else if (event.t === 'back-root' || event.t === 'back-overlay') {
+        cancelRoomEntry();
+      } else if (event.t === 'deeplink' && typeof event.friend === 'string' && parseFriendInput(event.friend)) {
+        cancelRoomEntry();
+      }
+    });
+    window.addEventListener('popstate', cancelRoomEntry);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('popstate', cancelRoomEntry);
+    };
+  }, [onSiteEvent, cancelRoomEntry]);
 
   // Ссылка heliwatch://r/<code>: на главной подставляем код, в комнате игнорируем.
   const deepLink = site.status.deepLink;
@@ -187,7 +208,7 @@ export function Shell() {
     lastFriendLinkAt.current = friendLink.at;
     setScreen({ name: 'friends', inviteUserId: friendLink.userId });
     notify('Приглашение в друзья: отправьте заявку');
-  }, [friendLink, notify]);
+  }, [friendLink, notify, setScreen]);
 
   // Системный back: в комнате выходим, на главной снова показываем подсказку.
   useEffect(() => {
@@ -207,11 +228,11 @@ export function Shell() {
     if (!subScreen) {
       return;
     }
-    site.setBackCapture(true);
+    setBackCapture(true);
     return () => {
-      site.setBackCapture(false);
+      setBackCapture(false);
     };
-  }, [subScreen, site]);
+  }, [subScreen, setBackCapture]);
 
   useEffect(() => {
     if (site.status.backOverlayAt <= backOverlaySeen.current) {
@@ -230,11 +251,13 @@ export function Shell() {
     } else if (current.name !== 'home' && current.name !== 'room') {
       setScreen({ name: 'home' });
     }
-  }, [site.status.backOverlayAt]);
+  }, [site.status.backOverlayAt, setScreen]);
 
   // Бейджи друзей обновляем при возвращении на главную.
   useEffect(() => {
-    if (screen.name === 'home') {
+    const previous = previousScreenName.current;
+    previousScreenName.current = screen.name;
+    if (previous !== 'home' && screen.name === 'home') {
       void refreshFriends();
     }
   }, [screen.name, refreshFriends]);
@@ -262,42 +285,50 @@ export function Shell() {
       notify(current.role === 'host' ? 'Комната закрыта' : 'Вы вышли из комнаты');
     }
     setScreen({ name: 'home' });
-  }, [notify]);
+  }, [notify, setScreen]);
 
-  const createRoom = useCallback((setup: RoomSetup) => {
+  const enterRoom = useCallback((getRoom: () => RoomRequest) => {
+    if (screenRef.current.name !== 'home') return;
+    loadRoom(
+      (component) => setScreen({ ...getRoom(), component }),
+      () => notify('Не удалось открыть комнату. Повторите попытку.'),
+    );
+  }, [loadRoom, notify, setScreen]);
+
+  const createRoom = useCallback((setup: RoomSetup) => enterRoom(() => {
     const code = setup.relay ? generateRelayRoomCode() : generateRoomCode();
     void touchRecentRoom(code, setup.mode).catch(() => undefined);
-    setScreen({
+    return {
       name: 'room',
       code,
       role: 'host',
       mode: setup.mode,
       setup,
       password: setup.password,
-    });
-  }, []);
+    };
+  }), [enterRoom]);
 
   const joinRoom = useCallback((code: string, password: string | null) => {
-    setScreen({
+    enterRoom(() => ({
       name: 'room',
       code,
       role: 'guest',
       mode: null,
       setup: null,
       password,
-    });
-  }, []);
+    }));
+  }, [enterRoom]);
 
   const openRecent = useCallback((code: string, mode: RoomMode) => {
-    setScreen({
+    enterRoom(() => ({
       name: 'room',
       code,
       role: 'guest',
       mode,
       setup: null,
       password: null,
-    });
-  }, []);
+    }));
+  }, [enterRoom]);
 
   const handleJoined = useCallback((code: string, mode: RoomMode) => {
     void touchRecentRoom(code, mode).catch(() => undefined);
@@ -316,10 +347,11 @@ export function Shell() {
     } else {
       setScreen({ name: 'home' });
     }
-  }, []);
+  }, [setScreen]);
   const activeTab: NavigationTab = screen.name === 'stats' ? 'profile'
     : screen.name === 'about' ? 'settings'
       : screen.name === 'room' ? 'home' : screen.name;
+  const RoomScreen = screen.name === 'room' ? screen.component : null;
 
   if (profileStatus !== 'ready' || !identity || !profile) {
     return (
@@ -404,7 +436,7 @@ export function Shell() {
         <AboutScreen onBack={() => setScreen({ name: 'settings' })} onOpenSettings={() => setScreen({ name: 'settings' })} />
       )}
 
-      {screen.name === 'room' && (
+      {screen.name === 'room' && RoomScreen && (
         <RoomScreen
           key={`${screen.code}:${screen.role}`}
           code={screen.code}

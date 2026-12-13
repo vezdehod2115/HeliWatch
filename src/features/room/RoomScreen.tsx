@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createStore } from 'zustand';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
 import { createPlaybackControlsTimer } from '../../app/playbackControlsTimer';
 import { TopBar } from '../site/TopBar';
@@ -34,14 +35,14 @@ import {
   streamStatusLine,
   viewersLabel,
 } from '../videofile/streamCopy';
-import { ChatDock } from '../chat/ChatDock';
-import { ChatPanel } from '../chat/ChatPanel';
+import { RoomVoiceDock } from '../chat/ChatDock';
+import { RoomChat, RoomReactions } from '../chat/RoomChat';
 import { FullscreenChatNotice } from '../chat/FullscreenChatNotice';
-import { FloatingReactions } from '../chat/Reactions';
+import { useTypingExpiry } from '../chat/typingExpiry';
 import { ImageViewer } from '../chat/ImageViewer';
 import { RemoteAudio } from '../voice/RemoteAudio';
-import { imageUrlFromBytes, type PreparedImage } from '../chat/imagePrep';
-import { startChatPhoto } from '../chat/outgoingPhoto';
+import { imageUrlFromBytes } from '../chat/imagePrep';
+import { DEFAULT_REACTION_X, DEFAULT_REACTION_Y, useRoomChatActions } from '../chat/useRoomChatActions';
 import type { SiteController } from '../site/useSiteController';
 import { useSiteQuality } from '../site/quality/useSiteQuality';
 import {
@@ -85,7 +86,7 @@ import { useRoomStore } from '../../stores/room';
 import { useChatStore } from '../../stores/chat';
 import { useSettingsStore } from '../../stores/settings';
 import { useFriendsStore } from '../../stores/friends';
-import { SETTINGS_KEYS, readSetting, writeSetting } from '../../db/repo/settings';
+import { SETTINGS_KEYS, readSetting } from '../../db/repo/settings';
 import { listRoomMessages, saveRoomMessage } from '../../db/repo/chat';
 import { listBlocks, pruneBlocks, blockUser, BAN_SESSION_MS } from '../../db/repo/blocklist';
 import { attachDmImage } from '../../db/repo/dm';
@@ -98,13 +99,11 @@ import {
 } from '../../db/repo/media';
 import { sanitizeRecent } from '../chat/emoji';
 import { DuckingController } from '../../media/ducking';
-import { VoiceEngine, describeVoiceError, isVoiceSupported } from '../../media/voice';
-import { isRelayVoiceSupported } from '../../media/relayVoice';
-import { RELAY_IMAGE_MAX_BYTES } from '../../net/relayImages';
+import { VoiceEngine, describeVoiceError } from '../../media/voice';
 import {
   pushSiteFrame,
   resetAccent,
-  setAccentPip,
+  setAccentSamplingPaused,
 } from '../../media/accentRuntime';
 import {
   flushOutboxToPeer,
@@ -116,19 +115,15 @@ import { SessionTracker } from '../stats/sessionTracker';
 import { type PlaybackView } from '../../app/playback';
 import { Icon } from '../../app/icons';
 import { PipLayer } from '../pip/PipLayer';
-import {
-  pipMessageLine,
-  sessionPayload,
-  sessionSignature,
-  type SessionPayloadInput,
-} from '../pip/pipState';
+import type { SessionPayloadInput } from '../pip/pipState';
+import { useRoomMediaSession } from './useRoomMediaSession';
+import { useRoomForeground } from './useRoomForeground';
+import { useRoomSnapshot } from './useRoomSnapshot';
 import { enterPip, readSessionInfo } from '../../native/pip';
 import { setRegionSyncPaused } from '../../native/regions';
 import {
   setKeepScreenOn,
-  startSession,
   stopSession,
-  updateSession,
 } from '../../native/service';
 
 interface RoomScreenProps {
@@ -154,17 +149,16 @@ interface LocalFile {
   url: string;
 }
 
-const EMPTY_VIEW: PlaybackView = {
+const EMPTY_VIEW = {
   found: false,
   playing: false,
   time: 0,
   duration: 0,
   rate: 1,
+  width: 0,
+  height: 0,
 };
 
-const TYPING_IDLE_MS = 2500;
-const DEFAULT_REACTION_X = 0.5;
-const DEFAULT_REACTION_Y = 0.62;
 /** Поиск (этап 8): тап по окну без видео открывает Google. */
 const GOOGLE_URL = 'https://www.google.com/';
 const WINDOW_RADIUS = 18;
@@ -209,20 +203,29 @@ export function RoomScreen({
     return element ? observeRoomViewport(element) : undefined;
   }, []);
   const relayRoom = isRelayRoomCode(code);
-  const snapshot = useRoomStore();
-  const chat = useChatStore();
+  const snapshot = useRoomSnapshot();
+  const emojiOpen = useChatStore((state) => state.emojiOpen);
   const settings = useSettingsStore();
-  const [localView, setLocalView] = useState<PlaybackView>(EMPTY_VIEW);
+  const [localView, setLocalView] = useState(EMPTY_VIEW);
+  const [localPosition] = useState(() => createStore(() => 0));
   const [localFile, setLocalFile] = useState<LocalFile | null>(null);
   const [viewerImageId, setViewerImageId] = useState<string | null>(null);
+  const viewerUrl = useChatStore((state) => viewerImageId ? state.images[viewerImageId] : undefined);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const hasRemoteVoice = Object.keys(remoteStreams).length > 0;
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceLevel] = useState(() => createStore(() => 0));
   const [speaking, setSpeaking] = useState<Record<string, string>>({});
   const [pipActive, setPipActive] = useState(false);
+  const foreground = useRoomForeground(site.onEvent);
+  const roomUiPaused = !foreground || pipActive;
+  useLayoutEffect(() => {
+    setAccentSamplingPaused(roomUiPaused);
+    setRegionSyncPaused(roomUiPaused);
+  }, [roomUiPaused]);
+  useLayoutEffect(() => () => setRegionSyncPaused(false), []);
   const [pipSupported, setPipSupported] = useState(true);
   const [moderationOpen, setModerationOpen] = useState(false);
   const [playbackSettingsOpen, setPlaybackSettingsOpen] = useState(false);
@@ -279,14 +282,7 @@ export function RoomScreen({
   const pendingMic = useRef<VoiceEngine | null>(null);
   const duckingRef = useRef<DuckingController | null>(null);
   const memberNameRef = useRef<(peerId: string) => string>(() => 'Друг');
-  const preparedRef = useRef(new Map<string, PreparedImage>());
-  const preparingPhotos = useRef(new Map<string, () => void>());
-  const photoSources = useRef(new Map<string, File>());
   const viewerRef = useRef<string | null>(null);
-  const typingTimer = useRef<number | null>(null);
-  const sessionStarted = useRef(false);
-  const sessionStartedAt = useRef(Date.now());
-  const sessionSignatureRef = useRef('');
   /** Статистика сессии (этап 7): играем/микрофон читаются на каждом тике. */
   const trackerRef = useRef<SessionTracker | null>(null);
   const endReasonRef = useRef<'left' | 'host-left' | 'timeout' | 'kick' | 'banned' | 'closed' | 'error'>(
@@ -349,21 +345,21 @@ export function RoomScreen({
 
   // ---------- Фон и PiP: снимок комнаты для нативного слоя (этап 4) ----------
 
-  const buildSessionInput = useCallback((): SessionPayloadInput => {
+  const buildSessionInput = useCallback((): SessionPayloadInput | null => {
+    if (roomMediaStopped.current) return null;
     const state = useRoomStore.getState();
     const mode = state.mode;
-    const status = siteRef.current.status;
+    const status = siteRef.current.getStatus();
     const siteVideo = status.video;
     const local = localRef.current;
     const file = localFileRef.current;
     const streamGuest = mode === 'stream' && !selfHost;
-    const messages = useChatStore.getState().messages;
     const hasMedia = mode === 'site'
       ? siteVideo.found && siteVideo.width > 0
       : streamGuest ? remoteStream !== null : localView.found;
     const dimensions = mode === 'site'
       ? { width: siteVideo.width, height: siteVideo.height }
-      : streamGuest ? remoteDimensions : local?.dimensions();
+      : streamGuest ? remoteDimensions : localView;
     const playback = mode === 'site' ? siteVideo : streamGuest ? null : local?.sample();
     return {
       code,
@@ -381,7 +377,6 @@ export function RoomScreen({
       playing: playback?.playing ?? remotePlaying,
       micOn: voiceActive && !voiceMuted,
       voiceActive: voiceActive || hasRemoteVoice,
-      message: pipMessageLine(messages.at(-1)),
       videoWidth: dimensions?.width,
       videoHeight: dimensions?.height,
       position: playback?.time,
@@ -390,9 +385,15 @@ export function RoomScreen({
       pipEnabled: settings.pipEnabled,
     };
   }, [
-    code, hasRemoteVoice, localView.found, remoteDimensions, remotePlaying,
+    code, hasRemoteVoice, localView, localFile, remoteDimensions, remotePlaying, streamInfo,
     remoteStream, selfHost, settings.pipEnabled, voiceActive, voiceMuted,
+    snapshot.phase, snapshot.mode, snapshot.sourceFileName, site.status,
   ]);
+  const sessionPosition = snapshot.mode === 'site' ? site.position
+    : snapshot.mode === 'stream' && !selfHost ? null : localPosition;
+  const sessionStartedAt = useRoomMediaSession(code, sessionPosition, buildSessionInput, (error) => {
+    if (!leaving.current) notifyRef.current(error);
+  });
 
   useEffect(() => {
     void readSessionInfo().then((info) => {
@@ -401,30 +402,6 @@ export function RoomScreen({
       }
     });
   }, []);
-
-  // Единственный снимок для Android MediaSession, фонового сервиса и PiP.
-  useEffect(() => {
-    if (roomMediaStopped.current || snapshot.code !== code ||
-        snapshot.phase === 'closed' || snapshot.phase === 'error' ||
-        (!sessionStarted.current && snapshot.phase !== 'joined')) return;
-    const input = buildSessionInput();
-    const signature = sessionSignature(sessionPayload(input));
-    if (signature === sessionSignatureRef.current) return;
-    sessionSignatureRef.current = signature;
-
-    if (!sessionStarted.current) {
-      sessionStarted.current = true;
-      sessionStartedAt.current = Date.now();
-      void startSession(input).then((result) => {
-        if (!result.ok && result.error && !leaving.current) notifyRef.current(result.error);
-      });
-    } else {
-      void updateSession(input);
-    }
-  }, [
-    buildSessionInput, snapshot.phase, snapshot.mode, site.status.video,
-    site.status.title, localView, localFile, chat.messages, streamInfo,
-  ]);
 
   const clearRateCorrection = useCallback((): boolean => {
     if (correctionTimer.current === null) return false;
@@ -437,7 +414,7 @@ export function RoomScreen({
     if (roomMediaStopped.current) return;
     if (modeRef.current === 'site') {
       // Поиск — отдельный WebView; команды актуальны только для готового плеера комнаты.
-      const { loading, video } = siteRef.current.status;
+      const { loading, video } = siteRef.current.getStatus();
       if (queueLaunch.current || guestSiteSyncUrl.current || loading || !video.found) return;
       applyingRemoteUntil.current = Date.now() + 800;
       siteRef.current.applyPlayback(action);
@@ -503,7 +480,7 @@ export function RoomScreen({
     loadedPlayer.current = playerKey;
     guestSiteSyncUrl.current = url === BLANK_URL ? '' : url;
     guestStartupSource.current = '';
-    const page = siteRef.current.status;
+    const page = siteRef.current.getStatus();
     const samePage = sameSiteQueueUrl(url, page.url);
     if (playerChanged && samePage && !page.loading && page.hookReady && Array.isArray(player)) {
       void sendSiteCommand({ cmd: 'selectPlayer', player });
@@ -541,229 +518,10 @@ export function RoomScreen({
     onLeaveRef.current();
   }, [stopRoomMedia]);
 
-  // ---------- Чат: отправка ----------
-
-  const persistMessage = useCallback((message: ChatMessage) => {
-    if (!useChatStore.getState().saveHistory || message.kind !== 'text' || !message.text) {
-      return;
-    }
-    void saveRoomMessage(code, message).catch(() => undefined);
-  }, [code]);
-
-  const sendChat = useCallback(() => {
-    const client = clientRef.current;
-    const store = useChatStore.getState();
-    if (!store.draft.trim()) return;
-    if (!client || client.phase !== 'joined') {
-      notifyRef.current('Дождитесь подключения к комнате — черновик сохранён');
-      return;
-    }
-    const message = client.sendChat(store.draft);
-    if (!message) {
-      notifyRef.current('Слишком быстро — попробуйте ещё раз');
-      return;
-    }
-    store.addMessage(message);
-    store.setDraft('');
-    persistMessage(message);
-    client.sendTyping(false);
-    if (typingTimer.current !== null) {
-      window.clearTimeout(typingTimer.current);
-      typingTimer.current = null;
-    }
-  }, [persistMessage]);
-
-  const onDraft = useCallback((text: string) => {
-    const store = useChatStore.getState();
-    store.setDraft(text);
-    const client = clientRef.current;
-    if (!client) {
-      return;
-    }
-    client.sendTyping(text.trim().length > 0);
-    if (typingTimer.current !== null) {
-      window.clearTimeout(typingTimer.current);
-    }
-    typingTimer.current = window.setTimeout(() => {
-      typingTimer.current = null;
-      clientRef.current?.sendTyping(false);
-    }, TYPING_IDLE_MS);
-  }, []);
-
-  const rememberEmoji = useCallback((emoji: string) => {
-    const store = useChatStore.getState();
-    store.rememberEmoji(emoji);
-    void writeSetting(SETTINGS_KEYS.emojiRecent, store.recents).catch(() => undefined);
-  }, []);
-
-  const onEmoji = useCallback(
-    (emoji: string) => {
-      const store = useChatStore.getState();
-      store.setDraft(`${store.draft}${emoji}`);
-      store.setEmojiOpen(false);
-      rememberEmoji(emoji);
-    },
-    [rememberEmoji],
-  );
-
-  const sendReaction = useCallback(
-    (emoji: string) => {
-      const client = clientRef.current;
-      if (!client) {
-        return;
-      }
-      const position = {
-        x: DEFAULT_REACTION_X + (Math.random() - 0.5) * 0.32,
-        y: DEFAULT_REACTION_Y + (Math.random() - 0.5) * 0.06,
-      };
-      const sent = client.sendReaction(emoji, position);
-      if (!sent) {
-        return;
-      }
-      useChatStore.getState().addReaction({
-        emoji,
-        from: identity.userId,
-        name: profile.displayName,
-        x: sent.x ?? position.x,
-        y: sent.y ?? position.y,
-        self: true,
-      });
-      rememberEmoji(emoji);
-    },
-    [identity.userId, profile.displayName, rememberEmoji],
-  );
-
-  /** Отправка фото: прогресс, отмена и повтор живут в ChatPanel. */
-  const sendPreparedImage = useCallback((prepared: PreparedImage, reservedId?: string) => {
-    const client = clientRef.current;
-    const store = useChatStore.getState();
-    if (!client) {
-      return;
-    }
-    let imageId = '';
-    const handle = client.sendImage(
-      { bytes: prepared.bytes, mime: prepared.mime, w: prepared.w, h: prepared.h },
-      {
-        id: reservedId,
-        onProgress: (sent, total) => {
-          if (!imageId) {
-            return;
-          }
-          useChatStore.getState().setTransfer({
-            id: imageId,
-            direction: 'out',
-            progress: sent,
-            total,
-          });
-        },
-      },
-    );
-    imageId = handle.id;
-    preparedRef.current.set(imageId, prepared);
-    store.setImage(imageId, prepared.previewUrl);
-    store.addMessage({
-      id: imageId,
-      from: identity.userId,
-      name: profile.displayName,
-      color: profile.nameColor,
-      ts: Date.now(),
-      kind: 'image',
-      imageId,
-      self: true,
-      pending: true,
-    });
-    store.updateMessage(imageId, { pending: true, failed: false, text: undefined });
-    store.setTransfer({
-      id: imageId,
-      direction: 'out',
-      progress: 0,
-      total: prepared.bytes.byteLength,
-      phase: 'sending',
-    });
-    void handle.done.then((result) => {
-      if (clientRef.current !== client) return;
-      const state = useChatStore.getState();
-      state.clearTransfer(imageId);
-      if (result.ok) {
-        state.updateMessage(imageId, { pending: false });
-        preparedRef.current.delete(imageId);
-        return;
-      }
-      state.updateMessage(imageId, {
-        pending: false,
-        failed: true,
-        text: result.cancelled ? 'Отменено' : undefined,
-      });
-      if (!result.cancelled) {
-        notifyRef.current(result.error ?? 'Фото не доставлено');
-      }
-    });
-  }, [identity.userId, profile.displayName, profile.nameColor]);
-
-  const onPhoto = useCallback(
-    (file: File, reservedId?: string) => {
-      const client = clientRef.current;
-      if (!client) return;
-      try {
-        const preparation = startChatPhoto({ file, id: reservedId,
-          author: { userId: identity.userId, name: profile.displayName, color: profile.nameColor },
-          maxBytes: relayRoom ? RELAY_IMAGE_MAX_BYTES : undefined,
-          isCurrent: () => clientRef.current === client,
-          send: (prepared, id) => {
-            photoSources.current.delete(id);
-            sendPreparedImage(prepared, id);
-          }, notify: (message) => notifyRef.current(message),
-        });
-        photoSources.current.set(preparation.id, file);
-        preparingPhotos.current.set(preparation.id, preparation.cancel);
-        void preparation.done.finally(() => {
-          if (preparingPhotos.current.get(preparation.id) === preparation.cancel) preparingPhotos.current.delete(preparation.id);
-        });
-      } catch (error) {
-        notifyRef.current(error instanceof Error ? error.message : 'Не удалось подготовить фото');
-      }
-    },
-    [relayRoom, sendPreparedImage, identity.userId, profile.displayName, profile.nameColor],
-  );
-
-  const onRetryImage = useCallback(
-    (messageId: string) => {
-      const prepared = preparedRef.current.get(messageId);
-      if (prepared) {
-        sendPreparedImage(prepared, messageId);
-        return;
-      }
-      const source = photoSources.current.get(messageId);
-      if (source) {
-        onPhoto(source, messageId);
-        return;
-      }
-      notifyRef.current('Выберите фото заново');
-    },
-    [sendPreparedImage, onPhoto],
-  );
-
-  const onCancelTransfer = useCallback((imageId: string) => {
-    preparingPhotos.current.get(imageId)?.();
-    clientRef.current?.cancelImage(imageId);
-  }, []);
-
-  const toggleSaveHistory = useCallback(() => {
-    const store = useChatStore.getState();
-    const next = !store.saveHistory;
-    store.setSaveHistory(next);
-    void useSettingsStore.getState().update('chatHistory', next);
-    if (next) {
-      for (const message of store.messages) {
-        if (message.kind === 'text' && message.text) {
-          void saveRoomMessage(code, message).catch(() => undefined);
-        }
-      }
-      notifyRef.current('История чата сохраняется на этом телефоне');
-    } else {
-      notifyRef.current('История чата больше не сохраняется');
-    }
-  }, [code]);
+  const notifyRoom = useCallback((message: string) => notifyRef.current(message), []);
+  const { onDraft, sendChat, onPhoto, onRetryImage, onCancelTransfer, onEmoji, sendReaction, toggleSaveHistory, cleanupPhotos } =
+    useRoomChatActions({ code, clientRef, relayRoom, userId: identity.userId,
+      displayName: profile.displayName, nameColor: profile.nameColor, notify: notifyRoom });
 
   // ---------- Голос ----------
 
@@ -947,10 +705,10 @@ export function RoomScreen({
         if (roomMediaStopped.current || voiceEngineRef.current !== engine) return;
         clientRef.current?.detachVoice(stream);
         setVoiceActive(false);
-        setVoiceLevel(0);
+        voiceLevel.setState(0, true);
       },
       onLocal: (decision) => {
-        setVoiceLevel(decision.level);
+        voiceLevel.setState(decision.level, true);
         duckingRef.current?.setSpeaking('self', decision.speaking);
         setSpeaking((prev) => {
           if (decision.speaking) {
@@ -1516,10 +1274,6 @@ export function RoomScreen({
         window.clearTimeout(closeTimer.current);
         closeTimer.current = null;
       }
-      if (typingTimer.current !== null) {
-        window.clearTimeout(typingTimer.current);
-        typingTimer.current = null;
-      }
       voiceEngineRef.current = null;
       duckingRef.current?.dispose();
       duckingRef.current = null;
@@ -1545,8 +1299,8 @@ export function RoomScreen({
     onEvent: site.onEvent,
     shared: true,
     canSelect: selfHost,
-    preference: snapshot.playback?.src.url && sameSiteQueueUrl(snapshot.playback.src.url, site.status.url)
-      ? snapshot.playback.src.quality : undefined,
+    preference: snapshot.sourceUrl && sameSiteQueueUrl(snapshot.sourceUrl, site.status.url)
+      ? snapshot.sourceQuality : undefined,
     onSelect: (preference) => { clientRef.current?.publishSiteQuality(preference); },
     onNotice: (message) => notifyRef.current(message),
   });
@@ -1596,7 +1350,6 @@ export function RoomScreen({
         if (event.t === 'pip-mode') {
           const on = event.on === true;
           setPipActive(on);
-          setAccentPip(on);
           if (on) {
             // В PiP панели не нужны: остаётся видео и строка сообщения.
             useChatStore.getState().setEmojiOpen(false);
@@ -1703,7 +1456,7 @@ export function RoomScreen({
         // Autoplay мог быть заблокирован: убираем ролик и после ручного запуска.
         const client = clientRef.current;
         if (videoEvent === 'playing' && sample.playing && client?.selfIsHost &&
-            canStartSitePlayback(client.playback.src.url ?? '', siteRef.current.status)) {
+            canStartSitePlayback(client.playback.src.url ?? '', siteRef.current.getStatus())) {
           client.confirmQueuePlayback();
         }
         // Очередь: по окончании ролика хост включает следующий.
@@ -1715,20 +1468,15 @@ export function RoomScreen({
   );
 
   // Постоянный чат не перехватывает «Назад»; его временные панели — да.
-  const captureBack = chat.emojiOpen || viewerImageId !== null ||
+  const captureBack = emojiOpen || viewerImageId !== null ||
     moderationOpen || playbackSettingsOpen || queueOpen || quality.open || browse || fullscreen;
   useEffect(() => {
     siteRef.current.setBackCapture(captureBack);
   }, [captureBack]);
   useEffect(() => () => siteRef.current.setBackCapture(false), []);
 
-  // «Печатает…» протухает само: чистим раз в секунду, пока мы в комнате.
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      useChatStore.getState().pruneTyping();
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  useTypingExpiry(foreground && !pipActive && !browse &&
+    (snapshot.phase === 'joined' || snapshot.phase === 'reconnecting'));
 
   // Хост публикует адрес сайта: обычная навигация внутри WebView тоже.
   useEffect(() => {
@@ -1744,19 +1492,23 @@ export function RoomScreen({
     }
     if (sameSiteQueueUrl(url, lastPublishedUrl.current)) return;
     lastPublishedUrl.current = url;
-    client.publishSiteUrl(url, site.status.video.found ? site.status.video : undefined);
+    const video = site.getStatus().video;
+    client.publishSiteUrl(url, video.found ? video : undefined);
     syncQueueIndex(url);
   }, [selfHost, site.status.loading, site.status.url, site.status.video, snapshot.mode, snapshot.phase]);
 
   // Запускаем выбранный плеер даже до метаданных: Android может ждать play(),
   // прежде чем показать размеры. Позицию/скорость выравниваем уже после метаданных.
-  useEffect(() => {
+  const alignSitePlayback = useEffectEvent(() => {
+    if (roomMediaStopped.current) return;
     const client = clientRef.current;
-    const { video, loading } = site.status;
-    if (!client || snapshot.mode !== 'site' || snapshot.phase !== 'joined' || loading) return;
+    const page = site.getStatus();
+    const { video, loading } = page;
+    const { mode, phase, stateReceivedAt } = useRoomStore.getState();
+    if (!client || mode !== 'site' || phase !== 'joined' || loading) return;
     if (client.selfIsHost) {
       const launch = queueLaunch.current;
-      if (!launch || !canStartSitePlayback(launch.url, site.status)) return;
+      if (!launch || !canStartSitePlayback(launch.url, page)) return;
       if (video.found && video.playing) {
         queueLaunch.current = null;
         if (launch.replay) client.publishAction({ kind: 'seek', t: video.time }, video);
@@ -1768,11 +1520,12 @@ export function RoomScreen({
       }
       return;
     }
+    const target = guestSiteSyncUrl.current;
+    if (!target) return;
     if (!video.found) {
-      const target = guestSiteSyncUrl.current;
       const source = `${target}|${video.src}`;
       if (client.playback.playing && sameSiteQueueUrl(client.playback.src.url ?? '', target) &&
-        canStartSitePlayback(target, site.status) && !video.playing && guestStartupSource.current !== source) {
+        canStartSitePlayback(target, page) && !video.playing && guestStartupSource.current !== source) {
         guestStartupSource.current = source;
         site.applyPlayback({ kind: 'play' });
       }
@@ -1780,12 +1533,25 @@ export function RoomScreen({
     }
     const now = Date.now();
     const actions = planSiteAlignment(
-      guestSiteSyncUrl.current, site.status, client.playback, snapshot.stateReceivedAt || now, now,
+      target, page, client.playback, stateReceivedAt || now, now,
     );
     if (actions === null) return;
     guestSiteSyncUrl.current = '';
     for (const action of actions) applyRemote(action);
-  }, [applyRemote, selfHost, site, snapshot.mode, snapshot.phase, snapshot.stateReceivedAt]);
+  });
+
+  useEffect(() => { alignSitePlayback(); }, [selfHost, site.status, snapshot.mode, snapshot.phase]);
+
+  useEffect(() => site.onEvent((event) => {
+    if (event.browseId === undefined && event.t === 'page' && event.event === 'video' &&
+        (queueLaunch.current || guestSiteSyncUrl.current) && !roomMediaStopped.current) alignSitePlayback();
+  }), [site.onEvent]);
+
+  useEffect(() => useRoomStore.subscribe((state, previous) => {
+    if (state.playback !== previous.playback && guestSiteSyncUrl.current && !roomMediaStopped.current) {
+      alignSitePlayback();
+    }
+  }), []);
 
   // Системный back на корне истории сайта выходит из комнаты.
   useEffect(() => {
@@ -1911,12 +1677,13 @@ export function RoomScreen({
       };
       localFileRef.current = next;
       setLocalFile(next);
-      setLocalView({ ...EMPTY_VIEW });
+      setLocalView(EMPTY_VIEW);
+      localPosition.setState(0, true);
       if (modeRef.current !== 'stream') {
         notifyRef.current(`Файл выбран: ${file.name}`);
       }
     },
-    [clearRateCorrection, role, stopHostStream],
+    [clearRateCorrection, localPosition, role, stopHostStream],
   );
 
   // Освобождаем blob-URL и захват при размонтировании.
@@ -1928,15 +1695,9 @@ export function RoomScreen({
       if (file) {
         URL.revokeObjectURL(file.url);
       }
-      for (const prepared of preparedRef.current.values()) {
-        URL.revokeObjectURL(prepared.previewUrl);
-      }
-      preparedRef.current.clear();
-      for (const cancel of preparingPhotos.current.values()) cancel();
-      preparingPhotos.current.clear();
-      photoSources.current.clear();
+      cleanupPhotos();
     },
-    [],
+    [cleanupPhotos],
   );
 
   const onMetadata = useCallback(
@@ -2000,7 +1761,11 @@ export function RoomScreen({
   }, []);
 
   const onProgress = useCallback((view: PlaybackView) => {
-    setLocalView(view);
+    const { width = 0, height = 0 } = localRef.current?.dimensions() ?? {};
+    setLocalView((current) => current.found === view.found && current.playing === view.playing &&
+      current.duration === view.duration && current.rate === view.rate &&
+      current.width === width && current.height === height ? current : { ...view, time: 0, width, height });
+    localPosition.setState(view.time, true);
     if (!view.found || Date.now() < applyingRemoteUntil.current) {
       return;
     }
@@ -2018,7 +1783,7 @@ export function RoomScreen({
       rate: view.rate,
       duration: view.duration,
     });
-  }, []);
+  }, [localPosition]);
 
   const onLocalUserAction = useCallback(
     (action: PlaybackAction, sample: PlaybackSample) => {
@@ -2136,30 +1901,19 @@ export function RoomScreen({
 
   const hostViewers = Math.max(0, snapshot.members.length - 1);
   const streamFile =
-    streamInfo?.fileName ?? snapshot.playback?.src.fileName ?? localFile?.name ?? null;
-  const streamPlayback = snapshot.playback;
-  const streamTime =
-    streamPlayback && streamPlayback.src.mode === 'stream'
-      ? projectState(streamPlayback, snapshot.stateReceivedAt || Date.now(), Date.now())
-      : 0;
+    streamInfo?.fileName ?? snapshot.sourceFileName ?? localFile?.name ?? null;
   const view: PlaybackView =
     snapshot.mode === 'site'
-      ? {
-          found: siteVideo.found,
-          playing: siteVideo.playing,
-          time: siteVideo.time,
-          duration: siteVideo.duration,
-          rate: siteVideo.rate,
-        }
+      ? siteVideo
       : snapshot.mode === 'stream'
         ? {
             found: remoteStream !== null || streamStarted || Boolean(localFile),
             playing: streamViewer
-              ? remotePlaying || streamPlayback?.playing === true
+              ? remotePlaying || snapshot.sourcePlaying
               : localView.playing,
-            time: streamViewer ? streamTime : localView.time,
-            duration: streamPlayback?.src.duration ?? localView.duration,
-            rate: streamPlayback?.rate ?? localView.rate,
+            time: 0,
+            duration: snapshot.sourceDuration ?? localView.duration,
+            rate: snapshot.sourceRate ?? localView.rate,
           }
         : localView;
 
@@ -2171,6 +1925,11 @@ export function RoomScreen({
           ? remoteStream !== null
           : Boolean(localFile) && localView.found
         : Boolean(localFile) && localView.found;
+  const currentView = (): PlaybackView => {
+    if (snapshot.mode === 'site') return site.getStatus().video;
+    if (!streamViewer) return { ...view, ...localRef.current?.sample() };
+    return view;
+  };
 
   // Экран не гаснет, пока комната открыта и идёт воспроизведение (этап 4).
   useEffect(() => {
@@ -2194,18 +1953,18 @@ export function RoomScreen({
       return;
     }
     if (snapshot.mode === 'site') {
-      if (siteRef.current.status.loading || guestSiteSyncUrl.current) return;
+      if (siteRef.current.getStatus().loading || guestSiteSyncUrl.current) return;
       siteRef.current.applyPlayback(action);
     } else {
       // UI/медиасессия получают подтверждённое состояние из событий <video>.
       if (action.kind === 'play') onPlayed();
       localRef.current?.apply(action);
     }
-    reportAction(action, sampleFromView(view, action));
+    reportAction(action, sampleFromView(currentView(), action));
   };
 
   const togglePlay = () => {
-    applyAndReport({ kind: view.playing ? 'pause' : 'play' });
+    applyAndReport({ kind: currentView().playing ? 'pause' : 'play' });
   };
 
   // Кнопки PiP, уведомления и медиаплеера вызывают те же обработчики, что и панель.
@@ -2222,8 +1981,8 @@ export function RoomScreen({
     if (!found) {
       return;
     }
-    const duration = view.duration > 0 ? view.duration : Number.POSITIVE_INFINITY;
-    const target = Math.min(duration, Math.max(0, view.time + seconds));
+    const { duration, time } = currentView();
+    const target = Math.min(duration > 0 ? duration : Infinity, Math.max(0, time + seconds));
     applyAndReport({ kind: 'seek', t: target });
   };
 
@@ -2232,12 +1991,8 @@ export function RoomScreen({
     if (!client || streamViewer) {
       return;
     }
-    client.takeover({
-      playing: view.playing,
-      time: view.time,
-      rate: view.rate,
-      duration: view.duration,
-    });
+    const { playing, time, rate, duration } = currentView();
+    client.takeover({ playing, time, rate, duration });
     notifyRef.current('Теперь ваше время — главное');
   };
 
@@ -2313,7 +2068,7 @@ export function RoomScreen({
   };
 
   const addCurrentToQueue = (): void => {
-    const { video, loading, url, title } = siteRef.current.status;
+    const { video, loading, url, title } = siteRef.current.getStatus();
     if (!video.found || loading || browseRef.current || queueLaunch.current) {
       notifyRef.current('Сначала откройте видео на сайте');
       return;
@@ -2477,12 +2232,6 @@ export function RoomScreen({
     onInteract: qualityBusy ? holdWindowControls : restartWindowControls,
   };
 
-  // PiP: панелей нет — не гоняем зоны касания в Kotlin каждую секунду.
-  useEffect(() => {
-    setRegionSyncPaused(pipActive);
-    return () => setRegionSyncPaused(false);
-  }, [pipActive]);
-
   useEffect(() => {
     // Keep the fullscreen request across PiP; Android applies it only in the expanded window.
     void setVideoFullscreen(fullscreen && !browse);
@@ -2504,10 +2253,6 @@ export function RoomScreen({
   const showSiteStage = !siteStandby || !showRoomPanels || !connected;
   const unavailable = snapshot.phase === 'unavailable';
   const waiting = snapshot.phase === 'connecting' || snapshot.phase === 'waiting' || snapshot.phase === 'reconnecting';
-  const lastMessage = chat.messages.length > 0 ? (chat.messages[chat.messages.length - 1] ?? null) : null;
-  const typingNames = Object.values(chat.typing).map((peer) => peer.name);
-  const speakingNames = Object.values(speaking);
-  const viewerUrl = viewerImageId ? chat.images[viewerImageId] : undefined;
 
   return (
     <div
@@ -2620,6 +2365,7 @@ export function RoomScreen({
                   videoHeight={siteVideo.height}
                   playing={view.playing}
                   time={view.time}
+                  position={foreground ? site.position : undefined}
                   duration={view.duration}
                   rate={view.rate}
                   title={sitePageLabel(site.status)}
@@ -2670,6 +2416,7 @@ export function RoomScreen({
               streaming={hostStreaming}
               viewers={hostViewers}
               playbackView={localView}
+              position={foreground && !pipActive ? localPosition : undefined}
               playbackActions={playbackActions}
               controlsOpen={windowControls && !pipActive}
               onToggleControls={toggleWindowControls}
@@ -2703,37 +2450,22 @@ export function RoomScreen({
         )}
 
         {showRoomPanels && (
-          <ChatPanel
-            messages={chat.messages}
-            images={chat.images}
-            transfers={chat.transfers}
-            typingNames={typingNames}
-            draft={chat.draft}
-            emojiOpen={chat.emojiOpen}
-            recents={chat.recents}
-            saveHistory={chat.saveHistory}
-            notice={chat.notice ?? (!connected ? 'Отправка доступна после подключения' : null)}
-            canSend={connected}
+          <RoomChat
+            connected={connected}
             onDraft={onDraft}
             onSend={sendChat}
             onPhoto={onPhoto}
             onRetry={onRetryImage}
             onCancelTransfer={onCancelTransfer}
-            onOpenImage={(id) => setViewerImageId(id)}
+            onOpenImage={setViewerImageId}
             onEmoji={onEmoji}
             onReact={sendReaction}
-            onToggleEmoji={() => useChatStore.getState().setEmojiOpen(!chat.emojiOpen)}
             onToggleSaveHistory={toggleSaveHistory}
           />
         )}
       </div>
 
-      {!pipActive && !browse && !fullscreen && (
-        <FloatingReactions
-          reactions={chat.reactions}
-          onDone={(key) => useChatStore.getState().dropReaction(key)}
-        />
-      )}
+      {showRoomPanels && foreground && <RoomReactions />}
 
       {!pipActive &&
         !browse &&
@@ -2763,26 +2495,21 @@ export function RoomScreen({
       )}
 
       {showRoomPanels && (
-        <ChatDock
-          voice={{
-            supported: isVoiceSupported() && (!relayRoom || isRelayVoiceSupported()),
-            unavailableReason: relayRoom && !isRelayVoiceSupported()
-              ? 'Голос через реле недоступен в этой версии Android WebView'
-              : undefined,
-            active: voiceActive,
-            muted: voiceMuted,
-            level: voiceLevel,
-            speaking: speakingNames,
-            busy: voiceBusy,
-            canStart: connected,
-          }}
+        <RoomVoiceDock
+          level={voiceLevel}
+          speaking={speaking}
+          meterVisible={foreground}
+          relayRoom={relayRoom}
+          active={voiceActive}
+          muted={voiceMuted}
+          busy={voiceBusy}
+          canStart={connected}
           onToggleMic={toggleMic}
         />
       )}
 
       {pipActive && (
         <PipLayer
-          message={pipMessageLine(lastMessage)}
           micOn={voiceActive && !voiceMuted}
           startedAt={sessionStartedAt.current}
         />
@@ -2804,7 +2531,7 @@ export function RoomScreen({
           items={queue}
           activeIndex={siteQueueIndex(queue, selfHost
             ? (queueLaunch.current ? lastPublishedUrl.current : site.status.url)
-            : (lastLoadedUrl.current || clientRef.current?.playback.src.url || ''), snapshot.playback?.src.player ?? null)}
+            : (lastLoadedUrl.current || snapshot.sourceUrl || ''), snapshot.sourcePlayer ?? null)}
           canEdit={selfHost}
           canAddCurrent={siteVideo.found && !site.status.loading && !queueLaunch.current}
           onClose={() => setQueueOpen(false)}

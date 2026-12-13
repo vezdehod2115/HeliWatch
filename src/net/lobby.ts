@@ -90,6 +90,10 @@ export function buildLobbyCard(input: LobbyCardInput, now: number): LobbyCard {
 
 /** Браузер лобби: слушает карточки, шлёт probe новым пирам. */
 export class LobbyClient {
+  // Trystero возвращает ту же комнату при повторном join, пока не вызван leave.
+  // Дожидаемся закрытия устаревшего подключения даже при перемонтировании главной.
+  private static readonly opening = new WeakMap<LobbyClientOptions['connect'], Promise<void>>();
+
   private readonly connect: (strategy: StrategyId) => Promise<Channel>;
   private readonly emit: (event: LobbyEvent) => void;
   private readonly now: () => number;
@@ -98,10 +102,11 @@ export class LobbyClient {
 
   private readonly cards = new Map<string, CachedCard>();
   private readonly lastPublish = new Map<string, number>();
+  private emittedCards: LobbyCard[] = [];
   private channelValue: Channel | null = null;
   private phaseValue: LobbyPhase = 'connecting';
   private strategyIndex = 0;
-  private stopped = true;
+  private run: object | null = null;
   private queue: Promise<void> = Promise.resolve();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -121,36 +126,57 @@ export class LobbyClient {
   }
 
   get cardList(): LobbyCard[] {
-    this.prune();
+    const now = this.now();
     return [...this.cards.values()]
-      .filter((entry) => !this.isBlockedHost(entry.card.hostUserId))
+      .filter((entry) => now - entry.seenAt <= LOBBY_CARD_TTL_MS && !this.isBlockedHost(entry.card.hostUserId))
       .map((entry) => entry.card)
       .sort((left, right) => right.updatedAt - left.updatedAt);
   }
 
   async start(): Promise<void> {
-    if (!this.stopped) {
+    if (this.run) {
       return;
     }
-    this.stopped = false;
-    this.cards.clear();
+    const run = {};
+    this.run = run;
+    this.strategyIndex = 0;
+    this.lastProbeAt = 0;
     this.lastPublish.clear();
-    await this.openChannel();
-    if (!this.autoTimers || this.stopped) {
+    this.queue = Promise.resolve();
+    await this.openChannel(run);
+    if (!this.autoTimers || this.run !== run) {
       return;
     }
     this.sweepTimer = setInterval(() => {
-      this.prune();
-      this.emitCards();
+      if (this.prune()) this.refreshCards();
     }, SWEEP_MS);
   }
 
   stop(): void {
-    this.stopped = true;
+    if (!this.run) return;
+    this.run = null;
     this.clearTimers();
     this.disposeChannel();
     this.cards.clear();
+    this.refreshCards();
     this.setPhase('closed');
+  }
+
+  /** Пересчитать список после изменения блок-листа или карточек. */
+  refreshCards(): void {
+    const cards = this.cardList;
+    if (cards.length === this.emittedCards.length && cards.every((card, index) => {
+      const previous = this.emittedCards[index];
+      // updatedAt влияет на порядок, но сам по себе на карточке не отображается.
+      return previous && card.code === previous.code && card.title === previous.title &&
+        card.mode === previous.mode && card.closed === previous.closed &&
+        card.limit === previous.limit && card.count === previous.count &&
+        card.hasPassword === previous.hasPassword && card.knock === previous.knock &&
+        card.hostUserId === previous.hostUserId;
+    })) return;
+
+    this.emittedCards = cards;
+    this.emit({ type: 'cards', cards });
   }
 
   /** Дождаться обработки входящих (для тестов). */
@@ -167,10 +193,20 @@ export class LobbyClient {
     this.send('lobby-probe', {});
   }
 
-  private async openChannel(): Promise<void> {
-    if (this.stopped) {
-      return;
+  private async openChannel(run: object): Promise<void> {
+    const previous = LobbyClient.opening.get(this.connect);
+    const opening = Promise.resolve(previous).then(() => {
+      if (this.run === run) return this.tryConnect(run);
+    });
+    LobbyClient.opening.set(this.connect, opening);
+    try {
+      await opening;
+    } finally {
+      if (LobbyClient.opening.get(this.connect) === opening) LobbyClient.opening.delete(this.connect);
     }
+  }
+
+  private async tryConnect(run: object): Promise<void> {
     this.disposeChannel();
     const strategy = STRATEGIES[this.strategyIndex % STRATEGIES.length] ?? 'nostr';
     this.setPhase('connecting');
@@ -178,44 +214,44 @@ export class LobbyClient {
     try {
       channel = await this.connect(strategy);
     } catch (error) {
+      if (this.run !== run) return;
       this.emit({
         type: 'error',
         message: `Лобби недоступно (${strategy}): ${
           error instanceof Error ? error.message : String(error)
         }`,
       });
-      this.nextStrategy();
+      this.nextStrategy(run);
       return;
     }
-    if (this.stopped) {
+    if (this.run !== run) {
       channel.leave();
       return;
     }
     this.channelValue = channel;
-    this.bind(channel);
+    this.bind(channel, run);
     this.setPhase('open');
     this.emit({
       type: 'strategy',
       strategy,
       relays: channel.relayCount(),
     });
-    this.armConnectCheck();
+    this.armConnectCheck(run);
   }
 
-  private bind(channel: Channel): void {
-    channel.onPeerJoin = (peerId) => {
-      if (this.stopped) {
+  private bind(channel: Channel, run: object): void {
+    channel.onPeerJoin = () => {
+      if (this.run !== run || this.channelValue !== channel) {
         return;
       }
       // Новенький в лобби: просим карточки (§4.8).
       this.lastProbeAt = 0;
       this.probe();
-      void peerId;
     };
     channel.onPeerLeave = () => undefined;
-    channel.onMessage = (data, peerId) => {
+    channel.onMessage = (data) => {
       this.queue = this.queue
-        .then(() => this.handleMessage(data, peerId))
+        .then(() => this.handleMessage(channel, run, data))
         .catch((error: unknown) => {
           console.warn('[heliwatch] ошибка обработки карточки лобби', error);
         });
@@ -235,8 +271,8 @@ export class LobbyClient {
     }
   }
 
-  private armConnectCheck(): void {
-    if (!this.autoTimers) {
+  private armConnectCheck(run: object): void {
+    if (!this.autoTimers || this.run !== run) {
       return;
     }
     if (this.connectTimer) {
@@ -244,18 +280,19 @@ export class LobbyClient {
     }
     this.connectTimer = setTimeout(() => {
       this.connectTimer = null;
-      if (this.stopped || !this.channelValue) {
+      if (this.run !== run || !this.channelValue) {
         return;
       }
       if (this.channelValue.relayCount() === 0) {
-        this.nextStrategy();
+        this.nextStrategy(run);
         return;
       }
-      this.armConnectCheck();
+      this.armConnectCheck(run);
     }, CONNECT_TIMEOUT_MS);
   }
 
-  private nextStrategy(): void {
+  private nextStrategy(run: object): void {
+    if (this.run !== run) return;
     this.strategyIndex = (this.strategyIndex + 1) % STRATEGIES.length;
     if (this.strategyIndex === 0) {
       // Все стратегии перебраны: ждём и пробуем снова, молча не зависаем.
@@ -268,23 +305,25 @@ export class LobbyClient {
       }
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
-        void this.openChannel();
+        void this.openChannel(run);
       }, RETRY_MS);
       return;
     }
-    void this.openChannel();
+    void this.openChannel(run);
   }
 
-  private async handleMessage(raw: unknown, peerId: string): Promise<void> {
-    if (this.stopped || !isEnvelope(raw, LOBBY_ROOM_ID)) {
+  private async handleMessage(channel: Channel, run: object, raw: unknown): Promise<void> {
+    if (this.run !== run || this.channelValue !== channel || !isEnvelope(raw, LOBBY_ROOM_ID)) {
       return;
     }
     if (raw.t === 'lobby-announce' || raw.t === 'lobby-update' || raw.t === 'lobby-remove') {
-      await this.handleCard(raw, peerId);
+      await this.handleCard(channel, run, raw);
     }
   }
 
   private async handleCard(
+    channel: Channel,
+    run: object,
     envelope: {
       t: string;
       from: string;
@@ -296,7 +335,6 @@ export class LobbyClient {
       to?: string;
       sig?: string;
     },
-    peerId: string,
   ): Promise<void> {
     if (!isLobbyCardPayload(envelope.d)) {
       return;
@@ -306,7 +344,7 @@ export class LobbyClient {
       return;
     }
     const verified = await verifyEnvelopeWithUserId(envelope, card.hostUserId);
-    if (!verified) {
+    if (!verified || this.run !== run || this.channelValue !== channel) {
       return;
     }
     const now = this.now();
@@ -327,21 +365,19 @@ export class LobbyClient {
       }
       this.cards.delete(card.code);
     }
-    void peerId;
-    this.emitCards();
+    this.refreshCards();
   }
 
-  private prune(): void {
+  private prune(): boolean {
     const now = this.now();
+    let changed = false;
     for (const [code, entry] of this.cards) {
       if (now - entry.seenAt > LOBBY_CARD_TTL_MS) {
         this.cards.delete(code);
+        changed = true;
       }
     }
-  }
-
-  private emitCards(): void {
-    this.emit({ type: 'cards', cards: this.cardList });
+    return changed;
   }
 
   private send(type: string, data: unknown, to?: string): void {

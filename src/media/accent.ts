@@ -278,8 +278,8 @@ export function sampleVideoFrame(
     return { rgb: null, tainted: false };
   }
   const surface = canvas ?? document.createElement('canvas');
-  surface.width = 16;
-  surface.height = 16;
+  if (surface.width !== 16) surface.width = 16;
+  if (surface.height !== 16) surface.height = 16;
   const context = surface.getContext('2d', { willReadFrequently: true });
   if (!context) {
     return { rgb: null, tainted: false };
@@ -365,6 +365,7 @@ export class AccentController {
     if (!enabled) {
       this.applyFallback(true);
     } else {
+      this.lastAppliedAt = 0;
       this.appliedFallback = false;
     }
   }
@@ -378,8 +379,12 @@ export class AccentController {
     return this.pip;
   }
 
+  canSample(now = this.now()): boolean {
+    return this.enabled && (this.lastAppliedAt === 0 || now - this.lastAppliedAt >= this.intervalMs);
+  }
+
   /** Missing frames keep the current palette until an explicit reset. */
-  push(rgb: Rgb | null, now = this.now(), colors?: Rgb[]): void {
+  push(rgb: Rgb | null, now = this.now(), colors?: Rgb[], immediate = false): void {
     if (!this.enabled) {
       return;
     }
@@ -387,10 +392,7 @@ export class AccentController {
       // A pause, black frame or temporarily unreadable canvas keeps the last palette.
       return;
     }
-    if (
-      this.lastAppliedAt !== 0 &&
-      now - this.lastAppliedAt < this.intervalMs
-    ) {
+    if (!immediate && !this.canSample(now)) {
       return;
     }
     const corrected = correctAccent(rgb);

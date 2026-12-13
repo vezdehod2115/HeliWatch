@@ -367,11 +367,10 @@ export async function trimAvatars(): Promise<number> {
 
 /** Суммарный размер кэша фото — для экрана настроек. */
 export async function mediaCacheSize(): Promise<{ bytes: number; files: number }> {
-  const rows = await selectRows<{ size: number }>('SELECT size FROM media_cache');
-  return {
-    bytes: rows.reduce((sum, row) => sum + (Number(row.size) || 0), 0),
-    files: rows.length,
-  };
+  const rows = await selectRows<{ bytes: number; files: number }>(
+    'SELECT TOTAL(size) AS bytes, COUNT(*) AS files FROM media_cache',
+  );
+  return rows[0] ?? { bytes: 0, files: 0 };
 }
 
 export async function clearMediaCache(): Promise<void> {

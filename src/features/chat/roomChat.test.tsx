@@ -6,10 +6,20 @@ import { QUICK_REACTIONS } from './emoji';
 
 const noop = () => undefined;
 
+it('renders a cancel action for a pending chat photo', () => {
+  const html = renderToStaticMarkup(<ChatPanel
+    messages={[{ id: 'p', from: 'a', name: 'Peer', color: '#6ff0c4', ts: 1, kind: 'image', imageId: 'p' }]}
+    images={{}} typingNames={[]} draft="" emojiOpen={false} recents={[]} saveHistory={false} notice={null}
+    canSend onDraft={noop} onSend={noop} onRetry={noop} onCancelTransfer={noop} onOpenImage={noop}
+    onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop} />);
+  expect(html).toContain('Передача фото…');
+  expect(html).toContain('Отмена');
+});
+
 it('помечает загруженное фото для показа без пузырька и сохраняет время и открытие', () => {
   const html = renderToStaticMarkup(<ChatPanel
     messages={[{ id: 'p', from: 'a', name: 'Аня', color: '#6ff0c4', ts: 1, kind: 'image', imageId: 'p' }]}
-    images={{ p: 'blob:photo' }} transfers={{}} typingNames={[]} draft="" emojiOpen={false} recents={[]}
+    images={{ p: 'blob:photo' }} typingNames={[]} draft="" emojiOpen={false} recents={[]}
     saveHistory={false} notice={null} canSend onDraft={noop} onSend={noop} onRetry={noop}
     onCancelTransfer={noop} onOpenImage={noop} onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop}
   />);
@@ -22,7 +32,7 @@ it('помечает загруженное фото для показа без 
 it.each([false, true])('оставляет в шапке чата только переключатель истории (сохранение=%s)', (saveHistory) => {
   const html = renderToStaticMarkup(
     <ChatPanel
-      messages={[]} images={{}} transfers={{}} typingNames={[]}
+      messages={[]} images={{}} typingNames={[]}
       draft="" emojiOpen={false} recents={[]} saveHistory={saveHistory} notice={null} canSend
       onDraft={noop} onSend={noop} onRetry={noop} onCancelTransfer={noop} onOpenImage={noop}
       onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop}
@@ -39,7 +49,7 @@ it.each([false, true])('оставляет в шапке чата только �
 it('сохраняет панель эмодзи и быстрые реакции в основном чате', () => {
   const html = renderToStaticMarkup(
     <ChatPanel
-      messages={[]} images={{}} transfers={{}} typingNames={[]}
+      messages={[]} images={{}} typingNames={[]}
       draft="" emojiOpen recents={['😀']} saveHistory={false} notice={null} canSend
       onDraft={noop} onSend={noop} onRetry={noop} onCancelTransfer={noop} onOpenImage={noop}
       onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop}

@@ -39,6 +39,9 @@ function element(properties = {}) {
   const classes = new Set();
   const declarations = new Map();
   return Object.assign(new Target(), {
+    nodeType: 1,
+    isConnected: true,
+    querySelectorAll: () => [],
     classList: {
       add: (name) => classes.add(name),
       remove: (name) => classes.delete(name),
@@ -63,6 +66,7 @@ function rect(left, top, width, height) {
 
 function video(properties = {}) {
   return element({
+    tagName: 'VIDEO',
     currentSrc: 'https://cdn.example/clip.mp4',
     isConnected: true,
     readyState: 4,
@@ -104,8 +108,8 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
   }
   const mutate = (...records) => {
     for (const observer of observers) {
-      const observed = records.filter(({ type, target, attributeName }) => {
-        for (let node = target; node; node = node.parentElement) {
+      const observed = records.map(record => ({ addedNodes: [], removedNodes: [], ...record })).filter(({ type, target, attributeName }) => {
+        for (let node = target; node; node = node === document.documentElement ? document : node.parentElement) {
           const options = observer.targets.get(node);
           if (!options || (node !== target && !options.subtree)) continue;
           if (type === 'attributes' ? options.attributeFilter?.includes(attributeName) : options[type]) return true;
@@ -122,6 +126,11 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     outerHeight: 800,
     screen: { width: 400, height: 800 },
     Event: class { constructor(type) { this.type = type; } },
+    Element: class { attachShadow({ mode }) {
+      const root = element({ host: this });
+      if (mode === 'open') this.shadowRoot = root;
+      return root;
+    } },
     __heliwatchSearch: search,
     visualViewport: viewport,
     devicePixelRatio: dpr,
@@ -140,6 +149,7 @@ function load({ href = 'https://m.youtube.com/watch?v=clip', videos = [video()],
     setTimeout,
     clearTimeout,
     setInterval,
+    clearInterval,
     MutationObserver: Observer,
   });
   const hook = window.__heliwatch;
@@ -250,17 +260,33 @@ describe('video in open shadow DOM (VK Video)', () => {
     } });
     vi.advanceTimersByTime(150);
     expect(page.availability()?.selectable).toBe(false);
-    host.shadowRoot = element({ host, querySelectorAll: (s) => /^(video|video,audio)$/.test(s) ? [main] : [] });
+    page.window.Element.prototype.attachShadow.call(host, { mode: 'open' }).querySelectorAll =
+      (s) => /^(video|video,audio)$/.test(s) ? [main] : [];
     main.getRootNode = () => host.shadowRoot;
     vi.advanceTimersByTime(2700);
     expect(page.availability()?.selectable).toBe(true);
     host.computedStyle = { opacity: '0' };
     expect(page.confirm()).toBe(false);
     host.computedStyle = {};
-    main.isConnected = false;
-    host.shadowRoot.querySelectorAll = () => [];
+    host.isConnected = main.isConnected = false;
+    page.mutate({ type: 'childList', target: page.document.body, removedNodes: [host] });
     vi.advanceTimersByTime(2700);
     expect(page.availability()?.selectable).toBe(false);
+  });
+
+  it('discovers an existing nested root when its detached host is inserted', () => {
+    const clip = video();
+    const host = element({ isConnected: false });
+    const page = load({ videos: [] });
+    const shadow = page.window.Element.prototype.attachShadow.call(host, { mode: 'open' });
+    const child = element({ isConnected: false });
+    const inner = page.window.Element.prototype.attachShadow.call(child, { mode: 'open' });
+    shadow.querySelectorAll = (selector) => selector === '*' ? [child] : [];
+    inner.querySelectorAll = (selector) => selector === 'video' ? [clip] : [];
+    host.isConnected = child.isConnected = true;
+    page.mutate({ type: 'childList', target: page.document.body, addedNodes: [host] });
+    vi.advanceTimersByTime(120);
+    expect(page.messages.filter(({ t }) => t === 'video').at(-1)).toMatchObject({ found: true, count: 1 });
   });
 });
 
@@ -290,11 +316,13 @@ describe('Google result links in search', () => {
     expect(page.document.listeners.has('click')).toBe(false);
     const next = result();
     page.links.push(next);
-    page.mutate({ type: 'childList', target: page.document.body });
+    page.mutate({ type: 'childList', target: page.document.body, addedNodes: [next] });
+    vi.advanceTimersByTime(120);
     expect(next.classList.contains('hw-search-result')).toBe(true);
     expect(page.document.documentElement.appendChild.mock.calls.filter(([node]) => node === style)).toHaveLength(1);
     page.location.pathname = '/preferences';
     page.mutate({ type: 'childList', target: page.document.body });
+    vi.advanceTimersByTime(120);
     expect(page.document.documentElement.classList.contains('hw-search-results')).toBe(false);
   });
 
@@ -310,7 +338,7 @@ describe('Google result links in search', () => {
   });
 });
 
-it('sends spatial frame colours on pause and reports unreadable canvas', () => {
+it('samples a still frame once, refreshes after a paused seek and reports an unreadable source once', () => {
   const clip = video({ paused: true });
   const page = load({ videos: [clip] });
   const pixels = new Uint8Array(16 * 16 * 4);
@@ -322,9 +350,18 @@ it('sends spatial frame colours on pause and reports unreadable canvas', () => {
   page.document.createElement = () => element({ getContext: () => ({ drawImage() {}, getImageData }) });
   vi.advanceTimersByTime(1500);
   expect(page.messages.filter(m => m.t === 'frame').at(-1)?.colors).toEqual(colors.map(([r, g, b]) => ({ r, g, b })));
-  getImageData.mockImplementation(() => { throw new Error('tainted'); });
+  vi.advanceTimersByTime(4000);
+  expect(getImageData).toHaveBeenCalledTimes(1);
+  clip.currentTime = 12;
+  clip.emit('seeked');
   vi.advanceTimersByTime(1500);
+  expect(getImageData).toHaveBeenCalledTimes(2);
+  getImageData.mockImplementation(() => { throw Object.assign(new Error('tainted'), { name: 'SecurityError' }); });
+  clip.paused = false;
+  clip.emit('playing');
+  vi.advanceTimersByTime(3000);
   expect(page.messages.filter(m => m.t === 'frame').at(-1)).toMatchObject({ rgb: null, tainted: true });
+  expect(getImageData).toHaveBeenCalledTimes(3);
 });
 
 function embedded(parent, frames, options = {}) {
@@ -864,6 +901,194 @@ describe('authoritative site playback samples', () => {
   });
 });
 
+describe('inject work under DOM churn', () => {
+  function trackDOM(document) {
+    const queries = { full: 0, video: 0, age: 0 };
+    const query = document.querySelectorAll;
+    document.querySelectorAll = (selector) => {
+      if (selector === '*') queries.full++;
+      if (selector === 'video') queries.video++;
+      if (selector.includes('age-gate')) queries.age++;
+      return query(selector);
+    };
+    return queries;
+  }
+
+  it('bounds DOM queries and canvas reads across playing, paused and hidden phases', () => {
+    const clip = video();
+    const canvasReads = vi.fn(() => ({ data: new Uint8Array(16 * 16 * 4) }));
+    let queries;
+    const page = load({ videos: [clip], configureDocument(document) {
+      queries = trackDOM(document);
+      document.createElement = () => element({ getContext: () => ({ drawImage() {}, getImageData: canvasReads }) });
+    } });
+    const leaf = element({ childElementCount: 0 });
+    const phases = [];
+    function exercise(playing) {
+      const before = { ...queries };
+      const reads = canvasReads.mock.calls.length;
+      for (let i = 0; i < 50; i++) {
+        page.mutate({ type: 'childList', target: page.document.body, addedNodes: [leaf] });
+        if (playing) {
+          clip.currentTime += 0.2;
+          clip.emit('timeupdate');
+        }
+        vi.advanceTimersByTime(200);
+      }
+      phases.push({ full: queries.full - before.full, video: queries.video - before.video,
+        age: queries.age - before.age, canvas: canvasReads.mock.calls.length - reads });
+    }
+    exercise(true);
+    clip.paused = true;
+    clip.emit('pause');
+    exercise(false);
+    page.document.hidden = true;
+    page.document.emit('visibilitychange');
+    exercise(false);
+    expect(phases).toEqual([
+      { full: 0, video: 0, age: 0, canvas: 7 },
+      { full: 0, video: 0, age: 1, canvas: 1 },
+      { full: 0, video: 0, age: 0, canvas: 0 },
+    ]);
+  });
+
+  it('discovers a player inserted while hidden and samples its frame after visibility returns', () => {
+    const videos = [];
+    const page = load({ videos });
+    page.document.hidden = true;
+    page.document.emit('visibilitychange');
+    const clip = video({ paused: true });
+    videos.push(clip);
+    page.mutate({ type: 'childList', target: page.document.body, addedNodes: [clip] });
+    const read = vi.fn(() => ({ data: new Uint8Array(16 * 16 * 4) }));
+    page.document.createElement = () => element({ getContext: () => ({ drawImage() {}, getImageData: read }) });
+    vi.advanceTimersByTime(4000);
+    expect(read).not.toHaveBeenCalled();
+    expect(page.messages.some(({ event }) => event === 'found')).toBe(false);
+    page.document.hidden = false;
+    page.document.emit('visibilitychange');
+    vi.advanceTimersByTime(1500);
+    expect(page.messages.some(({ event }) => event === 'found')).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('suspends the palette on Android background callbacks while the document reports visible', () => {
+    const clip = video();
+    const page = load({ videos: [clip], configureDocument(document) { document.hidden = false; } });
+    const read = vi.fn(() => ({ data: new Uint8Array(16 * 16 * 4) }));
+    page.document.createElement = () => element({ getContext: () => ({ drawImage() {}, getImageData: read }) });
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledOnce();
+
+    page.hook.prepareBackgroundPlayback();
+    page.hook.prepareBackgroundPlayback();
+    vi.advanceTimersByTime(5000); // Beyond the playback recovery guard.
+    expect(read).toHaveBeenCalledOnce();
+    expect(page.hook.apply({ cmd: 'seek', t: 18 })).toBe(true);
+    expect(clip.currentTime).toBe(18);
+
+    page.hook.endBackgroundPlayback();
+    page.hook.endBackgroundPlayback();
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    page.hook.prepareBackgroundPlayback();
+    page.hook.resetPipPlayback(false);
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledTimes(3);
+
+    page.hook.prepareBackgroundPlayback();
+    expect(page.hook.setPip(true)).toBe(true);
+    page.hook.endBackgroundPlayback();
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(page.hook.setPip(false)).toBe(true);
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledTimes(4);
+
+    page.hook.preparePipPlayback(); // Android can decline the button-triggered transition.
+    vi.advanceTimersByTime(3000);
+    expect(read.mock.calls.length).toBeGreaterThan(4);
+
+    const beforePipExit = read.mock.calls.length;
+    page.hook.prepareBackgroundPlayback();
+    page.hook.setPip(true);
+    page.hook.setPip(false);
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledTimes(beforePipExit);
+    page.hook.resetPipPlayback(true);
+    vi.advanceTimersByTime(1500);
+    expect(read).toHaveBeenCalledTimes(beforePipExit + 1);
+  });
+
+  it('keeps the palette suspended when the player switches to a newly discovered iframe in the background', () => {
+    const frames = [];
+    const page = load({ frames, videos: [], configureDocument(document) { document.hidden = false; } });
+    const inner = [];
+    const { child: middle } = embedded(page, frames, { search: false, frames: inner, videos: [] });
+    function addPlayer() {
+      const clip = video({ play: vi.fn(function () { this.paused = false; return Promise.resolve(); }) });
+      const read = vi.fn(() => ({ data: new Uint8Array(16 * 16 * 4) }));
+      const player = embedded(middle, inner, { search: false, videos: [clip], configureDocument(document) {
+        document.hidden = false;
+        document.createElement = () => element({ getContext: () => ({ drawImage() {}, getImageData: read }) });
+      } });
+      return { ...player, clip, read };
+    }
+    const first = addPlayer();
+    vi.advanceTimersByTime(1500);
+    expect(first.read).toHaveBeenCalledOnce();
+    page.hook.prepareBackgroundPlayback();
+    vi.advanceTimersByTime(30);
+    first.clip.paused = true;
+    first.clip.emit('pause');
+    vi.advanceTimersByTime(1500);
+    expect(first.clip.play).toHaveBeenCalledOnce();
+    expect(first.read).toHaveBeenCalledOnce();
+
+    first.frame.isConnected = false;
+    const next = addPlayer();
+    vi.advanceTimersByTime(5500);
+    expect(next.read).not.toHaveBeenCalled();
+    expect(page.hook.apply({ cmd: 'seek', t: 21 })).toBe(true);
+    vi.advanceTimersByTime(30);
+    expect(next.clip.currentTime).toBe(21);
+
+    page.hook.endBackgroundPlayback();
+    vi.advanceTimersByTime(1500);
+    expect(next.read).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a paused deeply nested player controllable and stops empty-frame sampling', () => {
+    const frames = [];
+    const page = load({ frames, videos: [] });
+    const inner = [];
+    const { child: middle } = embedded(page, frames, { search: false, frames: inner, videos: [] });
+    const clip = video({ paused: true });
+    embedded(middle, inner, { search: false, videos: [clip] });
+    const empty = embedded(page, frames, { search: false, videos: [] }).child;
+    const sent = vi.spyOn(empty.window.parent, 'postMessage');
+    vi.advanceTimersByTime(7000);
+    expect(sent.mock.calls.filter(([packet]) => packet.data.event?.t === 'video')).toHaveLength(0);
+    expect(page.hook.apply({ cmd: 'seek', t: 23 })).toBe(true);
+    vi.advanceTimersByTime(50);
+    expect(clip.currentTime).toBe(23);
+  });
+
+  it('detects a delayed age gate and clears it when the setting is disabled', () => {
+    let gate;
+    const page = load({ videos: [], configureDocument(document) {
+      const query = document.querySelectorAll;
+      document.querySelectorAll = (selector) => selector.includes('age-gate') && gate ? [gate] : query(selector);
+    } });
+    gate = { textContent: 'Sign in to confirm your age', getClientRects: () => [{}] };
+    vi.advanceTimersByTime(11000);
+    expect(page.messages.filter(({ t }) => t === 'age-gate').at(-1)).toMatchObject({ detected: true });
+    expect(page.hook.apply({ cmd: 'setAgeGate', on: false })).toBe(true);
+    expect(page.messages.at(-1)).toMatchObject({ t: 'age-gate', detected: false });
+  });
+});
+
 describe('выбор ролика через site-hook', () => {
   it('независимый WebView сразу ищет варианты и оставляет предпросмотр без звука', () => {
     const clip = video({ tagName: 'VIDEO' });
@@ -953,7 +1178,7 @@ describe('выбор ролика через site-hook', () => {
     page.browse();
     expect(page.availability()?.selectable).toBe(false);
     clip.readyState = 1;
-    page.document.emit('loadedmetadata');
+    page.document.emit('loadedmetadata', clip);
     vi.advanceTimersByTime(200);
     expect(page.availability()?.selectable).toBe(true);
 
@@ -1274,7 +1499,8 @@ describe('кадрирование и звук через site-hook', () => {
     const replacement = video();
     main.isConnected = false;
     videos.splice(1, 1, replacement);
-    page.mutate({ type: 'childList', target: page.document.body });
+    page.mutate({ type: 'childList', target: page.document.body, addedNodes: [replacement], removedNodes: [main] });
+    vi.advanceTimersByTime(120);
     expect([main, preview, replacement].filter(framed)).toEqual([replacement]);
     expect(player.classList.contains('hw-frame-plain')).toBe(false);
     expect(page.hook.apply({ cmd: 'setWindow', on: false })).toBe(true);

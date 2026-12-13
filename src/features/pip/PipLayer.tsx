@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Icon } from '../../app/icons';
-import { formatPipUptime } from './pipState';
+import { useChatStore } from '../../stores/chat';
+import { formatPipUptime, pipMessageLine } from './pipState';
 
 interface PipLayerProps {
-  /** Одна строка: последнее сообщение или подпись пустого чата. */
-  message: string;
   micOn: boolean;
   /** Время в комнате — счётчик заодно доказывает, что таймеры WebView живы. */
   startedAt: number;
@@ -17,14 +16,25 @@ interface PipLayerProps {
  * Панели, чат и адресная строка в PiP не рендерятся: касания там всё равно
  * гасит контейнер, а окно должно показывать видео.
  */
-export function PipLayer({ message, micOn, startedAt }: PipLayerProps) {
-  const [uptime, setUptime] = useState(() => Date.now() - startedAt);
+export function PipLayer({ micOn, startedAt }: PipLayerProps) {
+  const message = useChatStore((state) => pipMessageLine(state.messages.at(-1)));
+  const [uptime, setUptime] = useState(() => formatPipUptime(Date.now() - startedAt));
 
   useEffect(() => {
-    const tick = () => setUptime(Date.now() - startedAt);
+    let timer: number | undefined;
+    const tick = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === 'hidden') return;
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      setUptime(formatPipUptime(elapsed));
+      timer = window.setTimeout(tick, 1000 - (elapsed % 1000));
+    };
+    document.addEventListener('visibilitychange', tick);
     tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      document.removeEventListener('visibilitychange', tick);
+      window.clearTimeout(timer);
+    };
   }, [startedAt]);
 
   return (
@@ -33,7 +43,7 @@ export function PipLayer({ message, micOn, startedAt }: PipLayerProps) {
         <Icon name={micOn ? 'mic' : 'mic-off'} size={14} />
       </span>
       <span className="hw-pipline-text">{message}</span>
-      <span className="hw-pipline-time">{formatPipUptime(uptime)}</span>
+      <span className="hw-pipline-time">{uptime}</span>
     </div>
   );
 }

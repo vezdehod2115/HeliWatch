@@ -63,7 +63,7 @@ function load({ video = clip(), search = false, href = 'https://m.youtube.com/wa
     clearTimeout,
   });
   runInNewContext(`${pipSource}\n${qualitySource}\n${hookSource}`, {
-    document, window, location, Date, setInterval, setTimeout, clearTimeout,
+    document, window, location, Date, setInterval, clearInterval, setTimeout, clearTimeout,
   });
   const hook = window.__heliwatch;
   if (!search) hook.apply({ cmd: 'setWindow', on: true, x: 5, y: 40, w: 400, h: 230 });

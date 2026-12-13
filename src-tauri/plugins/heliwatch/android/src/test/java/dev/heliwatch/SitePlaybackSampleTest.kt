@@ -72,7 +72,7 @@ class SitePlaybackSampleTest {
   }
 
   @Test
-  fun viewportSurvivesIdentityChangesButNeverCrossesModesOrReset() {
+  fun viewportOnlyReturnsThePreviewForItsModeUntilCleared() {
     val viewport = ArtworkViewport<String>()
     viewport.update("site", "site rect")
     assertEquals("site rect", viewport.current("site"))

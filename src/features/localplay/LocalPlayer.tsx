@@ -9,6 +9,7 @@ import {
 import { Icon } from '../../app/icons';
 import { PlaybackControls, type PlaybackControlActions } from '../../app/PlaybackControls';
 import type { PlaybackView } from '../../app/playback';
+import { usePlaybackPosition, type PlaybackPosition } from '../../app/playbackPosition';
 import type { PlaybackAction, PlaybackSample } from '../../net/protocol';
 import { releaseVideoAudio } from '../../media/capture';
 import { cancelPipRecovery, handlePipPause, holdsPipPause, isPipRecovery } from '../../native/pipPlayback';
@@ -37,6 +38,7 @@ interface LocalPlayerProps {
   streaming?: boolean;
   viewers?: number;
   playbackView: PlaybackView;
+  position?: PlaybackPosition;
   playbackActions: PlaybackControlActions;
   controlsOpen: boolean;
   onToggleControls: () => void;
@@ -68,6 +70,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
       streaming = false,
       viewers = 0,
       playbackView,
+      position,
       playbackActions,
       controlsOpen,
       onToggleControls,
@@ -111,6 +114,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
     };
     const isStream = variant === 'stream';
     const controlsVisible = playbackView.found && controlsOpen;
+    const currentTime = usePlaybackPosition(position, controlsVisible, playbackView.time);
 
     const currentSample = (): PlaybackSample => {
       const video = videoRef.current;
@@ -296,6 +300,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
                   kind: 'pause',
                   t: Number.isFinite(video?.duration) ? (video?.duration ?? 0) : 0,
                 });
+                handleProgress(true);
               }}
             />
             {!playbackView.playing && !controlsVisible && (
@@ -328,7 +333,7 @@ export const LocalPlayer = forwardRef<LocalPlayerHandle, LocalPlayerProps>(
               </button>
             </div>
             {controlsVisible && (
-              <PlaybackControls {...playbackView} actions={playbackActions} onToggleControls={onToggleControls}
+              <PlaybackControls {...playbackView} time={currentTime} actions={playbackActions} onToggleControls={onToggleControls}
                 qualityNote="Определяется выбранным файлом">
                   <button
                     type="button"

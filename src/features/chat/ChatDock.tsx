@@ -1,4 +1,8 @@
+import { memo, useMemo } from 'react';
+import { useStore, type StoreApi } from 'zustand';
 import { Icon } from '../../app/icons';
+import { isVoiceSupported } from '../../media/voice';
+import { isRelayVoiceSupported } from '../../media/relayVoice';
 
 export interface VoiceView {
   supported: boolean;
@@ -17,6 +21,22 @@ interface ChatDockProps {
   voice: VoiceView;
   onToggleMic: () => void;
 }
+
+export const RoomVoiceDock = memo(function RoomVoiceDock({
+  level, active, muted, busy, relayRoom, canStart, speaking, onToggleMic, meterVisible,
+}: Omit<ChatDockProps, 'voice'> & Pick<VoiceView, 'active' | 'muted' | 'busy' | 'canStart'> & {
+  relayRoom: boolean;
+  speaking: Record<string, string>;
+  level: Pick<StoreApi<number>, 'getState' | 'getInitialState' | 'subscribe'>;
+  meterVisible: boolean;
+}) {
+  const micOn = meterVisible && active && !muted;
+  const meter = useStore(level, (value) => micOn ? Math.max(0.06, value) : 0.06);
+  const relaySupported = useMemo(() => !relayRoom || isRelayVoiceSupported(), [relayRoom]);
+  const unavailableReason = relaySupported ? undefined : 'Голос через реле недоступен в этой версии Android WebView';
+  return <ChatDock voice={{ active, muted, busy, canStart, supported: relaySupported && isVoiceSupported(),
+    unavailableReason, level: meter, speaking: Object.values(speaking) }} onToggleMic={onToggleMic} />;
+});
 
 /** Однострочное состояние голоса и кнопка микрофона под чатом. */
 export function ChatDock({ voice, onToggleMic }: ChatDockProps) {

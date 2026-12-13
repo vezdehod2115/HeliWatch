@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Icon } from '../../app/icons';
-import { useChatStore, type TypingPeer } from '../../stores/chat';
+import { useChatStore } from '../../stores/chat';
 import { Avatar } from '../profile/Avatar';
 import { subscribeFullscreenChat, type FullscreenChatPreview } from './fullscreenChat';
 import { useRoomChatAvatarResolver } from './roomChatAvatars';
 import './fullscreenChat.css';
-
-const EMPTY_TYPING: Record<string, TypingPeer> = {};
 
 /** Пассивный слой: не добавляет целей фокуса или нативных зон касания. */
 export function FullscreenChatNotice({
@@ -18,13 +17,12 @@ export function FullscreenChatNotice({
 }) {
   const [preview, setPreview] = useState<FullscreenChatPreview | null>(null);
   const avatarFor = useRoomChatAvatarResolver();
-  const typing = useChatStore((state) => state.roomCode === roomCode ? state.typing : EMPTY_TYPING);
+  const names = useChatStore(useShallow((state) => state.roomCode === roomCode
+    ? Object.entries(state.typing).filter(([userId]) => userId !== selfUserId).map(([, peer]) => peer.name)
+    : []));
 
   useEffect(() => subscribeFullscreenChat(roomCode, selfUserId, setPreview), [roomCode, selfUserId]);
 
-  const names = Object.entries(typing)
-    .filter(([userId]) => userId !== selfUserId)
-    .map(([, peer]) => peer.name);
   const typingLine = names.length === 1 ? `${names[0]} печатает…` : `Печатают: ${names.join(', ')}`;
 
   return (

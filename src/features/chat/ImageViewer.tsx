@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type TouchEvent, type MouseEvent, type WheelEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type TouchEvent, type MouseEvent, type WheelEvent } from 'react';
 import { Icon } from '../../app/icons';
+import { retainChatImage } from '../../stores/chat';
 import { clampImageTransform, INITIAL_IMAGE_TRANSFORM, zoomImageFrom, type ImagePoint, type ImageTransform } from './imageZoom';
 
 interface ImageViewerProps {
@@ -22,6 +23,8 @@ export function ImageViewer({ url, onClose }: ImageViewerProps) {
   const lastTap = useRef<{ at: number; point: ImagePoint } | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => retainChatImage(url), [url]);
 
   const apply = (value: ImageTransform): void => {
     const image = imageRef.current, viewer = viewerRef.current;

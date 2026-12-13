@@ -15,9 +15,10 @@ function FloatingReactionItem({
   onDone: (key: string) => void;
 }) {
   useEffect(() => {
-    const timer = window.setTimeout(() => onDone(reaction.key), REACTION_FLOAT_MS);
+    const remaining = Math.max(0, reaction.at + REACTION_FLOAT_MS - Date.now());
+    const timer = window.setTimeout(() => onDone(reaction.key), remaining);
     return () => window.clearTimeout(timer);
-  }, [reaction.key, onDone]);
+  }, [reaction.at, reaction.key, onDone]);
 
   return (
     <span
@@ -39,14 +40,16 @@ function FloatingReactionItem({
 
 /** Всплывающие реакции поверх видео: тап по эмодзи виден всем в комнате. */
 export function FloatingReactions({ reactions, onDone }: FloatingReactionsProps) {
-  if (reactions.length === 0) {
+  const now = Date.now();
+  const visible = reactions.filter((reaction) => reaction.at + REACTION_FLOAT_MS > now);
+  if (visible.length === 0) {
     return null;
   }
   return (
     // Без data-hw-region: слой декоративный, иначе он на 2.6 с перекрывал бы
     // тапы по сайту под видео.
     <div className="hw-floating-layer">
-      {reactions.map((reaction) => (
+      {visible.map((reaction) => (
         <FloatingReactionItem key={reaction.key} reaction={reaction} onDone={onDone} />
       ))}
     </div>

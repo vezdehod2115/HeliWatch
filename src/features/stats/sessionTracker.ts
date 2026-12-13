@@ -36,6 +36,7 @@ export class SessionTracker {
   private readonly seen = new Set<string>();
   private peers: SessionPeer[] = [];
   private started = false;
+  private starting: Promise<void> | null = null;
   private lastTick = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -51,20 +52,27 @@ export class SessionTracker {
 
   /** Открыть сессию; безопасно вызывать повторно — второй раз ничего не делает. */
   async start(hostUserId: string | null, peers: SessionPeer[]): Promise<void> {
-    if (this.started) {
+    if (this.started || this.starting) {
       return;
     }
     this.started = true;
     this.lastTick = this.now();
-    await openSession({
+    this.starting = openSession({
       id: this.id,
       roomCode: this.options.code,
       mode: this.options.mode,
       startedAt: this.lastTick,
       peers,
       hostUserId,
-    });
-    await this.applyPeers(peers);
+    }).then(() => this.applyPeers(peers));
+    try {
+      await this.starting;
+    } finally {
+      this.starting = null;
+    }
+    if (!this.started) {
+      return;
+    }
     this.timer = setInterval(() => {
       void this.tick();
     }, STATS_TICK_MS);
@@ -142,10 +150,16 @@ export class SessionTracker {
     }
     const now = this.now();
     const elapsed = Math.max(0, Math.round((now - this.lastTick) / 1000));
-    if (elapsed > 0 && this.peers.length > 0) {
-      const playing = this.options.isPlaying();
-      const micOn = this.options.isMicOn();
-      for (const peer of this.peers) {
+    const peers = this.peers;
+    const recordTime = elapsed > 0 && peers.length > 0;
+    const playing = recordTime && this.options.isPlaying();
+    const micOn = recordTime && this.options.isMicOn();
+    // Дожидаемся открытия и первой записи встреч перед финальной записью.
+    if (this.starting) {
+      await this.starting.catch(() => undefined);
+    }
+    if (recordTime) {
+      for (const peer of peers) {
         await addPeerTime({
           peerUserId: peer.userId,
           at: now,

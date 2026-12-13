@@ -12,7 +12,6 @@ import { PageHeader } from '../../app/PageHeader';
 import { Icon } from '../../app/icons';
 import { RangeInput } from '../../app/RangeInput';
 import { clearMediaCache, mediaCacheSize } from '../../db/repo/media';
-import { backupFileName, exportBackup, importBackup } from '../../db/backup';
 import { useSettingsStore } from '../../stores/settings';
 import { AppUpdateCard } from './AppUpdateCard';
 
@@ -65,6 +64,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
     setBusy('export');
     setMessage(null);
     try {
+      const { backupFileName, exportBackup } = await import('../../db/backup');
       const result = await exportBackup({ includeIdentity });
       if (result.ok) {
         setMessage(
@@ -76,6 +76,8 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
       } else if (!result.cancelled) {
         setMessage(result.error ?? 'Не удалось сохранить бэкап');
       }
+    } catch {
+      setMessage('Не удалось сохранить бэкап. Повторите попытку.');
     } finally {
       setBusy(null);
     }
@@ -85,6 +87,7 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
     setBusy(`import-${mode}`);
     setMessage(null);
     try {
+      const { importBackup } = await import('../../db/backup');
       const result = await importBackup(mode);
       if (result.ok) {
         const stats = result.stats;
@@ -98,6 +101,8 @@ export function SettingsScreen({ onBack, onOpenAbout, notify }: SettingsScreenPr
       } else if (!result.cancelled) {
         setMessage(result.error ?? 'Не удалось прочитать бэкап');
       }
+    } catch {
+      setMessage('Не удалось импортировать бэкап. Повторите попытку.');
     } finally {
       setBusy(null);
       setReplaceStep(false);

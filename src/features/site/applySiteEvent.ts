@@ -13,6 +13,17 @@ const str = (value: unknown, fallback = ''): string =>
 const bool = (value: unknown, fallback = false): boolean =>
   typeof value === 'boolean' ? value : fallback;
 
+export function sameVideoMetadata(a: VideoInfo, b: VideoInfo): boolean {
+  return a.found === b.found && a.count === b.count && a.playing === b.playing &&
+    a.duration === b.duration && a.rate === b.rate && a.muted === b.muted &&
+    a.width === b.width && a.height === b.height && a.src === b.src && a.startable === b.startable;
+}
+
+function withVideo(state: SiteStatus, video: VideoInfo): SiteStatus {
+  return video.time === state.video.time && sameVideoMetadata(state.video, video)
+    ? state : { ...state, video };
+}
+
 const clampTime = (time: number, duration: number): number => {
   if (time < 0) {
     return 0;
@@ -57,7 +68,7 @@ function applyPageEvent(
         src: str(data.src, state.video.src),
         startable: bool(data.startable),
       };
-      return { ...state, video };
+      return withVideo(state, video);
     }
     case 'note':
       return {
@@ -88,21 +99,18 @@ function applyPageEvent(
       if (event.startsWith('remote-') && 'time' in data) {
         const count = num(data.count, state.video.count);
         const duration = num(data.duration, state.video.duration);
-        return {
-          ...state,
-          video: {
-            found: count > 0,
-            count,
-            playing: bool(data.playing, state.video.playing),
-            time: clampTime(num(data.time, state.video.time), duration),
-            duration,
-            rate: num(data.rate, state.video.rate),
-            muted: bool(data.muted, state.video.muted),
-            width: num(data.width, state.video.width),
-            height: num(data.height, state.video.height),
-            src: str(data.src, state.video.src),
-          },
-        };
+        return withVideo(state, {
+          found: count > 0,
+          count,
+          playing: bool(data.playing, state.video.playing),
+          time: clampTime(num(data.time, state.video.time), duration),
+          duration,
+          rate: num(data.rate, state.video.rate),
+          muted: bool(data.muted, state.video.muted),
+          width: num(data.width, state.video.width),
+          height: num(data.height, state.video.height),
+          src: str(data.src, state.video.src),
+        });
       }
       return state;
     }

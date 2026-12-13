@@ -1086,9 +1086,15 @@ object HeliWatchBridge {
     if (modeChanged && mode == "site") SitePlaybackSample.clear(SystemClock.elapsedRealtime())
     if (reactPlayback) {
       val key = state.getString("mediaKey", null)
-      artworkSource = key?.takeIf { it.isNotBlank() && SessionState.hasMedia }?.let { "$mode:$it" }
+      val source = key?.takeIf { it.isNotBlank() && SessionState.hasMedia }?.let { "$mode:$it" }
+      // React preview readiness belongs to the previous source until the next regions update.
+      if (source != artworkSource) artworkViewport.reset()
+      artworkSource = source
     }
-    SessionState.roomId?.let { SessionArtwork.onMediaIdentity(it, artworkSource) }
+    SessionState.roomId?.let {
+      SessionArtwork.onMediaIdentity(it, artworkSource)
+      if (reactPlayback) SessionArtwork.onPlayback(it, SessionState.playback, frameReady = true)
+    }
     refreshArtwork()
     if (modeChanged && mode == "site") sampleSitePlayback()
   }
@@ -1301,7 +1307,11 @@ object HeliWatchBridge {
       SitePlaybackSample.from(message)?.let { sample ->
         sample.apply(SystemClock.elapsedRealtime())
         artworkSource = if (sample.found) "site:${siteRef?.url.orEmpty()}|${sample.source}" else null
-        SessionState.roomId?.let { SessionArtwork.onMediaIdentity(it, artworkSource) }
+        SessionState.roomId?.let {
+          SessionArtwork.onMediaIdentity(it, artworkSource)
+          // The HTML player can report dimensions and position before it has a frame to show.
+          SessionArtwork.onPlayback(it, SessionState.playback, frameReady = message.optInt("readyState", 2) >= 2)
+        }
         refreshArtwork()
         syncSitePlayback()
       }

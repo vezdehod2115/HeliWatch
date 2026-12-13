@@ -169,7 +169,7 @@ export interface SessionPayload {
   pipEnabled: boolean;
 }
 
-function toMs(seconds: number | undefined): number {
+export function sessionTimeMs(seconds: number | undefined): number {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
     return 0;
   }
@@ -178,8 +178,8 @@ function toMs(seconds: number | undefined): number {
 
 export function sessionPayload(input: SessionPayloadInput): SessionPayload {
   const { hasMedia } = input;
-  const durationMs = hasMedia ? toMs(input.duration) : 0;
-  const positionMs = hasMedia ? toMs(input.position) : 0;
+  const durationMs = hasMedia ? sessionTimeMs(input.duration) : 0;
+  const positionMs = hasMedia ? sessionTimeMs(input.position) : 0;
   const rate = input.playbackRate ?? 1;
   const canControl = hasMedia && input.canControl !== false;
   const dimension = (value = 0): number => Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
@@ -212,10 +212,13 @@ export function sessionPayload(input: SessionPayloadInput): SessionPayload {
  * системный плеер сам экстраполирует время, а при паузе/перемотке позиция важна
  * точно, поэтому пауза сравнивает миллисекунды как есть.
  */
-export function sessionSignature(payload: SessionPayload): string {
-  const position = payload.playing
+export function sessionPositionKey(payload: Pick<SessionPayload, 'playing' | 'positionMs'>): number {
+  return payload.playing
     ? Math.floor(payload.positionMs / 2000)
     : payload.positionMs;
+}
+
+export function sessionSignature(payload: SessionPayload): string {
   return [
     payload.code,
     payload.title,
@@ -227,7 +230,7 @@ export function sessionSignature(payload: SessionPayload): string {
     payload.message,
     payload.videoWidth,
     payload.videoHeight,
-    position,
+    sessionPositionKey(payload),
     payload.durationMs,
     payload.playbackRate,
     payload.hasMedia,

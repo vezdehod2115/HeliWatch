@@ -20,6 +20,8 @@
     var preferredFrame = null;
     var playbackDocument = null;
     var qualityProbe = null;
+    var timer = null;
+    var frameBackground = false;
 
     function probeQuality(child) {
       if (!qualityProbe || qualityProbe.href !== location.href || !child || !current(child) ||
@@ -121,6 +123,12 @@
       Object.keys(settings).forEach(function (key) { command(child, settings[key]); });
     }
 
+    function syncFrameBackground(child) {
+      if (child.frameBackground === frameBackground) return;
+      child.frameBackground = frameBackground;
+      command(child, { frameBackground: frameBackground });
+    }
+
     function activate(child) {
       if ((child && child.video && child.video.found) || !child) {
         if (activeLossTimer !== null) { clearTimeout(activeLossTimer); activeLossTimer = null; }
@@ -175,19 +183,25 @@
       if (nested && event.source === window.parent) {
         if (data.target !== id || !data.command || !window.__heliwatch) return;
         var cmd = data.command;
-        if (cmd.method) {
+        if (typeof cmd.frameBackground === 'boolean') {
+          options.setFrameBackground(cmd.frameBackground);
+        } else if (cmd.method) {
           var method = window.__heliwatch[cmd.method];
           if (typeof method === 'function') method.apply(null, cmd.args || []);
         } else window.__heliwatch.apply(cmd);
         return;
       }
-      var frames = document.querySelectorAll('iframe');
-      var frame = null;
-      for (var i = 0; i < frames.length; i += 1) {
-        if (frames[i].contentWindow === event.source && frames[i].isConnected) { frame = frames[i]; break; }
+      if (!data.event) return;
+      var child = children.find(function (item) { return item.source === event.source && current(item); });
+      var frame = child && child.frame;
+      if (!frame) {
+        var frames = document.querySelectorAll('iframe');
+        for (var i = 0; i < frames.length; i += 1) {
+          if (frames[i].contentWindow === event.source && frames[i].isConnected) { frame = frames[i]; break; }
+        }
+        if (!frame) return;
+        child = children.find(function (item) { return item.frame === frame; });
       }
-      if (!frame || !data.event) return;
-      var child = children.find(function (item) { return item.frame === frame; });
       if (!child || child.id !== packet.id || child.src !== frame.src) {
         if (child) {
           children.splice(children.indexOf(child), 1);
@@ -198,8 +212,9 @@
         children.push(child);
       }
       child.at = Date.now();
+      syncFrameBackground(child);
+      scheduleTick();
       adoptChild(child);
-      restore();
       var payload = data.event;
       if ((payload.t === 'hook-ready' || payload.t === 'selection') && typeof payload.href === 'string') {
         var discovered = typeof child.href !== 'string';
@@ -250,32 +265,51 @@
       }
     });
 
-    // A main-document load callback does not run for newly added or navigated frames.
-    // Periodic samples also let a parent installed later discover an already playing video.
-    setInterval(function () {
-      restore();
+    // Periodic samples let a parent installed later discover an already playing video.
+    function tick() {
+      timer = null;
+      if (preferred && preferred.length) restore();
       if (active && !current(active)) {
         loseActive();
       }
+      var hadChildren = children.length > 0;
+      children = children.filter(current);
       if (pending && Date.now() > pending.until) pending = null;
-      if (nested && window.__heliwatch) {
+      if (hadChildren && !nested) options.refresh();
+      if (nested) {
         options.refresh(true);
-        window.__heliwatch.samplePlayback();
-      } else options.refresh();
-    }, 1000);
+        // An intermediate document relays the leaf's samples through the normal route.
+        if (!active && options.hasVideo()) options.heartbeat();
+      }
+      scheduleTick();
+    }
+
+    function scheduleTick() {
+      if (timer === null && (nested && options.hasVideo() || children.length || preferred && preferred.length)) {
+        timer = setTimeout(tick, 1000);
+      }
+    }
+    scheduleTick();
 
     return {
+      setFrameBackground: function (on) {
+        frameBackground = on;
+        // Keep the palette policy with the frame tree when the active player changes.
+        children.filter(current).forEach(syncFrameBackground);
+      },
       adopt: function (document, player) {
         options.search = false;
         playbackDocument = document;
         preferred = playerPath(player);
         children.forEach(adoptChild);
         restore();
+        scheduleTick();
       },
       count: function () { return active && current(active) && active.video ? active.video.count || 0 : 0; },
       ownsLocal: function () { return !(preferred && preferred.length); },
       post: function (payload) {
         if (payload.t === 'video') {
+          if (nested) scheduleTick();
           if (preferred && preferred.length) return;
           if (payload.found && options.localPlayable() && active) activate(null);
           if (active) return;
@@ -308,6 +342,7 @@
         preferred = playerPath(player);
         children.forEach(function (child) { child.preference = null; });
         restore();
+        scheduleTick();
         options.render();
         return true;
       },

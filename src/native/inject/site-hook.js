@@ -22,13 +22,25 @@
   var REMOTE_GUARD_MS = 800;
   var TIME_UPDATE_MS = 1000;
   var SELECTION_SCAN_MS = 120;
+  var RECONCILE_MS = 1500;
+  var SHADOW_FALLBACK_MS = 2500;
+  var SHADOW_RECHECK_MS = 10000;
+  var AGE_CHECK_MS = 10000;
+  var AGE_GATE_SELECTOR = 'ytd-consent-bump-v2-lightbox, ytd-player-error-message-renderer, ' +
+    'tp-yt-paper-dialog, [class*="age-gate"], [id*="age-gate"], ' +
+    '[class*="age-verification"], [class*="agecheck"]';
   var FRAME_REPAIR_MS = 32;
   var FRAME_PROPERTIES = ['--hw-vx', '--hw-vy', '--hw-vw', '--hw-vh', '--hw-vr'];
   var MIN_SELECTION_AREA = 0.16;
   var lastHref = location.href;
   var searchResultStyle = null;
   var mediaRoots = [document];
-  var mediaRootsAt = -Infinity;
+  var videos = null;
+  var shadowHooked = false;
+  var scanTimer = null;
+  var reconcileTimer = null;
+  var shadowFallbackAt = 0;
+  var searchLinksDirty = true;
   var shadowFrameStyles = [];
 
   function composedParent(node) {
@@ -37,36 +49,72 @@
     return root && root.host || null;
   }
 
-  function discoverMediaRoots() {
-    if (now() - mediaRootsAt < SELECTION_SCAN_MS) return;
-    mediaRootsAt = now();
-    var roots = [document];
-    for (var i = 0; i < roots.length; i += 1) {
-      var nodes = roots[i].querySelectorAll('*');
-      for (var j = 0; j < nodes.length; j += 1) {
-        if (nodes[j].shadowRoot) roots.push(nodes[j].shadowRoot);
-      }
-    }
-    var changed = roots.length !== mediaRoots.length || roots.some(function (root, index) {
-      return mediaRoots[index] !== root;
-    });
-    mediaRoots = roots;
-    if (changed && state.observer) {
-      // Drop detached roots too: an observer otherwise retains old SPA players.
-      state.observer.disconnect();
-      roots.forEach(function (root) {
-        state.observer.observe(root === document ? document.documentElement : root, { childList: true, subtree: true });
-      });
-    }
-  }
-
   function queryMedia(selector) {
-    discoverMediaRoots();
     var result = [];
     mediaRoots.forEach(function (root) {
       result = result.concat(Array.prototype.slice.call(root.querySelectorAll(selector)));
     });
     return result;
+  }
+
+  function knownVideos() {
+    if (!videos) videos = queryMedia('video');
+    return videos;
+  }
+
+  function watchShadow(root) {
+    if (mediaRoots.indexOf(root) !== -1) return false;
+    mediaRoots.push(root);
+    videos = null;
+    if (state.observer) state.observer.observe(root, { childList: true, subtree: true });
+    shadowMediaListeners(root, true);
+    discoverShadows(root);
+    return true;
+  }
+
+  function inspectMediaNode(node) {
+    var shadow = node.shadowRoot;
+    return !!(shadow && watchShadow(shadow)) || node.tagName === 'VIDEO' || node.tagName === 'AUDIO';
+  }
+
+  function discoverShadows(root) {
+    var media = inspectMediaNode(root);
+    if (root.childElementCount === 0) return media;
+    var nodes = root.querySelectorAll('*');
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (inspectMediaNode(nodes[i])) media = true;
+    }
+    return media;
+  }
+
+  function pruneShadows() {
+    var kept = mediaRoots.filter(function (root) {
+      if (!root.host || (root.host.isConnected !== false && (!root.host.ownerDocument || root.host.ownerDocument === document))) return true;
+      shadowMediaListeners(root, false);
+      return false;
+    });
+    if (kept.length === mediaRoots.length) return false;
+    mediaRoots = kept;
+    videos = null;
+    if (state.observer) {
+      state.observer.disconnect();
+      observeMediaRoots();
+    }
+    return true;
+  }
+
+  function installShadowHook() {
+    try {
+      var prototype = window.Element && window.Element.prototype;
+      if (!prototype || typeof prototype.attachShadow !== 'function') return;
+      var attachShadow = prototype.attachShadow;
+      prototype.attachShadow = function () {
+        var root = attachShadow.apply(this, arguments);
+        if (this.isConnected && this.shadowRoot === root && state.observer && watchShadow(root)) queueScan();
+        return root;
+      };
+      shadowHooked = true;
+    } catch (_) { /* The periodic discovery path also handles unsupported WebViews. */ }
   }
   /* Динамический акцент (§2.5): кадр 16×16 раз в ~1.3 с. */
   var FRAME_SIZE = 16;
@@ -112,6 +160,10 @@
     frameAncestors: [],
     observer: null,
     frameCanvas: null,
+    frameTimer: null,
+    frameBackground: false,
+    frameSource: null,
+    frameContext: null,
     frameRgb: null,
     frameColors: null,
     frameTainted: false,
@@ -119,6 +171,7 @@
     ageGate: true,
     ageGateSeen: null,
     ageGateAt: 0,
+    ageCheckAt: -Infinity,
     browsing: searchPage,
     selection: null,
     selectionTimer: null,
@@ -133,7 +186,12 @@
       return state.video && state.video.readyState >= 1 && videoArea(state.video) > 0 &&
         window.getComputedStyle(state.video).visibility !== 'hidden';
     },
-    refresh: function (force) { refreshSelection(!!force); }, render: renderFrame,
+    refresh: function (force) {
+      if (!isPageHidden()) refreshSelection(!!force && !!(state.selection && state.selection.video));
+    }, render: renderFrame,
+    setFrameBackground: setFrameBackground,
+    hasVideo: function () { return !!state.video; },
+    heartbeat: function () { emitVideo('sample'); },
   });
 
   function qualityScope() {
@@ -168,7 +226,7 @@
 
   function countVideos() {
     try {
-      return queryMedia('video').length;
+      return knownVideos().length;
     } catch (error) {
       return 0;
     }
@@ -189,7 +247,7 @@
     }
     var videos;
     try {
-      videos = queryMedia('video');
+      videos = knownVideos();
     } catch (error) {
       return null;
     }
@@ -237,8 +295,9 @@
   }
 
   function videoSource(video) {
+    if (video.currentSrc || video.src) return String(video.currentSrc || video.src);
     var source = video.querySelector && video.querySelector('source[src]');
-    return String(video.currentSrc || video.src || (source && source.src) || '');
+    return String((source && source.src) || '');
   }
 
   // Allplay prepares its HLS source in play(). Calling the bare media element
@@ -304,7 +363,7 @@
     if (state.pipMode || state.frame || !isVideoPage()) {
       return null;
     }
-    var videos = queryMedia('video');
+    var videos = knownVideos();
     var best = null;
     var bestArea = 0;
     for (var i = 0; i < videos.length; i += 1) {
@@ -364,7 +423,7 @@
   }
 
   function queueSelectionScan() {
-    if (!state.browsing || state.pipMode || state.frame || state.selectionTimer !== null) {
+    if (!state.browsing || isPageHidden() || state.pipMode || state.frame || state.selectionTimer !== null) {
       return;
     }
     state.selectionTimer = setTimeout(function () {
@@ -411,6 +470,7 @@
 
   function snapshot(extra) {
     var video = state.video;
+    var src = video ? videoSource(video) : '';
     var payload = {
       t: 'video',
       count: countVideos(),
@@ -422,8 +482,8 @@
       muted: video ? !!video.muted : false,
       width: video && video.videoWidth ? video.videoWidth : 0,
       height: video && video.videoHeight ? video.videoHeight : 0,
-      src: video ? videoSource(video).slice(0, 2048) : '',
-      startable: !!(video && (videoSource(video) || playbackOwner(video))),
+      src: src.slice(0, 2048),
+      startable: !!(video && (src || playbackOwner(video))),
       readyState: video ? video.readyState : 0,
       networkState: video ? video.networkState || 0 : 0,
       error: video && video.error ? video.error.code : 0,
@@ -448,7 +508,12 @@
 
   function onMediaEvent(event) {
     var type = event && event.type ? event.type : 'update';
-    if (type === 'loadedmetadata' || type === 'emptied' || type === 'resize') queueSelectionScan();
+    if (type === 'play' || type === 'playing' || type === 'loadedmetadata' || type === 'seeked' ||
+      type === 'emptied' || type === 'pause' || type === 'ended' || type === 'canplay') {
+      if (type === 'emptied' && state.frameSource) state.frameSource.src = null;
+      scheduleFrame();
+    }
+    if (type === 'error' && now() - state.ageCheckAt >= SELECTION_SCAN_MS) checkAgeGate();
     if ((state.frame || state.pipMode) && state.video &&
       (type === 'playing' || type === 'loadedmetadata' ||
         (type === 'volumechange' && (state.video.muted || (state.volume > 0 && state.video.volume === 0))))) {
@@ -475,6 +540,7 @@
         return;
       }
       state.lastTimePost = stamp;
+      scheduleFrame();
     }
     if (type === 'play' && pipPlayback && pipPlayback.isRecovering(state.video)) return;
     if (type === 'pause') {
@@ -512,6 +578,7 @@
     }
     detachVideo();
     state.video = video;
+    scheduleFrame();
     if (state.frame || state.pipMode) renderFrame();
     if (!video) {
       emitVideo('lost');
@@ -526,7 +593,10 @@
 
   function scan() {
     reportNavigation();
-    repairSearchLinks();
+    if (searchLinksDirty && !isPageHidden()) {
+      searchLinksDirty = false;
+      repairSearchLinks();
+    }
     if (frameRouter && !frameRouter.ownsLocal()) {
       var media = queryMedia('video,audio');
       for (var i = 0; i < media.length; i += 1) {
@@ -537,6 +607,14 @@
     queueSelectionScan();
   }
 
+  function queueScan() {
+    if (scanTimer !== null || isPageHidden() || state.pipMode) return;
+    scanTimer = setTimeout(function () {
+      scanTimer = null;
+      scan();
+    }, SELECTION_SCAN_MS);
+  }
+
   /** Google uses multiline inline links: the gap between their lines is not clickable.
    * Give result headings one continuous hit area, preserving href, handlers and history.
    */
@@ -544,8 +622,7 @@
     if (!searchPage || (window.top && window !== window.top)) return;
     var root = document.documentElement;
     if (!root) return;
-    var results = /(^|\.)google\.(com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/i.test(location.hostname) &&
-      location.pathname === '/search';
+    var results = isGoogleSearch();
     if (results) root.classList.add('hw-search-results');
     else root.classList.remove('hw-search-results');
     if (!results) return;
@@ -569,7 +646,10 @@
       lastHref = location.href;
       state.confirmed = null;
       state.selection = null;
+      searchLinksDirty = true;
+      state.ageCheckAt = -Infinity;
       reportPage();
+      checkAgeGate();
     }
   }
 
@@ -693,8 +773,7 @@
     if (!damaged) return;
     state.frameRepair = setTimeout(function () {
       state.frameRepair = null;
-      // PiP suspends the document-wide media observer; a detached active video still needs a scan.
-      if (state.video && !state.video.isConnected) scan();
+      if (state.video && !state.video.isConnected) rescan();
       renderFrame();
     }, FRAME_REPAIR_MS);
   }
@@ -724,6 +803,10 @@
 
   var pipWindowDimensions = null;
   var pageHidden = false;
+
+  function isPageHidden() {
+    return pageHidden || document.hidden;
+  }
 
   function restorePipWindowDimensions() {
     var saved = pipWindowDimensions;
@@ -863,15 +946,8 @@
     try {
       if (frameRouter) frameRouter.apply({ cmd: 'setPip', on: !!on });
       state.pipMode = !!on;
-      // В маленьком окне не крутим тяжёлые наблюдатели за DOM.
-      if (on) {
-        if (state.observer) {
-          state.observer.disconnect();
-          state.observer = null;
-        }
-      } else {
-        startObserver();
-      }
+      syncObservers();
+      scheduleFrame();
       renderFrame();
       if (on && state.video) ensureSound(state.video);
       refreshSelection(false);
@@ -884,6 +960,7 @@
   /** Видео-окно комнаты: прямоугольник в CSS-пикселях страницы. */
   function setWindowMode(on, cmd) {
     try {
+      var wasFramed = !!state.frame;
       if (!on) {
         state.frame = null;
       } else {
@@ -898,6 +975,7 @@
           dpr: Number(cmd.dpr) || window.devicePixelRatio || 1, fullscreen: cmd.fullscreen === true };
       }
       if (frameRouter) frameRouter.apply(cmd);
+      if (wasFramed !== on && isPageHidden()) syncObservers();
       renderFrame();
       // В окне комнаты звук не должен остаться выключенным страницей.
       if (on && (!frameRouter || frameRouter.ownsLocal())) {
@@ -978,22 +1056,46 @@
     );
   }
 
+  function scheduleFrame() {
+    if (frameSamplingSuspended()) {
+      clearTimeout(state.frameTimer);
+      state.frameTimer = null;
+      return;
+    }
+    var video = state.video;
+    var source = video && (video.srcObject || videoSource(video));
+    if ((!video && state.frameSource) || (video && (!state.frameSource ||
+      state.frameSource.video !== video || state.frameSource.src !== source))) {
+      postNoFrame();
+      state.frameSource = video && { video: video, src: source };
+      state.frameCanvas = state.frameContext = state.frameRgb = state.frameColors = null;
+      state.frameTainted = false;
+    }
+    var paused = video && video.paused;
+    var canSample = video && video.isConnected && video.videoWidth && video.readyState >= 2 && !video.ended && !state.frameTainted &&
+      (!paused || state.frameSource.time !== video.currentTime);
+    if (!canSample) {
+      clearTimeout(state.frameTimer);
+      state.frameTimer = null;
+    } else if (state.frameTimer === null) {
+      state.frameTimer = setTimeout(sampleFrame, FRAME_INTERVAL_MS);
+    }
+  }
+
   function sampleFrame() {
-    // Поиск не задаёт палитру комнаты; в PiP тоже экономим CPU и батарею.
-    if (searchPage || state.pipMode || document.hidden || (frameRouter && !frameRouter.ownsLocal())) {
-      return;
-    }
-    var video = state.video || pickVideo();
-    if (!video || !video.videoWidth) {
-      return;
-    }
+    state.frameTimer = null;
+    var video = state.video;
+    if (frameSamplingSuspended() || !video || !video.isConnected ||
+      !video.videoWidth || video.ended || video.readyState < 2) return;
+    state.frameSource.time = video.currentTime;
     try {
       if (!state.frameCanvas) {
         state.frameCanvas = document.createElement('canvas');
         state.frameCanvas.width = FRAME_SIZE;
         state.frameCanvas.height = FRAME_SIZE;
+        state.frameContext = state.frameCanvas.getContext('2d', { willReadFrequently: true });
       }
-      var context = state.frameCanvas.getContext('2d', { willReadFrequently: true });
+      var context = state.frameContext;
       if (!context) {
         return;
       }
@@ -1008,6 +1110,7 @@
           Math.abs(color.g - previous.g) > FRAME_DELTA || Math.abs(color.b - previous.b) > FRAME_DELTA);
       });
       if (!frameChanged(rgb) && !changed && now() - state.frameAt < 2500) {
+        scheduleFrame();
         return;
       }
       state.frameRgb = rgb;
@@ -1023,12 +1126,26 @@
     } catch (error) {
       // Чужое видео на canvas: getImageData бросает SecurityError. Сообщаем один
       // раз — Android сможет использовать существующее превью кадра.
-      if (!state.frameTainted) {
+      if (error && error.name === 'SecurityError') {
         state.frameTainted = true;
         state.frameRgb = null;
+        state.frameColors = null;
         post({ t: 'frame', rgb: null, tainted: true, w: 0, h: 0 });
       }
     }
+    scheduleFrame();
+  }
+
+  function frameSamplingSuspended() {
+    // PlaybackWebView can report a visible document while the Activity is paused.
+    return searchPage || state.pipMode || state.frameBackground || isPageHidden();
+  }
+
+  function setFrameBackground(on) {
+    if (state.frameBackground === on) return;
+    state.frameBackground = on;
+    if (frameRouter) frameRouter.setFrameBackground(on);
+    scheduleFrame();
   }
 
   function postNoFrame() {
@@ -1050,18 +1167,16 @@
    * возраст. Пользователь сам решает — войти в аккаунт в окне сайта или открыть
    * видео в браузере. Флаг выключается командой setAgeGate из настроек.
    */
-  function detectAgeGate() {
-    if (!state.ageGate || state.pipMode) {
+  function checkAgeGate() {
+    if (!state.ageGate || state.pipMode || isPageHidden() || searchPage ||
+      (window.parent && window.parent !== window)) {
       return;
     }
+    state.ageCheckAt = now();
     var detected = false;
     var hint = '';
     try {
-      var selectors =
-        'ytd-consent-bump-v2-lightbox, ytd-player-error-message-renderer, ' +
-        'tp-yt-paper-dialog, [class*="age-gate"], [id*="age-gate"], ' +
-        '[class*="age-verification"], [class*="agecheck"]';
-      var nodes = document.querySelectorAll(selectors);
+      var nodes = document.querySelectorAll(AGE_GATE_SELECTOR);
       for (var i = 0; i < nodes.length && i < 8; i += 1) {
         var node = nodes[i];
         if (!node.getClientRects().length) {
@@ -1074,7 +1189,8 @@
           break;
         }
       }
-      if (!detected && /(^|\.)youtube\.com$/i.test(location.hostname)) {
+      if (!detected && (!state.video || state.video.readyState < 2 || state.video.error) &&
+        /(^|\.)youtube\.com$/i.test(location.hostname)) {
         var bodyText = String((document.body && document.body.innerText) || '').slice(0, 4000);
         if (/sign in to confirm your age|подтвердите свой возраст/i.test(bodyText)) {
           detected = true;
@@ -1100,56 +1216,149 @@
     });
   }
 
-  function startObserver() {
-    if (state.observer) {
-      return;
-    }
-    try {
-      state.observer = new MutationObserver(function () {
-        scan();
-      });
-      state.observer.observe(document.documentElement, { childList: true, subtree: true });
-      mediaRoots.slice(1).forEach(function (root) {
-        state.observer.observe(root, { childList: true, subtree: true });
-      });
-    } catch (error) {
-      state.observer = null;
-    }
+  function mutePreview(event) {
+    var media = event.target;
+    if (searchPage && media && /^(VIDEO|AUDIO)$/i.test(media.tagName) && !media.muted) media.muted = true;
   }
+
+  function mediaChanged(event) {
+    var media = event.target;
+    if (!media || !/^(VIDEO|AUDIO)$/i.test(media.tagName)) return;
+    if (event.type === 'play' && frameRouter && !frameRouter.ownsLocal()) media.pause();
+    if (event.type === 'play') mutePreview(event);
+    if (media !== state.video && media.tagName === 'VIDEO') {
+      if (videos && videos.indexOf(media) === -1) videos = null;
+      if (isPageHidden() || state.pipMode) {
+        if (!state.video || !state.video.isConnected) scan();
+      } else queueScan();
+    }
+    else queueSelectionScan();
+  }
+
+  function shadowMediaListeners(root, on) {
+    var method = on ? 'addEventListener' : 'removeEventListener';
+    ['play', 'loadedmetadata', 'emptied', 'resize'].forEach(function (type) {
+      root[method](type, mediaChanged, true);
+    });
+    root[method]('volumechange', mutePreview, true);
+  }
+
+  function isGoogleSearch() {
+    return searchPage && (!window.top || window === window.top) &&
+      /(^|\.)google\.(com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/i.test(location.hostname) &&
+      location.pathname === '/search';
+  }
+
+  function mediaMutations(records) {
+    var dirty = false;
+    var removed = false;
+    for (var i = 0; i < records.length; i += 1) {
+      var record = records[i];
+      // Look for media and open shadow roots only in newly attached branches.
+      for (var j = 0; j < record.addedNodes.length; j += 1) {
+        var node = record.addedNodes[j];
+        if (node.nodeType === 1 && node.isConnected && discoverShadows(node)) dirty = true;
+      }
+      removed = removed || record.removedNodes.length > 0;
+    }
+    if (removed) {
+      var rootsRemoved = pruneShadows();
+      dirty = dirty || rootsRemoved || !!(videos && videos.some(function (video) {
+        return !video.isConnected || video.ownerDocument && video.ownerDocument !== document;
+      }));
+    }
+    if (dirty) videos = null;
+    if (isGoogleSearch()) searchLinksDirty = true;
+    if (dirty || !videos || searchLinksDirty || location.href !== lastHref) queueScan();
+  }
+
+  function observeMediaRoots() {
+    mediaRoots.forEach(function (root) {
+      state.observer.observe(root, { childList: true, subtree: true });
+    });
+  }
+
+  function rescan() {
+    pruneShadows();
+    discoverShadows(document);
+    shadowFallbackAt = now();
+    videos = null;
+    scan();
+  }
+
+  function onNavigation() {
+    if (state.pipMode || location.href === lastHref) return;
+    if (state.observer) scan();
+    else rescan();
+  }
+
+  function reconcile() {
+    var visible = !isPageHidden() && !state.pipMode;
+    // Declarative roots and calls through a saved attachShadow can bypass the hook.
+    var fallback = visible && (!state.observer || !shadowHooked || state.browsing || !state.video);
+    var playerMissing = !state.observer && !state.video && (state.pipMode || state.frame) &&
+      (!frameRouter || frameRouter.ownsLocal());
+    var delay = state.observer && shadowHooked ? SHADOW_RECHECK_MS : SHADOW_FALLBACK_MS;
+    if ((state.video && !state.video.isConnected) || ((fallback || playerMissing) && now() - shadowFallbackAt >= delay)) {
+      rescan();
+    } else if (!state.pipMode && location.href !== lastHref) {
+      onNavigation();
+    } else if (visible && !state.frame && knownVideos().length > 1) {
+      scan();
+    } else if (visible) {
+      queueSelectionScan();
+    }
+    if (visible && now() - state.ageCheckAt >= AGE_CHECK_MS) checkAgeGate();
+  }
+
+  function syncObservers() {
+    var hidden = isPageHidden();
+    if (hidden || state.pipMode) {
+      if (state.observer) state.observer.disconnect();
+      state.observer = null;
+      clearTimeout(scanTimer);
+      clearTimeout(state.selectionTimer);
+      scanTimer = state.selectionTimer = null;
+    } else if (!state.observer) {
+      if (typeof MutationObserver !== 'undefined') {
+        state.observer = new MutationObserver(mediaMutations);
+        observeMediaRoots();
+      }
+      searchLinksDirty = true;
+      rescan();
+    }
+    // Framed playback retains its targeted observer and a cheap disconnect check.
+    clearInterval(reconcileTimer);
+    reconcileTimer = !hidden || state.frame || state.pipMode ? setInterval(reconcile, RECONCILE_MS) : null;
+  }
+
+  function visibilityChanged() {
+    syncObservers();
+    scheduleFrame();
+    if (!isPageHidden() && now() - state.ageCheckAt >= AGE_CHECK_MS) checkAgeGate();
+  }
+
+  installShadowHook();
 
   function boot() {
     try {
-      document.addEventListener('play', function (event) {
-        if (frameRouter && !frameRouter.ownsLocal() && event.target &&
-          /^(VIDEO|AUDIO)$/i.test(event.target.tagName)) event.target.pause();
-      }, true);
-      if (searchPage) {
-        // Запасной вариант для WebView без системного выключателя звука.
-        var mutePreview = function (event) {
-          var media = event.target;
-          if (searchPage && media && /^(VIDEO|AUDIO)$/i.test(media.tagName) && !media.muted) media.muted = true;
-        };
-        document.addEventListener('play', mutePreview, true);
-        document.addEventListener('volumechange', mutePreview, true);
-        var media = queryMedia('video,audio');
-        for (var i = 0; i < media.length; i += 1) media[i].muted = true;
-      }
+      shadowMediaListeners(document, true);
       // Только наблюдаем: ни события указателя, ни drag, ни навигацию не перехватываем.
       var passiveCapture = { passive: true, capture: true };
       document.addEventListener('scroll', queueSelectionScan, passiveCapture);
-      document.addEventListener('loadedmetadata', queueSelectionScan, passiveCapture);
-      document.addEventListener('emptied', queueSelectionScan, passiveCapture);
-      document.addEventListener('resize', queueSelectionScan, passiveCapture);
+      document.addEventListener('visibilitychange', visibilityChanged);
       window.addEventListener('pagehide', function () {
         pageHidden = true;
         restorePipWindowDimensions();
+        visibilityChanged();
       });
       window.addEventListener('pageshow', function () {
         pageHidden = false;
         renderFrame();
+        visibilityChanged();
       });
-      window.addEventListener('popstate', scan);
-      window.addEventListener('hashchange', scan);
+      window.addEventListener('popstate', onNavigation);
+      window.addEventListener('hashchange', onNavigation);
       // При pinch-zoom/панораме fixed-кадр надо пересчитать: иначе видео
       // уезжает за пределы окна комнаты.
       var viewport = window.visualViewport;
@@ -1164,13 +1373,11 @@
     } catch (error) {
       /* no-op */
     }
-    scan();
-    startObserver();
-    setInterval(scan, 2500);
-    setInterval(sampleFrame, FRAME_INTERVAL_MS);
-    setInterval(detectAgeGate, 2500);
+    syncObservers();
+    if (isPageHidden()) rescan();
+    if (searchPage) queryMedia('video,audio').forEach(function (media) { media.muted = true; });
     reportPage();
-    detectAgeGate();
+    checkAgeGate();
   }
 
   if (document.readyState === 'loading') {
@@ -1179,27 +1386,22 @@
     boot();
   }
 
-  // pushState/replaceState в SPA не вызывают popstate.
-  setInterval(function () {
-    if (!state.pipMode && location.href !== lastHref) {
-      scan();
-    }
-  }, 1500);
-
   window.__heliwatch = {
     version: VERSION,
     samplePlayback: function () {
-      scan();
+      if (!state.observer || (state.video && !state.video.isConnected)) rescan();
+      else scan();
       emitVideo('sample');
       return true;
     },
     probe: function () {
-      scan();
+      rescan();
       reportPage();
       return true;
     },
     setPip: setPipMode,
     prepareBackgroundPlayback: function () {
+      setFrameBackground(true);
       if (frameRouter && frameRouter.call('prepareBackgroundPlayback', [])) return;
       if (pipPlayback && !state.browsing) pipPlayback.prepareBackground(state.video);
     },
@@ -1212,10 +1414,12 @@
       if (pipPlayback) pipPlayback.enter();
     },
     endBackgroundPlayback: function () {
+      setFrameBackground(false);
       if (frameRouter && frameRouter.call('endBackgroundPlayback', [])) return;
       if (pipPlayback) pipPlayback.endBackground();
     },
     resetPipPlayback: function (reportPause) {
+      setFrameBackground(false);
       if (frameRouter && frameRouter.call('resetPipPlayback', [reportPause])) return;
       if (pipPlayback) pipPlayback.reset(reportPause);
     },
@@ -1234,6 +1438,8 @@
           if (frameRouter) frameRouter.adopt(cmd.document, cmd.player);
           if (!siteQuality && window.__heliwatchSiteQuality) siteQuality = window.__heliwatchSiteQuality(qualityScope, post);
           scan();
+          scheduleFrame();
+          checkAgeGate();
           if (state.video) ensureSound(state.video);
           reportPage();
           emitVideo('sample');
@@ -1252,6 +1458,7 @@
         if (name === 'setAgeGate') {
           // Настройка «подсказка age-gate» не требует видео на странице.
           state.ageGate = !!cmd.on;
+          if (state.ageGate) checkAgeGate();
           if (!state.ageGate && state.ageGateSeen) {
             state.ageGateSeen = false;
             post({ t: 'age-gate', detected: false, host: location.hostname, hint: '' });
