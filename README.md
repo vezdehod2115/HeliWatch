@@ -1,29 +1,59 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/vezdehod2115/HeliWatch/android/docs/branding/logo.svg" width="440" alt="HeliWatch" />
-</p>
+<div align="center">
+
+<a href="https://github.com/vezdehod2115/HeliWatch/releases/latest">
+  <img src="https://raw.githubusercontent.com/vezdehod2115/HeliWatch/android/docs/branding/logo-mark.svg" width="112" alt="HeliWatch" />
+</a>
 
 # HeliWatch
 
-Совместный просмотр видео с друзьями: общая комната, синхронное управление, голосовой и текстовый чат. Текущий выпуск — **1.0.1** для Android 8.0 и новее, ARM64.
+**Смотрите фильмы и видео вместе, даже если вы в разных городах.**<br />
+Выберите видео на сайте или откройте свой файл. Друзья подключатся по ссылке или коду.<br />
+Поставьте фильм на паузу у всех сразу и обсудите сцену в голосовом или текстовом чате.
 
-## Скачать
+*Watch videos together from anywhere. Share a link, sync playback and talk while you watch.*
 
-**[Открыть последнюю версию HeliWatch](https://github.com/vezdehod2115/HeliWatch/releases/latest)** и скачать APK из раздела Assets. Стабильные выпуски и подробности изменений публикуются на странице [GitHub Releases](https://github.com/vezdehod2115/HeliWatch/releases).
+[![Версия](https://img.shields.io/github/v/release/vezdehod2115/HeliWatch?style=for-the-badge&label=версия&color=6ff0c4&labelColor=06201d)](https://github.com/vezdehod2115/HeliWatch/releases/latest)
+[![Скачивания](https://img.shields.io/github/downloads/vezdehod2115/HeliWatch/total?style=for-the-badge&label=скачиваний&color=6ff0c4&labelColor=06201d)](https://github.com/vezdehod2115/HeliWatch/releases)
+[![Звёзды](https://img.shields.io/github/stars/vezdehod2115/HeliWatch?style=for-the-badge&label=звёзды&color=6ff0c4&labelColor=06201d)](https://github.com/vezdehod2115/HeliWatch/stargazers)
+[![Лицензия MIT](https://img.shields.io/badge/лицензия-MIT-6ff0c4?style=for-the-badge&labelColor=06201d)](https://github.com/vezdehod2115/HeliWatch/blob/android/LICENSE)
 
-Для установки откройте скачанный APK и подтвердите установку. Если Android попросит разрешить установку из этого источника, включите разрешение в настройках и повторите установку. Обновление поверх установленной версии сохраняет данные при использовании того же ключа подписи. Если приложение не предлагает обновление, установите APK последнего выпуска вручную.
+![Android 8.0+](https://img.shields.io/badge/Android_8.0%2B-24765e?style=flat-square&logo=android&logoColor=white)
+![ARM64](https://img.shields.io/badge/ARM64-24544d?style=flat-square)
+![Tauri 2](https://img.shields.io/badge/Tauri_2-176d80?style=flat-square&logo=tauri&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-22272e?style=flat-square&logo=rust&logoColor=white)
+![React](https://img.shields.io/badge/React-087ea4?style=flat-square&logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white)
 
-## Возможности
+<a href="https://github.com/vezdehod2115/HeliWatch/releases/latest"><img src="https://img.shields.io/badge/Скачать_APK_для_Android-6ff0c4?style=for-the-badge&logo=android&logoColor=06201d" height="42" alt="Скачать APK для Android" /></a>
+<a href="#windows"><img src="https://img.shields.io/badge/Windows_·_скоро-18516b?style=for-the-badge" height="42" alt="Скоро на Windows — посмотреть скриншоты" /></a>
 
-- Комнаты для совместного просмотра сайтов, локальных видео и видеофайлов хоста.
-- Синхронные пауза, воспроизведение и перемотка.
-- Текстовый чат, отправка фотографий и голосовое общение.
-- Прямое соединение и режим через реле для участников в разных сетях.
-- Плавающее окно PiP и управление воспроизведением через системную медиакарточку.
-- Личные сообщения и список друзей.
-- Локальная история и перенос данных через экспорт и импорт резервной копии.
+</div>
 
-Создайте комнату и поделитесь кодом или ссылкой. Каждый участник должен установить совместимую актуальную версию приложения. Некоторые функции сайтов и форматы видео зависят от Android System WebView.
+## Как начать смотреть вместе
 
-## Сведения о проекте
+1. **Установите HeliWatch.** На странице [последнего релиза](https://github.com/vezdehod2115/HeliWatch/releases/latest) откройте **Assets** и скачайте файл с расширением `.apk`. Откройте его на устройстве с Android 8.0 или новее и процессором ARM64, затем подтвердите установку.
+2. **Пригласите друзей.** Создайте комнату и отправьте ссылку или код. Режим «Через реле» помогает подключиться из разных сетей.
+3. **Выберите видео.** Откройте сайт, запустите один и тот же файл на своих устройствах или включите трансляцию файла ведущего в прямой комнате.
 
-Исходный код Android-приложения и документация по разработке находятся в ветке [android](https://github.com/vezdehod2115/HeliWatch/tree/android). Лицензия: [MIT](https://github.com/vezdehod2115/HeliWatch/blob/android/LICENSE).
+Во время просмотра можно менять скорость, ставить видео на паузу и перематывать его вместе. Обсуждайте фильм голосом, отправляйте фотографии и быстрые реакции. В режиме «Картинка в картинке» видео остаётся поверх других приложений.
+
+Вне просмотра доступны друзья и личные сообщения. В профиле видно, сколько времени вы смотрели видео вместе. Историю чата можно включить по желанию, а данные перенести на другой телефон с помощью резервной копии.
+
+<a name="windows"></a>
+
+## Скоро на Windows
+
+Готовим первую публичную сборку HeliWatch для Windows. На снимках — тестовая версия для ПК с вымышленными именами и сообщениями.
+
+<p align="center">
+  <a href="docs/screenshots/windows-dm.png"><img src="docs/screenshots/windows-dm.png" width="900" alt="Личные сообщения в HeliWatch для Windows" /></a>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/windows-profile.png"><img src="docs/screenshots/windows-profile.png" width="49%" alt="Профиль и выбор цвета имени" /></a>
+  <a href="docs/screenshots/windows-voice.png"><img src="docs/screenshots/windows-voice.png" width="49%" alt="Громкость собеседников, приглушение видео и история чата" /></a>
+</p>
+
+## Исходный код
+
+[Android и документация](https://github.com/vezdehod2115/HeliWatch/tree/android) · [Все выпуски](https://github.com/vezdehod2115/HeliWatch/releases) · [Лицензия MIT](https://github.com/vezdehod2115/HeliWatch/blob/android/LICENSE)
