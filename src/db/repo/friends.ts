@@ -31,8 +31,8 @@ function toFriend(row: FriendRow): Friend {
 
 const COLUMNS = `user_id, display_name, name_color, avatar_hash, added_at, last_meet_at, blocked`;
 
-export async function listFriends(includeBlocked = false): Promise<Friend[]> {
-  const rows = await selectRows<FriendRow>(
+export async function listFriends(includeBlocked = false, read = selectRows): Promise<Friend[]> {
+  const rows = await read<FriendRow>(
     `SELECT ${COLUMNS} FROM friends ORDER BY last_meet_at DESC, added_at DESC`,
   );
   return rows.map(toFriend).filter((friend) => includeBlocked || !friend.blocked);

@@ -76,7 +76,7 @@ export function useSiteQuality({ enabled: available, syncEnabled = available, so
     if (!shown) return false;
     setShown(false);
     // Closing the menu must not cancel an outstanding room preference.
-    if (target.current === undefined) {
+    if (target.current === undefined && !stateRef.current?.pending) {
       release();
       setState(null);
     }
@@ -116,7 +116,10 @@ export function useSiteQuality({ enabled: available, syncEnabled = available, so
           callbacks.current.onNotice?.('Плеер не подтвердил общее качество комнаты на этом устройстве');
         }
       } else {
-        const option = matchSharedQuality(next.options, desired);
+        // A local HLS stream may share its height with a higher-bitrate variant.
+        const selected = next.options.find((option) => option.id === next.selected);
+        const option = selected && qualityPreference(selected) === desired
+          ? selected : matchSharedQuality(next.options, desired);
         target.current = undefined;
         if (!option) {
           clearWatchdog();

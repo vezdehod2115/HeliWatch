@@ -825,3 +825,14 @@
     to { opacity: 0; }
   }
 }
+.hw-chat-event {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--text-muted, #9dbfb7);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.hw-chat-event time { flex-shrink: 0; font-size: 10px; opacity: .75; }

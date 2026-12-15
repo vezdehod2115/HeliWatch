@@ -44,6 +44,43 @@ function fakeTransport() {
 }
 
 describe('кадры чанков фото', () => {
+  it.each(['image-start', 'chunk', 'image-end'])('reports rejected %s without success', async (failure) => {
+    const json: string[] = [];
+    const result = await sendImage({ id: 'image-12345', bytes: makeBytes(256), mime: 'image/jpeg', w: 1, h: 1,
+      chunkGapMs: 0, transport: {
+        sendJson: async (type) => { if (type === failure) throw new Error('closed'); json.push(type); },
+        sendBlob: async () => { if (failure === 'chunk') throw new Error('closed'); },
+      } });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBeTruthy();
+    expect(json).not.toContain('image-end');
+  });
+
+  it('does not complete, reject or erase a new transfer after dispose/cancel during digest', async () => {
+    const bytes = makeBytes(256);
+    const sha = await sha256Hex(bytes);
+    const complete = vi.fn();
+    const error = vi.fn();
+    const reject = vi.fn();
+    const receiver = new ImageReceiver({ onComplete: complete, onError: error, onReject: reject });
+    const meta = { id: 'image-12345', mime: 'image/jpeg', size: bytes.length, w: 1, h: 1, chunks: 1, sha256: sha, scope: 'chat' };
+    let resolve!: (value: ArrayBuffer) => void;
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    try {
+      expect(receiver.start('a', meta)).toBe(true);
+      receiver.frame('a', encodeChunkFrame({ t: 'image-chunk', id: meta.id, i: 0 }, bytes));
+      receiver.end('a', meta.id);
+      receiver.end('a', meta.id);
+      expect(digest).toHaveBeenCalledTimes(1);
+      receiver.dispose();
+      resolve(new Uint8Array(32).buffer);
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      expect(complete).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      expect(reject).not.toHaveBeenCalled();
+      expect(receiver.size).toBe(0);
+    } finally { digest.mockRestore(); receiver.dispose(); }
+  });
   it('encode/decode сохраняет заголовок и байты', () => {
     const chunk = makeBytes(1024);
     const frame = encodeChunkFrame({ t: 'image-chunk', id: 'image-one-1', i: 3 }, chunk);

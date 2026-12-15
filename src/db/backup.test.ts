@@ -12,6 +12,7 @@ const bridge = vi.hoisted(() => ({
   beforeBatch: null as (() => void) | null,
   files: new Map<string, Uint8Array>(),
   failFileWrite: false,
+  failSelect: '',
 }));
 
 // Mock only Tauri IPC. Repositories, restore SQL, crypto, and networking code are real.
@@ -34,6 +35,7 @@ vi.mock('../native/nativeBridge', () => ({ isNativeRuntime: () => true }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke }));
 vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: async () => ({
   select: async (query: string, values: SQLInputValue[]) => {
+    if (bridge.failSelect && query.includes(`FROM ${bridge.failSelect}`)) throw new Error('SQLite read failed');
     const statement = bridge.current!.prepare(query);
     return /\$\d/.test(query)
       ? statement.all(Object.fromEntries(values.map((v, i) => [`$${i + 1}`, v]))) : statement.all(...values);
@@ -45,9 +47,9 @@ vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: async () => ({
   },
 }) } }));
 
-import { buildBackupFile, importBackup, restoreBackup } from './backup';
-import { open } from '@tauri-apps/plugin-dialog';
-import { readTextFile } from '@tauri-apps/plugin-fs';
+import { buildBackupFile, exportBackup, importBackup, restoreBackup } from './backup';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { readProfile, saveProfile } from './repo/profile';
 import { readKeys, saveKeys } from './repo/keys';
 import { importFriend } from './repo/friends';
@@ -94,6 +96,9 @@ beforeEach(() => {
   bridge.beforeBatch = null;
   bridge.files.clear();
   bridge.failFileWrite = false;
+  bridge.failSelect = '';
+  vi.mocked(writeTextFile).mockClear();
+  vi.mocked(save).mockClear();
   bridge.invoke.mockReset();
   bridge.invoke.mockImplementation(async (command: string, args: { statements: SqlStatement[]; identityGuard: IdentityGuard | null }) => {
     expect(command).toBe('db_execute_atomic');
@@ -121,6 +126,18 @@ beforeEach(() => {
 afterEach(() => { for (const db of opened.splice(0)) db.close(); });
 
 describe('backup restore with real SQLite', () => {
+  it.each(['profile', 'keys', 'friends', 'blocklist', 'dm_messages', 'sessions', 'peer_stats', 'settings', 'outbox'])(
+    'export aborts on failed SELECT %s, then permits a clean retry', async (table) => {
+      bridge.failSelect = table;
+      const result = await exportBackup({ includeIdentity: true });
+      expect(result).toEqual({ ok: false, error: expect.stringContaining('SQLite') });
+      expect(save).not.toHaveBeenCalled();
+      expect(writeTextFile).not.toHaveBeenCalled();
+      bridge.failSelect = '';
+      const file = await buildBackupFile({ includeIdentity: true });
+      expect(file.friends).toEqual([]);
+      expect(file.checksum).toBeTruthy();
+    });
   it.each(['text', 'image', 'request', 'accept', 'remove'] as const)(
     'отказ SQLite на любом шаге %s сохраняет историю, друга и очередь', async (kind) => {
       const identity = await createIdentity(1);

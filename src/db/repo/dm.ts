@@ -161,8 +161,8 @@ export async function countUnread(readMarks: Record<string, number>): Promise<Re
   return Object.fromEntries(rows.map((row) => [row.peer_user_id, row.unread]));
 }
 
-export async function listAllDmMessages(): Promise<DmMessage[]> {
-  const rows = await selectRows<DmMessageRow>(
+export async function listAllDmMessages(read = selectRows): Promise<DmMessage[]> {
+  const rows = await read<DmMessageRow>(
     `SELECT ${COLUMNS} FROM dm_messages ORDER BY ts ASC`,
   );
   return rows.map(toMessage);

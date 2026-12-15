@@ -6,8 +6,8 @@
 import { executeSql, selectRows } from '../index';
 import type { KeysRow } from '../migrations';
 
-export async function readKeys(): Promise<KeysRow | null> {
-  const rows = await selectRows<KeysRow>(
+export async function readKeys(read = selectRows): Promise<KeysRow | null> {
+  const rows = await read<KeysRow>(
     'SELECT id, public_jwk, private_jwk, created_at FROM keys WHERE id = 1',
   );
   return rows[0] ?? null;

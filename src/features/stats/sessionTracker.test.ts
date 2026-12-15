@@ -60,11 +60,11 @@ describe('SessionTracker', () => {
     finishWrite(true);
     await Promise.all([started, stopped]);
     expect(closeSession).toHaveBeenCalledExactlyOnceWith(tracker.sessionId, endedAt, 'left');
-    expect(addPeerTime).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      peerUserId: peer.userId,
-      secondsTotal: 0,
-      newSession: true,
-    }));
+    // The guest was present for one second before stop, even while SQLite was opening.
+    expect(vi.mocked(addPeerTime).mock.calls.map(([time]) => time)).toEqual([
+      expect.objectContaining({ peerUserId: peer.userId, secondsTotal: 0, newSession: true }),
+      expect.objectContaining({ peerUserId: peer.userId, secondsTotal: 1, secondsWatch: 1, secondsVoice: 0 }),
+    ]);
     expect(touchFriendMeet).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(STATS_TICK_MS * 2);

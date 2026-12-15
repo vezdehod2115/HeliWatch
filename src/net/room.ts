@@ -16,7 +16,6 @@ import {
   publicKeyMatchesUserId,
   signEnvelope,
   verifyEnvelope,
-  verifyEnvelopeWithUserId,
 } from './identity';
 import {
   CHAT_MIN_GAP_MS,
@@ -29,14 +28,9 @@ import {
   createUlid,
   isCapabilityData,
   isChatPayload,
-  isDmAckPayload,
-  isDmMessagePayload,
-  isDmOutboxOfferPayload,
   isDmOutboxSyncPayload,
   isEmojiSequence,
   isEnvelope,
-  isFriendCard,
-  isFriendRequestPayload,
   isHostClaimPayload,
   isHostTransferPayload,
   isImageCancelPayload,
@@ -71,7 +65,6 @@ import {
   type ChatMessage,
   type DmMessagePayload,
   type Envelope,
-  type FriendAcceptPayload,
   type FriendCard,
   type HelloData,
   type HostClaimPayload,
@@ -101,6 +94,8 @@ import {
   type WelcomeData,
 } from './protocol';
 import type { Channel } from './transport';
+import { admittedBlobTransport } from './admittedBlobTransport';
+import { RoomSocial } from './roomSocial';
 import {
   ImageReceiver,
   sendImage,
@@ -1648,22 +1643,16 @@ export class RoomClient {
         this.handleTyping(raw, peer);
         return;
       case 'friend-request':
-        await this.handleFriendRequest(raw, peer);
-        return;
       case 'friend-accept':
-        await this.handleFriendAccept(raw, peer);
-        return;
       case 'friend-remove':
-        await this.handleFriendRemove(raw, peer);
-        return;
       case 'dm-message':
-        await this.handleDmMessage(raw, peer);
-        return;
       case 'dm-ack':
-        this.handleDmAck(raw, peer);
-        return;
       case 'dm-outbox-offer':
-        await this.handleDmOutboxOffer(raw, peer);
+        await new RoomSocial(this.emit, this.selfUserId).receive(raw, {
+          pub: peer.pub, userId: peer.userId,
+          current: () => this.isCurrentPeer(peer) && peer.joined,
+          allow: () => this.peerSocialAllowed(peer),
+        });
         return;
       case 'dm-outbox-sync':
         if (isDmOutboxSyncPayload(raw.d) && this.peerSocialAllowed(peer)) {
@@ -1759,10 +1748,10 @@ export class RoomClient {
   }
 
   private handleReaction(
-    envelope: { from: string; d: unknown },
+    envelope: { from: string; d: unknown; ts: number },
     peer: PeerAuth,
   ): void {
-    if (!isReactionPayload(envelope.d) || !this.peerSocialAllowed(peer)) {
+    if (Math.abs(this.now() - envelope.ts) > 3000 || !isReactionPayload(envelope.d) || !this.peerSocialAllowed(peer)) {
       return;
     }
     const profile = peer.profile ?? { name: 'Друг', color: '#6ff0c4' };
@@ -1813,110 +1802,6 @@ export class RoomClient {
     if (voice) this.emit({ type: 'voice-stream', peerId, userId: peer.userId, stream: voice });
     if (screen && !this.selfIsHost && this.meta.mode === 'stream' && this.isHostPeer(peer)) {
       this.emit({ type: 'screen-stream', peerId, userId: peer.userId, stream: screen });
-    }
-  }
-
-  private async handleFriendRequest(
-    envelope: { from: string; d: unknown; sig?: string },
-    peer: PeerAuth,
-  ): Promise<void> {
-    if (!peer.pub || !isFriendRequestPayload(envelope.d) || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    if (!(await verifyEnvelope(envelope as Envelope, peer.pub))) {
-      return;
-    }
-    const card: FriendCard = {
-      name: envelope.d.name,
-      color: envelope.d.color,
-      avatarHash: envelope.d.avatarHash,
-    };
-    this.emit({ type: 'friend-request', from: envelope.from, card, note: envelope.d.note });
-  }
-
-  private async handleFriendAccept(
-    envelope: { from: string; d: unknown; sig?: string },
-    peer: PeerAuth,
-  ): Promise<void> {
-    if (!peer.pub || !isFriendCard(envelope.d) || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    if (!(await verifyEnvelope(envelope as Envelope, peer.pub))) {
-      return;
-    }
-    const card: FriendAcceptPayload = {
-      name: envelope.d.name,
-      color: envelope.d.color,
-      avatarHash: envelope.d.avatarHash,
-    };
-    this.emit({ type: 'friend-accepted', from: envelope.from, card });
-  }
-
-  private async handleFriendRemove(
-    envelope: { from: string; d: unknown; sig?: string },
-    peer: PeerAuth,
-  ): Promise<void> {
-    if (!peer.pub || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    if (!(await verifyEnvelope(envelope as Envelope, peer.pub))) {
-      return;
-    }
-    this.emit({ type: 'friend-removed', from: envelope.from });
-  }
-
-  private async handleDmMessage(
-    envelope: { from: string; d: unknown; sig?: string },
-    peer: PeerAuth,
-  ): Promise<void> {
-    if (!peer.pub || !isDmMessagePayload(envelope.d) || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    if (!(await verifyEnvelope(envelope as Envelope, peer.pub))) {
-      return;
-    }
-    this.emit({
-      type: 'dm',
-      from: envelope.from,
-      payload: envelope.d,
-      envelope: envelope as Envelope,
-    });
-  }
-
-  private handleDmAck(
-    envelope: { from: string; d: unknown },
-    peer: PeerAuth,
-  ): void {
-    if (!isDmAckPayload(envelope.d) || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    this.emit({ type: 'dm-ack', from: envelope.from, msgId: envelope.d.msgId });
-  }
-
-  /**
-   * Пачка недоставленного от друга. Подпись каждого конверта проверяется по
-   * userId: канал мог быть анонимным (парная/инвайт-комната), а конверты
-   * подписаны ключом отправителя.
-   */
-  private async handleDmOutboxOffer(
-    envelope: { from: string; d: unknown },
-    peer: PeerAuth,
-  ): Promise<void> {
-    if (!peer.userId || !isDmOutboxOfferPayload(envelope.d) || !this.peerSocialAllowed(peer)) {
-      return;
-    }
-    const accepted: Envelope[] = [];
-    for (const message of envelope.d.messages) {
-      if (message.from !== peer.userId || message.to !== this.selfUserId) {
-        continue;
-      }
-      if (!(await verifyEnvelopeWithUserId(message, message.from))) {
-        continue;
-      }
-      accepted.push(message);
-    }
-    if (accepted.length > 0) {
-      this.emit({ type: 'dm-outbox', from: peer.userId, messages: accepted });
     }
   }
 
@@ -2724,30 +2609,14 @@ export class RoomClient {
 
   /** Транспорт чанков фото: JSON-контроль + бинарные кадры (§4.1). */
   private blobTransport(recipients: string[]): BlobTransport {
-    const allowed = new Set(recipients);
-    const readyPeers = (): PeerAuth[] => [...this.peers.values()].filter(
-      (peer) => allowed.has(peer.peerId) && peer.readyNotified && this.isCurrentPeer(peer),
-    );
-    return {
-      sendJson: (type, data, to) => {
-        if (to) {
-          const peer = this.peers.get(to);
-          if (peer?.readyNotified && this.isCurrentPeer(peer)) this.send(type, data, to);
-          return;
-        }
-        for (const peer of readyPeers()) this.send(type, data, peer.peerId);
+    const peers = new Map(recipients.map((id) => [id, this.peers.get(id)]));
+    return admittedBlobTransport({ channel: this.channelValue, currentChannel: () => this.channelValue,
+      recipients, selfUserId: this.selfUserId, roomId: this.code, now: this.now,
+      admitted: (id) => {
+        const peer = peers.get(id);
+        return !this.stopped && !!peer?.readyNotified && this.isCurrentPeer(peer);
       },
-      sendBlob: (frame, to) => {
-        const channel = this.channelValue;
-        if (!channel) return;
-        if (to) {
-          const peer = this.peers.get(to);
-          if (peer?.readyNotified && this.isCurrentPeer(peer)) channel.sendBlob(frame, to);
-          return;
-        }
-        for (const peer of readyPeers()) channel.sendBlob(frame, peer.peerId);
-      },
-    };
+    });
   }
 
   private sendSigned(type: string, data: unknown, to?: string, excludedPeerId?: string): Promise<boolean> {

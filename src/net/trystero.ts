@@ -229,6 +229,20 @@ class TrysteroChannel implements Channel {
       });
   }
 
+  async sendConfirmed(data: unknown, to: string): Promise<void> {
+    const peer = this.room.getPeers()[to];
+    if (this.closed || !peer) throw new Error('Канал закрыт');
+    await this.action.send(data as JsonValue, { target: to });
+    if (this.closed || this.room.getPeers()[to] !== peer) throw new Error('Канал изменился');
+  }
+
+  async sendBlobConfirmed(data: ArrayBuffer, to: string): Promise<void> {
+    const peer = this.room.getPeers()[to];
+    if (this.closed || !peer) throw new Error('Канал закрыт');
+    await this.blobAction.send(data, { target: to });
+    if (this.closed || this.room.getPeers()[to] !== peer) throw new Error('Канал изменился');
+  }
+
   addVoiceStream(stream: MediaStream, peerId: string): void {
     if (this.closed) return;
     const connection = this.peerConnection(peerId);

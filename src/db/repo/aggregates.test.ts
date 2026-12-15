@@ -104,14 +104,14 @@ describe('агрегация в SQLite', () => {
       secondsTotal: 10, secondsVoice: 3, secondsWatch: 4 })).resolves.toBe(true);
     await expect(addPeerTime({ peerUserId, at: evening + 2, mode: 'stream', newSession: true,
       secondsTotal: 20, secondsVoice: 2, secondsWatch: 7 })).resolves.toBe(true);
-    expect(bridge.select).toHaveBeenCalledTimes(2);
+    expect(bridge.select).not.toHaveBeenCalled();
 
     const modesJson = '{ "site": 1, "stream": 1 }';
     bridge.db!.prepare('UPDATE peer_stats SET modes_json = ? WHERE peer_user_id = ?').run(modesJson, peerUserId);
     await expect(addPeerTime({ peerUserId, at: evening, mode: 'local', newSession: false,
       secondsTotal: 1.6, secondsVoice: -1, secondsWatch: 2.5 })).resolves.toBe(true);
     await expect(addPeerTime({ peerUserId, at: morning, mode: 'local', secondsTotal: 6 })).resolves.toBe(true);
-    expect(bridge.select).toHaveBeenCalledTimes(2);
+    expect(bridge.select).not.toHaveBeenCalled();
     expect(bridge.execute).toHaveBeenCalledTimes(5);
     expect(rawModes('2026-12-13')).toBe(modesJson);
     expect(rawModes('2026-12-14')).toBe('{}');
@@ -122,8 +122,8 @@ describe('агрегация в SQLite', () => {
     await expect(listPeerStats()).resolves.toEqual([
       { peerUserId, day: '2026-12-14', sessions: 0, secondsTotal: 6, secondsVoice: 0,
         secondsWatch: 0, modes: {}, lastMeetAt: morning },
-      { peerUserId, day: '2026-12-13', sessions: 3, secondsTotal: 42, secondsVoice: 5,
-        secondsWatch: 14, modes: { site: 2, stream: 1 }, lastMeetAt: evening + 2 },
+      { peerUserId, day: '2026-12-13', sessions: 3, secondsTotal: 41.6, secondsVoice: 5,
+        secondsWatch: 13.5, modes: { site: 2, stream: 1 }, lastMeetAt: evening + 2 },
     ]);
   });
 

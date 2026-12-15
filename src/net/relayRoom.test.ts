@@ -172,6 +172,21 @@ afterEach(() => {
 });
 
 describe('релейная комната: живые Nostr-подписки и адресный DATA', () => {
+  it('prioritizes playback over queued chat and expires reactions while the socket is blocked', async () => {
+    const a = await connect([RELAYS[0]!]);
+    const b = await connect([RELAYS[0]!]);
+    const receive = vi.fn();
+    b.onMessage = receive;
+    const socket = network.sockets[0]!;
+    socket.bufferedAmount = 1e9;
+    for (let i = 0; i < 12; i++) a.send({ t: 'reaction', d: { emoji: '🔥' } }, b.selfId);
+    a.send({ t: 'room-chat', d: { text: 'queued' } }, b.selfId);
+    a.send({ t: 'pause', d: {} }, b.selfId);
+    await vi.advanceTimersByTimeAsync(2000);
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(receive.mock.calls.map(([message]) => message.t)).toEqual(['pause', 'room-chat']);
+  });
   it('считает EOSE/валидную доставку, а не OPEN, и повторяет join до начала доставки', async () => {
     network.eose = false;
     const { tag, presenceKey } = await roomSecrets();

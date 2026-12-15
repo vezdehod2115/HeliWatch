@@ -110,12 +110,11 @@ export const useDmStore = create<DmState>((set, get) => ({
     if (!current()) return;
     set({ messages });
     await get().resolveImages();
-    const last = await listLastMessages();
     if (!current()) return;
     set((state) => ({
       peers: state.peers.map((item) =>
         item.peerUserId === peer
-          ? { ...item, lastMessage: last.get(peer) ?? item.lastMessage }
+          ? { ...item, lastMessage: state.messages.at(-1) ?? item.lastMessage }
           : item,
       ),
     }));

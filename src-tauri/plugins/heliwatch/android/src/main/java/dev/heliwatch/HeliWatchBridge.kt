@@ -21,7 +21,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -58,12 +57,6 @@ object HeliWatchBridge {
   private var containerRef: HeliWatchContainer? = null
   private var siteRef: WebView? = null
   private val siteFrames = SiteFrameDelivery()
-  private data class BrowsePage(
-    val id: String,
-    val view: WebView,
-    var selected: JSONObject? = null,
-    var selectedAt: Long = 0,
-  )
   private var browsePage: BrowsePage? = null
   private var tauriRef: WebView? = null
   private var pluginRef: HeliWatchPlugin? = null
@@ -77,8 +70,7 @@ object HeliWatchBridge {
   private var lastVideoDiagnostic: JSONObject? = null
   private var ignoredPageMessages = 0
   private var handoffState = "idle"
-  private var fileLauncher: ActivityResultLauncher<Intent>? = null
-  private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+  private var fileChooser = FileChooserOwner()
   private var backCallback: OnBackPressedCallback? = null
   private var backArmedUntil = 0L
   private var backCaptured = false
@@ -92,7 +84,7 @@ object HeliWatchBridge {
    * Системный пикер файла/фото открыт. Activity уходит в onPause, но комнату и
    * видео это останавливать не должно: пользователь лишь выбирает картинку в чате.
    */
-  private var fileChooserOpen = false
+  private val fileChooserOpen: Boolean get() = fileChooser.open
 
   private val deepLinkPattern = Regex("""^heliwatch://(?:r/)?(R[0-9A-Za-z]{12}|[0-9A-Za-z]{6})(?![0-9A-Za-z-])""", RegexOption.IGNORE_CASE)
   /** Этап 7: приглашение в друзья `heliwatch://f/<userId>` (base64url ключа). */
@@ -104,6 +96,7 @@ object HeliWatchBridge {
   /** Вызывается из MainActivity.onCreate: back-навигация и лаунчеры. */
   fun install(activity: AppCompatActivity) {
     Log.i(TAG, "install: begin")
+    activityRef?.get()?.takeIf { it !== activity }?.let { destroy(it) }
     activityRef = WeakReference(activity)
     setupFileChooser(activity)
     setupBackHandling(activity)
@@ -309,6 +302,7 @@ object HeliWatchBridge {
     val view = page.view
     val container = containerRef ?: return false
     if (!container.adoptBrowse(view)) return false
+    page.adopt()
     browsePage = null
     siteRef = view
     sitePlayer = player
@@ -357,10 +351,7 @@ object HeliWatchBridge {
     if (id != null && page.id != id) return
     browsePage = null
     containerRef?.hideBrowse(page.view)
-    page.view.stopLoading()
-    page.view.removeJavascriptInterface("HeliNative")
-    removeFrameHook(page.view)
-    page.view.destroy()
+    page.close(::removeFrameHook)
     refreshArtwork()
   }
 
@@ -621,14 +612,13 @@ object HeliWatchBridge {
     callback: ValueCallback<Array<Uri>>,
     params: WebChromeClient.FileChooserParams,
   ): Boolean {
-    val launcher = fileLauncher ?: return false
-    cancelPendingFileChooser()
+    val owner = fileChooser
+    val launcher = owner.launcher ?: return false
+    if (!owner.begin(callback)) return false
     // Пикер — не уход из комнаты: помечаем onPause как «выбор фото/файла»,
     // чтобы не усыплять сайт и не терять воспроизведение.
-    fileChooserOpen = true
     SessionState.roomId?.let { SessionArtwork.onHidden(it) }
     pipRef?.apply()
-    pendingFileCallback = callback
     val intent = try {
       params.createIntent()
     } catch (error: Exception) {
@@ -636,8 +626,7 @@ object HeliWatchBridge {
       null
     }
     if (intent == null) {
-      pendingFileCallback = null
-      fileChooserOpen = false
+      owner.abandon()
       pipRef?.apply()
       return false
     }
@@ -645,8 +634,7 @@ object HeliWatchBridge {
       launcher.launch(intent)
       true
     } catch (error: Exception) {
-      pendingFileCallback = null
-      fileChooserOpen = false
+      owner.abandon()
       pipRef?.apply()
       emitError("Не удалось открыть выбор файла: ${error.message}")
       false
@@ -654,20 +642,8 @@ object HeliWatchBridge {
   }
 
   fun onFileChooserResult(resultCode: Int, data: Intent?) {
-    val callback = pendingFileCallback
-    pendingFileCallback = null
-    fileChooserOpen = false
+    fileChooser.result(resultCode, data)
     pipRef?.apply()
-    if (callback == null) {
-      return
-    }
-    val uris = try {
-      WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-    } catch (error: Exception) {
-      Log.w(TAG, "file chooser result", error)
-      null
-    }
-    callback.onReceiveValue(uris)
   }
 
   fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
@@ -1167,6 +1143,7 @@ object HeliWatchBridge {
     backCallback?.remove()
     backCallback = null
     cancelPendingFileChooser()
+    fileChooser.close()
     stopSession()
     previousOrientation = null
     pipRef?.release()
@@ -1178,7 +1155,6 @@ object HeliWatchBridge {
     containerRef = null
     tauriRef = null
     pluginRef = null
-    fileLauncher = null
     activityRef = null
     pendingEvents.clear()
     TimerGuard.clear()
@@ -1187,11 +1163,17 @@ object HeliWatchBridge {
   // ---------- Внутреннее ----------
 
   private fun setupFileChooser(activity: AppCompatActivity) {
+    fileChooser.close()
+    val owner = FileChooserOwner()
+    fileChooser = owner
     try {
-      fileLauncher = activity.registerForActivityResult(
+      owner.launcher = activity.registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
       ) { result ->
-        onFileChooserResult(result.resultCode, result.data)
+        if (fileChooser === owner && activityRef?.get() === activity) {
+          owner.result(result.resultCode, result.data)
+          pipRef?.apply()
+        }
       }
     } catch (error: IllegalStateException) {
       Log.w(TAG, "file chooser launcher недоступен", error)
@@ -1241,9 +1223,7 @@ object HeliWatchBridge {
   }
 
   private fun cancelPendingFileChooser() {
-    pendingFileCallback?.onReceiveValue(null)
-    pendingFileCallback = null
-    fileChooserOpen = false
+    fileChooser.cancel()
   }
 
   private fun injectHook(webView: WebView) {

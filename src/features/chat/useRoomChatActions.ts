@@ -202,6 +202,11 @@ export function useRoomChatActions({ code, clientRef, relayRoom, userId, display
     (file: File, reservedId?: string) => {
       const client = clientRef.current;
       if (!client) return;
+      const outgoing = Object.values(useChatStore.getState().transfers).filter((item) => item.direction === 'out');
+      if (outgoing.length >= 4) {
+        notify('Дождитесь отправки или отмените одно из четырёх фото');
+        return;
+      }
       try {
         const preparation = startChatPhoto({ file, id: reservedId,
           author: { userId: userId, name: displayName, color: nameColor },

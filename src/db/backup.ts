@@ -37,6 +37,7 @@ import { identityFromStored, verifyEnvelopeWithUserId } from '../net/identity';
 import { isEnvelope, type Envelope } from '../net/protocol';
 import { listAllOutbox } from './repo/outbox';
 import { exportProfileAvatar, validateProfileAvatar } from './backupAvatar';
+import { selectRowsStrict } from './index';
 
 export const BACKUP_APP_VERSION =
   typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
@@ -80,15 +81,15 @@ export async function buildBackupPayload(
 ): Promise<BackupPayload> {
   const [profileRow, keysRow, friends, blocklist, dmMessages, sessions, peerStats, settings, outbox] =
     await Promise.all([
-      readProfile(),
-      options.includeIdentity ? readKeys() : Promise.resolve(null),
-      listFriends(true),
-      listAllBlocks(),
-      listAllDmMessages(),
-      listAllSessions(),
-      listPeerStats(),
-      listSettings(),
-      options.includeIdentity ? listAllOutbox() : Promise.resolve([]),
+      readProfile(selectRowsStrict),
+      options.includeIdentity ? readKeys(selectRowsStrict) : Promise.resolve(null),
+      listFriends(true, selectRowsStrict),
+      listAllBlocks(selectRowsStrict),
+      listAllDmMessages(selectRowsStrict),
+      listAllSessions(selectRowsStrict),
+      listPeerStats(selectRowsStrict),
+      listSettings(selectRowsStrict),
+      options.includeIdentity ? listAllOutbox(selectRowsStrict) : Promise.resolve([]),
     ]);
 
   const profile: BackupProfile | null = profileRow
@@ -110,7 +111,7 @@ export async function buildBackupPayload(
         createdAt: Number(keysRow.created_at) || 0,
       };
     } catch {
-      identity = null;
+      throw new Error('Ключи повреждены. Не удалось создать бэкап с идентичностью');
     }
   }
 

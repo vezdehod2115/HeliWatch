@@ -96,8 +96,8 @@ export async function pruneBlocks(now: number = Date.now()): Promise<boolean> {
 }
 
 /** Все записи, включая истёкшие: нужны для бэкапа (этап 7). */
-export async function listAllBlocks(): Promise<BlockEntry[]> {
-  const rows = await selectRows<BlocklistRow>(
+export async function listAllBlocks(read = selectRows): Promise<BlockEntry[]> {
+  const rows = await read<BlocklistRow>(
     `SELECT user_id, reason, created_at, expires_at FROM blocklist ORDER BY created_at DESC`,
   );
   return rows.map((row) => ({

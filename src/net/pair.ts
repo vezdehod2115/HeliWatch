@@ -276,21 +276,27 @@ export class PairRoom {
   ): { id: string; done: Promise<SendImageResult> } {
     const id = createUlid();
     const to = options.toUserId;
+    const channel = this.channel;
+    const peerId = to ? this.peerIdFor(to) : undefined;
+    const check = () => {
+      if (!channel || !to || !peerId || this.channel !== channel || this.peerIdFor(to) !== peerId) {
+        throw new Error('Собеседник отключился');
+      }
+    };
     const done = sendImage({
       transport: {
-        sendJson: (type, data, toUserId) => {
-          if (toUserId) {
-            this.sendJson(type, data, toUserId);
-          }
+        sendJson: async (type, data) => {
+          check();
+          const envelope = createEnvelope(type, data, this.selfUserId, this.roomId, { to, now: this.now() });
+          if (channel!.sendConfirmed) await channel!.sendConfirmed(envelope, peerId!);
+          else channel!.send(envelope, peerId!);
+          check();
         },
-        sendBlob: (frame, toUserId) => {
-          if (!toUserId) {
-            return;
-          }
-          const peerId = this.peerIdFor(toUserId);
-          if (peerId) {
-            this.channel?.sendBlob(frame, peerId);
-          }
+        sendBlob: async (frame) => {
+          check();
+          if (channel!.sendBlobConfirmed) await channel!.sendBlobConfirmed(frame, peerId!);
+          else channel!.sendBlob(frame, peerId!);
+          check();
         },
       },
       id,

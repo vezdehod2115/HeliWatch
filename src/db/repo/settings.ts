@@ -82,14 +82,14 @@ export async function deleteSetting(key: string): Promise<boolean> {
 }
 
 /** Полный список настроек для бэкапа. */
-export async function listSettings(): Promise<Array<{ key: string; value: unknown }>> {
-  const rows = await selectRows<SettingRow>('SELECT key, value_json FROM settings ORDER BY key');
+export async function listSettings(read = selectRows): Promise<Array<{ key: string; value: unknown }>> {
+  const rows = await read<SettingRow>('SELECT key, value_json FROM settings ORDER BY key');
   const result: Array<{ key: string; value: unknown }> = [];
   for (const row of rows) {
     try {
       result.push({ key: row.key, value: JSON.parse(row.value_json) });
     } catch {
-      /* битое значение не переносим */
+      if (read !== selectRows) throw new Error('Настройки повреждены. Не удалось создать полный бэкап');
     }
   }
   return result;

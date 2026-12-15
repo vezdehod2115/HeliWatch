@@ -95,7 +95,7 @@ const evictedImages = new Set<string>();
 const evictedOutgoing = new Map<string, string>();
 
 function isIncomingDelivered(message: ChatMessage): boolean {
-  return !message.self && !message.pending && !message.failed;
+  return !message.system && !message.self && !message.pending && !message.failed;
 }
 
 /** Оставляем вытесненный URL доступным по imageId до закрытия просмотрщика. */

@@ -92,8 +92,8 @@ export async function listOutboxForPeer(userId: string): Promise<OutboxEntry[]> 
   return rows.map(toEntry);
 }
 
-export async function listAllOutbox(): Promise<OutboxEntry[]> {
-  const rows = await selectRows<OutboxRow>(
+export async function listAllOutbox(read = selectRows): Promise<OutboxEntry[]> {
+  const rows = await read<OutboxRow>(
     `SELECT ${COLUMNS} FROM outbox ORDER BY created_at ASC`,
   );
   return rows.map(toEntry);

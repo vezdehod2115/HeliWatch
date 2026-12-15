@@ -61,6 +61,12 @@ const MessageBubble = memo(function MessageBubble({
   onRetry: (messageId: string) => void;
   onCancelTransfer: (id: string) => void;
 } & Pick<ComponentProps<typeof Avatar>, 'hash' | 'name' | 'color'>) {
+  if (message.system) return (
+    <div className="hw-chat-event">
+      <span dir="auto">{message.text}</span>
+      <time dateTime={new Date(message.ts).toISOString()}>{timeLabel(message.ts)}</time>
+    </div>
+  );
   const mine = message.self === true;
   return (
     <div className={`hw-msg${mine ? ' is-self' : ''}`}>
@@ -82,6 +88,10 @@ const MessageBubble = memo(function MessageBubble({
               >
                 <img src={imageUrl} alt="Фото из чата" />
               </button>
+            ) : message.historyPhoto ? (
+              <span className="hw-msgimage-pending">
+                {message.historyPhoto === 'missing' ? 'Фото больше нет в кэше' : 'Загрузка фото…'}
+              </span>
             ) : (
               <div className="hw-msgimage-pending">
                 <Icon name="photo" size={18} />
@@ -196,15 +206,20 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
+  const lastMessage = useRef<string | undefined>(undefined);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const list = listRef.current;
     if (list) {
-      followBottom.current = true;
-      list.scrollTop = list.scrollHeight;
+      const last = messages.at(-1);
+      if (followBottom.current || (!last?.system && last?.self && last.id !== lastMessage.current)) {
+        followBottom.current = true;
+        list.scrollTop = list.scrollHeight;
+      }
+      lastMessage.current = last?.id;
     }
-  }, [messages.length, typingNames.length, emojiOpen]);
+  }, [messages, typingNames.length, emojiOpen]);
 
   useEffect(() => {
     const list = listRef.current;

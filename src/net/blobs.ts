@@ -98,8 +98,8 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 export interface BlobTransport {
-  sendJson: (type: string, data: unknown, to?: string) => void;
-  sendBlob: (frame: ArrayBuffer, to?: string) => void;
+  sendJson: (type: string, data: unknown, to?: string) => void | Promise<void>;
+  sendBlob: (frame: ArrayBuffer, to?: string) => void | Promise<void>;
 }
 
 export interface SendImageOptions {
@@ -155,7 +155,8 @@ export async function sendImage(options: SendImageOptions): Promise<SendImageRes
     sha256,
     scope: options.scope ?? 'chat',
   };
-  transport.sendJson('image-start', meta, options.to);
+  try {
+  await transport.sendJson('image-start', meta, options.to);
 
   const gap = Math.max(0, options.chunkGapMs ?? DEFAULT_CHUNK_GAP_MS);
   const sleep = options.sleep ?? defaultSleep;
@@ -163,12 +164,12 @@ export async function sendImage(options: SendImageOptions): Promise<SendImageRes
 
   for (let index = 0; index < chunks; index += 1) {
     if (options.isCancelled?.()) {
-      transport.sendJson('image-cancel', { id, reason: 'cancelled' }, options.to);
+      await transport.sendJson('image-cancel', { id, reason: 'cancelled' }, options.to);
       return { ok: false, cancelled: true, chunks: index };
     }
     const start = index * IMAGE_CHUNK_SIZE;
     const chunk = bytes.subarray(start, Math.min(bytes.byteLength, start + IMAGE_CHUNK_SIZE));
-    transport.sendBlob(
+    await transport.sendBlob(
       encodeChunkFrame({ t: 'image-chunk', id, i: index }, chunk),
       options.to,
     );
@@ -179,8 +180,12 @@ export async function sendImage(options: SendImageOptions): Promise<SendImageRes
     }
   }
 
-  transport.sendJson('image-end', { id }, options.to);
+  if (options.isCancelled?.()) return { ok: false, cancelled: true, chunks };
+  await transport.sendJson('image-end', { id }, options.to);
   return { ok: true, cancelled: false, chunks };
+  } catch {
+    return { ok: false, cancelled: false, chunks: 0, error: 'Передача фото прервана. Повторите отправку' };
+  }
 }
 
 export interface IncomingImage {
@@ -224,6 +229,7 @@ interface Transfer {
   receivedBytes: number;
   timer: ReturnType<typeof setTimeout> | null;
   finished: boolean;
+  verifying?: boolean;
 }
 
 /**
@@ -282,7 +288,7 @@ export class ImageReceiver {
       return false;
     }
     const transfer = this.transfers.get(decoded.header.id);
-    if (!transfer || transfer.finished || transfer.fromPeer !== fromPeer) {
+    if (!transfer || transfer.finished || transfer.verifying || transfer.fromPeer !== fromPeer) {
       return false;
     }
     const index = decoded.header.i;
@@ -312,7 +318,7 @@ export class ImageReceiver {
   /** `image-end`: все чанки на месте — проверяем размер и хеш. */
   end(fromPeer: string, id: string): void {
     const transfer = this.transfers.get(id);
-    if (!transfer || transfer.finished || transfer.fromPeer !== fromPeer) {
+    if (!transfer || transfer.finished || transfer.verifying || transfer.fromPeer !== fromPeer) {
       return;
     }
     if (transfer.receivedChunks !== transfer.meta.chunks) {
@@ -337,6 +343,8 @@ export class ImageReceiver {
       this.fail(transfer, 'size');
       return;
     }
+    if (transfer.verifying) return;
+    transfer.verifying = true;
     void this.verify(transfer, bytes);
   }
 
@@ -357,11 +365,7 @@ export class ImageReceiver {
 
   dispose(): void {
     this.disposed = true;
-    for (const transfer of this.transfers.values()) {
-      if (transfer.timer) {
-        clearTimeout(transfer.timer);
-      }
-    }
+    for (const transfer of this.transfers.values()) this.finish(transfer);
     this.transfers.clear();
   }
 
@@ -370,9 +374,11 @@ export class ImageReceiver {
     try {
       sha = await sha256Hex(bytes);
     } catch {
+      if (!this.isCurrent(transfer)) return;
       this.fail(transfer, 'hash');
       return;
     }
+    if (!this.isCurrent(transfer)) return;
     if (sha !== transfer.meta.sha256) {
       this.fail(transfer, 'checksum');
       return;
@@ -393,6 +399,7 @@ export class ImageReceiver {
   }
 
   private fail(transfer: Transfer, reason: string): void {
+    if (!this.isCurrent(transfer)) return;
     this.finish(transfer);
     this.options.onError?.({
       id: transfer.meta.id,
@@ -406,6 +413,10 @@ export class ImageReceiver {
   private reject(id: string, fromPeer: string, reason: string): void {
     this.options.onError?.({ id, fromPeer, reason });
     this.options.onReject?.(id, fromPeer, reason);
+  }
+
+  private isCurrent(transfer: Transfer): boolean {
+    return !this.disposed && !transfer.finished && this.transfers.get(transfer.meta.id) === transfer;
   }
 
   private finish(transfer: Transfer): void {

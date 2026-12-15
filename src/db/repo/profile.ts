@@ -35,8 +35,8 @@ export function colorForSeed(seed: string): string {
   return NAME_COLORS[hash % NAME_COLORS.length] ?? NAME_COLORS[0];
 }
 
-export async function readProfile(): Promise<ProfileRow | null> {
-  const rows = await selectRows<ProfileRow>(
+export async function readProfile(read = selectRows): Promise<ProfileRow | null> {
+  const rows = await read<ProfileRow>(
     `SELECT id, user_id, display_name, name_color, avatar_hash, created_at
      FROM profile WHERE id = 1`,
   );

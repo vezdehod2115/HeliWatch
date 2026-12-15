@@ -1,3 +1,5 @@
+import workletSource from './relayVoiceWorklet.js?raw';
+
 const SAMPLE_RATE = 8_000;
 const HEADER_BYTES = 4;
 // Mono IMA ADPCM (WAV block layout): one PCM predictor sample, then two
@@ -211,6 +213,8 @@ export function startRelayVoiceCapture(
   let context: AudioContext | undefined;
   let input: MediaStreamAudioSourceNode | undefined;
   let processor: ScriptProcessorNode | undefined;
+  let worklet: AudioWorkletNode | undefined;
+  let generation = 0;
   let silentOutput: GainNode | undefined;
   let unwatch: (() => void) | undefined;
   let reset = () => {};
@@ -224,8 +228,10 @@ export function startRelayVoiceCapture(
     track.removeEventListener('unmute', reset);
     track.removeEventListener('ended', close);
     if (processor) processor.onaudioprocess = null;
+    if (worklet) { worklet.port.onmessage = null; worklet.port.close(); }
     disconnect(input);
     disconnect(processor);
+    disconnect(worklet);
     disconnect(silentOutput);
     closeContext(context);
   };
@@ -236,8 +242,8 @@ export function startRelayVoiceCapture(
     // A MediaStreamAudioSourceNode chooses one audio track by ID. Isolate the
     // chosen live track if there is more than one, so the mute check matches it.
     input = ctx.createMediaStreamSource(tracks.length === 1 ? stream : new MediaStream([track]));
-    // ScriptProcessor avoids loading a worklet module on the Android WebView's
-    // app origin. The zero-gain connection keeps it pulled without sidetone.
+    // Start the compatibility fallback while the rendering-thread module loads.
+    // The zero-gain connection keeps it pulled without sidetone.
     processor = ctx.createScriptProcessor(PROCESSOR_FRAMES, 1, 1);
     silentOutput = ctx.createGain();
     silentOutput.gain.value = 0;
@@ -251,6 +257,8 @@ export function startRelayVoiceCapture(
     let lastWallAt = performance.now() / 1_000;
     reset = () => {
       if (closed) return;
+      generation++;
+      worklet?.port.postMessage({ reset: generation });
       downsampler.reset();
       filled = 0;
       peak = 0;
@@ -307,6 +315,31 @@ export function startRelayVoiceCapture(
     input.connect(processor);
     processor.connect(silentOutput);
     silentOutput.connect(ctx.destination);
+    // Keep the proven fallback running until the module is actually available on this origin.
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      const module = new Blob([workletSource], { type: 'text/javascript' });
+      const url = URL.createObjectURL(module);
+      void ctx.audioWorklet.addModule(url).then(() => {
+        if (closed) return;
+        const node = new AudioWorkletNode(ctx, 'heliwatch-relay-voice');
+        worklet = node;
+        node.port.onmessage = ({ data }) => {
+          node.port.postMessage({ ack: true });
+          if (data.generation !== generation || ctx.currentTime - data.at > .2 || !capturing()) return;
+          const bytes = new Uint8Array(data.bytes);
+          if (isRelayVoiceBlock(bytes)) {
+            try { send(bytes); } catch { /* Never retain audio for retry. */ }
+          }
+        };
+        reset();
+        input!.connect(node);
+        node.connect(silentOutput!);
+        input!.disconnect(processor!);
+        processor!.onaudioprocess = null;
+        disconnect(processor);
+      }).catch(() => { /* ScriptProcessor remains available on incompatible WebViews. */ })
+        .finally(() => URL.revokeObjectURL(url));
+    }
     return { reset, close };
   } catch (error) {
     close();

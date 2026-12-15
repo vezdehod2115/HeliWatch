@@ -6,6 +6,21 @@ import { QUICK_REACTIONS } from './emoji';
 
 const noop = () => undefined;
 
+it('shows admission as a separate event with time and no author bubble', () => {
+  const ts = new Date(2026, 11, 12, 14, 35).getTime();
+  const html = renderToStaticMarkup(<ChatPanel
+    messages={[{ id: 'join', from: 'anna', name: 'Анна', color: '#fff', ts, kind: 'text', system: true,
+      text: 'К комнате присоединился участник Анна' }]}
+    images={{}} typingNames={[]} draft="" emojiOpen={false} recents={[]}
+    saveHistory={false} notice={null} canSend onDraft={noop} onSend={noop} onRetry={noop}
+    onCancelTransfer={noop} onOpenImage={noop} onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop}
+  />);
+  expect(html).toContain('hw-chat-event');
+  expect(html).toContain('Анна');
+  expect(html).toContain('14:35');
+  expect(html).not.toContain('class="hw-bubble');
+});
+
 it('renders a cancel action for a pending chat photo', () => {
   const html = renderToStaticMarkup(<ChatPanel
     messages={[{ id: 'p', from: 'a', name: 'Peer', color: '#6ff0c4', ts: 1, kind: 'image', imageId: 'p' }]}
@@ -79,4 +94,14 @@ it.each([
   expect(html.match(/<button\b/g)).toHaveLength(1);
   expect(html).toContain(`aria-label="${label}"`);
   expect(html).not.toContain('data-hw-region="reactions"');
+});
+
+it.each(['loading', 'missing'] as const)('does not offer to cancel a cached photo (%s)', (historyPhoto) => {
+  const html = renderToStaticMarkup(<ChatPanel
+    messages={[{ id: 'p', from: 'a', name: 'Peer', color: '#6ff0c4', ts: 1, kind: 'image', imageId: 'p', historyPhoto }]}
+    images={{}} typingNames={[]} draft="" emojiOpen={false} recents={[]} saveHistory={false} notice={null}
+    canSend onDraft={noop} onSend={noop} onRetry={noop} onCancelTransfer={noop} onOpenImage={noop}
+    onEmoji={noop} onReact={noop} onToggleEmoji={noop} onToggleSaveHistory={noop} />);
+  expect(html).toContain(historyPhoto === 'missing' ? 'Фото больше нет в кэше' : 'Загрузка фото…');
+  expect(html).not.toContain('Отмена');
 });

@@ -212,3 +212,16 @@ describe('URL фото комнаты', () => {
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:open');
   });
 });
+
+it('не заменяет уведомление о сообщении событием входа или его копией из истории', () => {
+  const chat = useChatStore.getState();
+  chat.init('room');
+  const incoming = text('incoming');
+  const join = { ...text('room-join:room:guest:1'), system: true };
+  chat.addMessage(incoming);
+  chat.addMessage(join);
+  chat.loadMessages([join]);
+  const state = useChatStore.getState();
+  expect(state.latestIncoming).toBe(incoming);
+  expect(state.messages).toEqual([incoming, join]);
+});

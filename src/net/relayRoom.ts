@@ -112,6 +112,7 @@ interface Outbound {
   backup: boolean;
   expiresAt: number;
   isPending?: () => boolean;
+  priority?: number;
 }
 
 interface Delivery {
@@ -279,8 +280,13 @@ class RelayRoom implements Channel {
     if (!peer || peer.expiresAt <= now) return;
     const frames = encodeData(value, false);
     if (!frames || this.outbox.length + frames.length > MAX_OUTBOX) return;
+    const type = value && typeof value === 'object' ? (value as { t?: unknown }).t : undefined;
+    const transient = type === 'reaction' || type === 'typing';
+    const priority = typeof type === 'string' && !/^(room-chat$|chat$|reaction$|typing$|image-)/.test(type) ? 1 : 0;
     for (const text of frames) {
-      this.outbox.push({ peer, text, backup: frames.length === 1, expiresAt: now + OUTBOX_TTL });
+      this.outbox.push({ peer, text, priority, backup: frames.length === 1,
+        expiresAt: now + (transient ? 1500 : OUTBOX_TTL),
+        ...(transient ? { isPending: () => typeof document === 'undefined' || !document.hidden } : {}) });
     }
     this.flushOutbox(now);
   }
@@ -712,6 +718,7 @@ class RelayRoom implements Channel {
     const alive = (frame: Outbound) => frame.expiresAt > now && frame.peer.expiresAt > now && (frame.isPending?.() ?? true);
     this.outbox = this.outbox.filter(alive);
     this.bulkOutbox = this.bulkOutbox.filter(alive);
+    this.outbox.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
     this.flushFrames(this.outbox, now);
     this.flushFrames(this.bulkOutbox, now, this.bulkBudget);
     // Presence/expiry housekeeping runs every 500 ms. Drain photo fragments more
@@ -753,7 +760,14 @@ class RelayRoom implements Channel {
               queue.length < (extra ? MAX_BULK_OUTBOX : MAX_OUTBOX) && !queue.includes(frame)) queue.push(frame);
         }) || sent;
       }
-      if (sent) frames.splice(i, 1);
+      if (sent) {
+        frames.splice(i, 1);
+        if (extra && frames.length > 1) {
+          // Preserve fragment order within each recipient while sharing the budget.
+          const next = frames.findIndex((item) => item.peer !== peer);
+          if (next > 0) frames.push(...frames.splice(0, next));
+        }
+      }
       else i++;
     }
   }

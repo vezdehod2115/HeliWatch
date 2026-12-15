@@ -691,6 +691,21 @@ describe('RoomClient: чат, реакции, «печатает…»', () => {
       throw new Error('typing не дошёл');
     }
   });
+
+  it('discards reactions delayed in the background and still accepts fresh ones', async () => {
+    let now = Date.now();
+    const { host, guest, guestChannel, guestEvents } = await createPair('site', undefined, () => now);
+    const hostId = host.memberList.find((member) => member.host)!.userId;
+    const stale = createEnvelope('reaction', { emoji: '🔥' }, hostId, host.roomMeta.code, { now: now - 10000 });
+    guestChannel.onMessage?.(stale, 'peer-host');
+    await settle(host, guest);
+    expect(guestEvents.filter((event) => event.type === 'reaction')).toHaveLength(0);
+    now += 1;
+    host.sendReaction('🔥');
+    await settle(host, guest);
+    expect(guestEvents.filter((event) => event.type === 'reaction')).toHaveLength(1);
+    host.stop(); guest.stop();
+  });
 });
 
 describe('RoomClient: стрим файла хоста (этап 5)', () => {

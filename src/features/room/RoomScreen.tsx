@@ -1,3 +1,5 @@
+import { createMemberJoinLog } from '../chat/memberJoins';
+import type { MemberInfo } from '../../net/protocol';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createStore } from 'zustand';
 import type { PlaybackControlActions } from '../../app/PlaybackControls';
@@ -655,7 +657,8 @@ export function RoomScreen({
       .catch(() => undefined);
 
     useChatStore.getState().init(code, { saveHistory: settings.chatHistory });
-    const activeChat = () => !roomMediaStopped.current && useChatStore.getState().roomCode === code;
+    let historyActive = true;
+    const activeChat = () => historyActive && !roomMediaStopped.current && useChatStore.getState().roomCode === code;
     const loadingHistory = () => activeChat() && useChatStore.getState().saveHistory;
     void readSetting<unknown>(SETTINGS_KEYS.emojiRecent, []).then((recents) => {
       if (activeChat()) useChatStore.getState().setRecents(sanitizeRecent(recents));
@@ -674,6 +677,7 @@ export function RoomScreen({
             name: self ? profile.displayName : 'Друг',
             color: self ? profile.nameColor : '#9dbfb7',
             ts: row.ts,
+            system: row.id.startsWith('room-join:'),
             self,
           };
           if (row.kind === 'text') {
@@ -683,16 +687,27 @@ export function RoomScreen({
           if (!row.imagePath) {
             continue;
           }
-          const url = await mediaImageUrl(row.imagePath, { owned: true });
-          const store = useChatStore.getState();
-          if (url) {
-            if (!loadingHistory() || store.images[row.id]) URL.revokeObjectURL(url);
-            else store.setImage(row.id, url);
-          }
-          if (!loadingHistory()) return;
-          if (store.images[row.id] || url) messages.push({ ...base, kind: 'image', imageId: row.id });
+          messages.push({ ...base, kind: 'image', imageId: row.id, historyPhoto: 'loading' });
         }
         useChatStore.getState().loadMessages(messages);
+        const pending = stored.filter((row) => row.kind === 'image' && row.imagePath);
+        let index = 0;
+        const worker = async () => {
+          while (loadingHistory()) {
+            const row = pending[index++];
+            if (!row) return;
+            if (!useChatStore.getState().messages.some((message) => message.imageId === row.id)) continue;
+            const url = await mediaImageUrl(row.imagePath!, { owned: true }).catch(() => null);
+            const store = useChatStore.getState();
+            if (!url) {
+              if (loadingHistory() && !store.images[row.id]) store.updateMessage(row.id, { historyPhoto: 'missing' });
+              continue;
+            }
+            if (!loadingHistory() || store.images[row.id] || !store.messages.some((message) => message.imageId === row.id)) URL.revokeObjectURL(url);
+            else store.setImage(row.id, url);
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
       })();
     }
 
@@ -754,6 +769,14 @@ export function RoomScreen({
       },
     });
 
+    const memberJoinEvents = createMemberJoinLog(code);
+    const logMemberJoins = (members: MemberInfo[]) => {
+      for (const message of memberJoinEvents(members)) {
+        const chat = useChatStore.getState();
+        chat.addMessage(message);
+        if (chat.saveHistory) void saveRoomMessage(code, message).catch(() => undefined);
+      }
+    };
     const handleEvent = (event: RoomEvent) => {
       if (clientRef.current !== client) return;
       const store = useRoomStore.getState();
@@ -764,12 +787,14 @@ export function RoomScreen({
             setRemoteStreams({});
             setVoiceActive(false);
           }
+          if (event.phase === 'joined') logMemberJoins(client.memberList);
           store.patch({ phase: event.phase, ...(event.message ? { hint: event.message } : {}) });
           break;
         case 'strategy':
           store.patch({ strategy: event.strategy });
           break;
         case 'members':
+          if (store.phase === 'joined') logMemberJoins(event.members);
           store.patch({ members: event.members });
           break;
         case 'meta':
@@ -867,6 +892,7 @@ export function RoomScreen({
           break;
         }
         case 'joined': {
+          logMemberJoins(event.members);
           modeRef.current = event.meta.mode;
           store.patch({
             phase: 'joined',
@@ -1260,6 +1286,7 @@ export function RoomScreen({
     void client.start();
 
     return () => {
+      historyActive = false;
       clientRef.current = null;
       stopRoomMedia();
       lobbyRef.current?.stop();
@@ -1938,6 +1965,7 @@ export function RoomScreen({
 
   // Пауза сохраняет палитру текущего кадра.
   useEffect(() => {
+    trackerRef.current?.updateActivity(view.playing, voiceActive && !voiceMuted);
     playingRef.current = view.playing;
     micOnRef.current = voiceActive && !voiceMuted;
     document.documentElement.dataset.hwAmbientPlaying = String(view.playing);

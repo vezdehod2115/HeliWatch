@@ -40,6 +40,16 @@ function FloatingReactionItem({
 
 /** Всплывающие реакции поверх видео: тап по эмодзи виден всем в комнате. */
 export function FloatingReactions({ reactions, onDone }: FloatingReactionsProps) {
+  useEffect(() => {
+    const expire = () => {
+      for (const reaction of reactions) {
+        if (document.hidden || Date.now() - reaction.at >= REACTION_FLOAT_MS) onDone(reaction.key);
+      }
+    };
+    document.addEventListener('visibilitychange', expire);
+    expire();
+    return () => document.removeEventListener('visibilitychange', expire);
+  }, [reactions, onDone]);
   const now = Date.now();
   const visible = reactions.filter((reaction) => reaction.at + REACTION_FLOAT_MS > now);
   if (visible.length === 0) {

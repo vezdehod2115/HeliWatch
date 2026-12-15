@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { connectTrystero } from './trystero';
+import { sendImage } from './blobs';
+import { admittedBlobTransport } from './admittedBlobTransport';
 
 const { joinRoom, getRelaySockets } = vi.hoisted(() => ({ joinRoom: vi.fn(), getRelaySockets: vi.fn() }));
 vi.mock('trystero/nostr', () => ({ joinRoom, getRelaySockets, selfId: 'self' }));
@@ -31,10 +33,38 @@ function fakeRoom() {
     leave: vi.fn(async () => undefined),
   };
   joinRoom.mockReturnValue(room);
-  return { room, actions, finishAttach: () => finishAttach() };
+  return { room, actions, peers, finishAttach: () => finishAttach() };
 }
 
 describe('Trystero: сигналы комнаты и каналы данных', () => {
+  it.each(['image-start', 'chunk', 'image-end'])('reports %s action failures through the real channel adapter', async (stage) => {
+    const { actions } = fakeRoom();
+    const channel = await connectTrystero('nostr', 'local-test');
+    actions.get('hw')!.send.mockImplementation(async (envelope: { t: string }) => {
+      if (envelope.t === stage) throw new Error('transport refused');
+    });
+    if (stage === 'chunk') actions.get('hw-blob')!.send.mockRejectedValue(new Error('transport refused'));
+    const transport = admittedBlobTransport({ channel, currentChannel: () => channel, recipients: ['present'],
+      admitted: () => true, selfUserId: 'self', roomId: 'room', now: Date.now });
+    const result = await sendImage({ transport, id: 'photo', bytes: new Uint8Array(1024),
+      mime: 'image/jpeg', w: 1, h: 1, to: 'present', chunkGapMs: 0 });
+    expect(result).toMatchObject({ ok: false });
+    expect(actions.get(stage === 'chunk' ? 'hw-blob' : 'hw')!.send).toHaveBeenCalled();
+    channel.leave();
+  });
+
+  it.each(['leave', 'replace'])('rejects a slow confirmed send after peer %s', async (change) => {
+    const { actions, peers } = fakeRoom();
+    const channel = await connectTrystero('nostr', 'local-test');
+    let finish!: () => void;
+    actions.get('hw-blob')!.send.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const pending = channel.sendBlobConfirmed!(new ArrayBuffer(1), 'present');
+    if (change === 'leave') channel.leave();
+    else peers.present = {};
+    finish();
+    await expect(pending).rejects.toThrow('Канал изменился');
+    channel.leave();
+  });
   it('использует один расширенный набор Nostr-релеев для комнаты и лобби', async () => {
     joinRoom.mockClear();
     fakeRoom();

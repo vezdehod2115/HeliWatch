@@ -805,6 +805,10 @@ export interface ChatMessage {
   color: string;
   ts: number;
   kind: ChatKind;
+  /** Локальное событие комнаты, отдельно от пользовательских сообщений. */
+  system?: boolean;
+  /** История загружается с диска и не является сетевой передачей. */
+  historyPhoto?: 'loading' | 'missing';
   text?: string;
   replyTo?: string;
   imageId?: string;

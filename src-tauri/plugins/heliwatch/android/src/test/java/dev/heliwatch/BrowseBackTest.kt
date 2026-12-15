@@ -31,10 +31,7 @@ class BrowseBackTest {
   }
 
   private fun installSearch(view: WebView): Any {
-    val pageClass = HeliWatchBridge::class.java.declaredClasses.first { it.simpleName == "BrowsePage" }
-    val constructor = pageClass.declaredConstructors.first { it.parameterCount == 4 }
-    constructor.isAccessible = true
-    val page = constructor.newInstance("search", view, null, 0L)
+    val page = BrowsePage("search", view)
     ReflectionHelpers.setField(HeliWatchBridge, "browsePage", page)
     return page
   }

@@ -16,11 +16,23 @@ export function getDb(): Promise<Database | null> {
     database = isNativeRuntime()
       ? Database.load(DB_URL).catch((error: unknown) => {
           console.error('[heliwatch] не удалось открыть SQLite', error);
+          database = null;
           return null;
         })
       : Promise.resolve(null);
   }
   return database;
+}
+
+/** Строгое чтение для экспорта: отказ не превращается в пустую таблицу. */
+export async function selectRowsStrict<T>(query: string, values: unknown[] = []): Promise<T[]> {
+  const db = await getDb();
+  if (!db) throw new Error('Не удалось открыть SQLite. Повторите экспорт бэкапа');
+  try {
+    return await db.select<T[]>(query, values);
+  } catch {
+    throw new Error('Не удалось прочитать SQLite. Бэкап не создан; повторите экспорт');
+  }
 }
 
 /** SELECT: при ошибке — пустой массив и запись в консоль, UI не падает. */
