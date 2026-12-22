@@ -12,19 +12,38 @@ internal data class SitePlaybackSample(
   val width: Int,
   val height: Int,
   val source: String,
+  private val document: Long,
+  private val player: String?,
+  private val roomId: String? = SessionState.roomId,
+  private val resumeOnly: Boolean = false,
 ) {
   fun apply(nowMs: Long) {
+    if (roomId == null || !SessionState.isCurrent(roomId) || SessionState.mode != "site") return
+    if (!resumeOnly) lastReady = takeIf { found && document >= 0 && source.isNotBlank() }
     SessionState.update(
       nowMs, playing = playing, positionMs = positionMs, durationMs = durationMs,
       playbackRate = rate, width = width, height = height, hasMedia = found,
-      canControl = true, canSeek = true,
+      canControl = found, canSeek = found && !resumeOnly,
     )
   }
 
   companion object {
+    private var lastReady: SitePlaybackSample? = null
+
     fun from(message: JSONObject): SitePlaybackSample? {
       if (message.optString("t") != "video") return null
       val found = message.opt("found") as? Boolean ?: return null
+      val document = message.optLong("document", -1)
+      val source = (message.opt("src") as? String).orEmpty().take(2048)
+      val player = message.optJSONArray("player")?.toString()
+      // A paused WebView player can drop its metadata until the next play().
+      // Keep the last confirmed position and artwork only for that same player.
+      val previous = lastReady
+      if (!found && previous != null && SessionState.hasMedia && previous.roomId == SessionState.roomId &&
+        document == previous.document && source == previous.source && player == previous.player &&
+        message.opt("startable") == true && message.optInt("count") > 0 && message.optInt("error") == 0) {
+        return previous.copy(playing = false, resumeOnly = true)
+      }
       fun seconds(key: String): Long = message.optDouble(key)
         .takeIf { it.isFinite() && it >= 0 }?.times(1_000)?.coerceAtMost(Long.MAX_VALUE.toDouble())?.toLong() ?: 0
       fun dimension(key: String): Int = message.optDouble(key)
@@ -37,11 +56,14 @@ internal data class SitePlaybackSample(
         rate = message.optDouble("rate").takeIf { it.isFinite() && it > 0 } ?: 1.0,
         width = if (found) dimension("width") else 0,
         height = if (found) dimension("height") else 0,
-        source = if (found) message.optString("src").take(2048) else "",
+        source = if (found) source else "",
+        document = document,
+        player = player,
       )
     }
 
     fun clear(nowMs: Long) {
+      lastReady = null
       SessionState.update(nowMs, playing = false, hasMedia = false, width = 0, height = 0)
     }
   }

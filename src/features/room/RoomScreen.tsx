@@ -22,7 +22,7 @@ import {
   type BrowseQueueIntent,
 } from './siteQueue';
 import { SiteBrowseSession } from './siteBrowseSession';
-import { canStartSitePlayback, guestSiteUrl, planSiteAlignment } from './sitePlayback';
+import { canStartSitePlayback, guestSiteUrl, pendingSiteSample, planSiteAlignment, siteVideoBusy } from './sitePlayback';
 import { LocalPlayer, type LocalPlayerHandle } from '../localplay/LocalPlayer';
 import {
   RemoteStreamPlayer,
@@ -319,8 +319,8 @@ export function RoomScreen({
     playRequested: boolean;
     replay: boolean;
   } | null>(null);
-  const guestSiteSyncUrl = useRef('');
-  const guestStartupSource = useRef('');
+  const siteAlignmentUrl = useRef('');
+  const siteStartupSource = useRef('');
   const nextQueueRef = useRef<() => void>(() => undefined);
 
   notifyRef.current = notify;
@@ -416,8 +416,19 @@ export function RoomScreen({
     if (roomMediaStopped.current) return;
     if (modeRef.current === 'site') {
       // Поиск — отдельный WebView; команды актуальны только для готового плеера комнаты.
-      const { loading, video } = siteRef.current.getStatus();
-      if (queueLaunch.current || guestSiteSyncUrl.current || loading || !video.found) return;
+      const page = siteRef.current.getStatus();
+      if (queueLaunch.current || page.loading) return;
+      if (!page.video.found) {
+        const target = clientRef.current?.playback.src.url ?? '';
+        if (!canStartSitePlayback(target, page)) return;
+        if (action.kind === 'play') {
+          if (siteAlignmentUrl.current) return; // alignSitePlayback уже запросил запуск
+          siteAlignmentUrl.current = target;
+          siteStartupSource.current = `${target}|${page.video.src}`;
+        } else if (action.kind === 'pause') {
+          siteStartupSource.current = '';
+        } else return;
+      } else if (siteAlignmentUrl.current) return;
       applyingRemoteUntil.current = Date.now() + 800;
       siteRef.current.applyPlayback(action);
     } else if (localRef.current?.video()?.readyState) {
@@ -480,8 +491,8 @@ export function RoomScreen({
     clearRateCorrection();
     lastLoadedUrl.current = url;
     loadedPlayer.current = playerKey;
-    guestSiteSyncUrl.current = url === BLANK_URL ? '' : url;
-    guestStartupSource.current = '';
+    siteAlignmentUrl.current = url === BLANK_URL ? '' : url;
+    siteStartupSource.current = '';
     const page = siteRef.current.getStatus();
     const samePage = sameSiteQueueUrl(url, page.url);
     if (playerChanged && samePage && !page.loading && page.hookReady && Array.isArray(player)) {
@@ -811,7 +822,7 @@ export function RoomScreen({
           if (modeRef.current === 'site') {
             lastPublishedUrl.current = client.playback.src.url ?? '';
             lastLoadedUrl.current = '';
-            guestSiteSyncUrl.current = '';
+            siteAlignmentUrl.current = '';
             if (!event.self) {
               queueLaunch.current = null;
               exitBrowse();
@@ -960,7 +971,7 @@ export function RoomScreen({
           applyRemote(event.action);
           break;
         case 'correction':
-          if (modeRef.current !== 'site' || (!guestSiteSyncUrl.current && !queueLaunch.current)) {
+          if (modeRef.current !== 'site' || (!siteAlignmentUrl.current && !queueLaunch.current)) {
             applyCorrection(event.action);
           }
           break;
@@ -1453,11 +1464,14 @@ export function RoomScreen({
             ? (event.data as Record<string, unknown>)
             : {};
         if (event.event === 'note' && queueLaunch.current?.playRequested) queueLaunch.current = null;
-        if (event.event !== 'video' || queueLaunch.current || guestSiteSyncUrl.current) return;
+        if (event.event !== 'video') return;
         const videoEvent = typeof data.event === 'string' ? data.event : '';
+        // Не пропускаем ожидание данных и его окончание даже внутри окна защиты от эха.
+        clientRef.current?.setSiteBuffering(siteVideoBusy(data));
+        if (queueLaunch.current || siteAlignmentUrl.current) return;
         if (data.found !== true || !videoEvent || videoEvent === 'selected') return;
         if (videoEvent.startsWith('remote-')) {
-          if (videoEvent === 'remote-pause' || videoEvent === 'remote-seek') {
+          if (videoEvent === 'remote-pause' || (videoEvent === 'remote-seek' && !data.seeking)) {
             clientRef.current?.confirmSitePause(videoDataSample(data));
           }
           return;
@@ -1518,6 +1532,7 @@ export function RoomScreen({
       queueLaunch.current = null;
     }
     if (sameSiteQueueUrl(url, lastPublishedUrl.current)) return;
+    siteAlignmentUrl.current = '';
     lastPublishedUrl.current = url;
     const video = site.getStatus().video;
     client.publishSiteUrl(url, video.found ? video : undefined);
@@ -1531,9 +1546,9 @@ export function RoomScreen({
     const client = clientRef.current;
     const page = site.getStatus();
     const { video, loading } = page;
-    const { mode, phase, stateReceivedAt } = useRoomStore.getState();
+    const { mode, phase } = useRoomStore.getState();
     if (!client || mode !== 'site' || phase !== 'joined' || loading) return;
-    if (client.selfIsHost) {
+    if (client.selfIsHost && queueLaunch.current) {
       const launch = queueLaunch.current;
       if (!launch || !canStartSitePlayback(launch.url, page)) return;
       if (video.found && video.playing) {
@@ -1547,23 +1562,24 @@ export function RoomScreen({
       }
       return;
     }
-    const target = guestSiteSyncUrl.current;
+    const target = siteAlignmentUrl.current;
     if (!target) return;
     if (!video.found) {
+      if (!client.playback.playing) siteStartupSource.current = '';
       const source = `${target}|${video.src}`;
       if (client.playback.playing && sameSiteQueueUrl(client.playback.src.url ?? '', target) &&
-        canStartSitePlayback(target, page) && !video.playing && guestStartupSource.current !== source) {
-        guestStartupSource.current = source;
+        canStartSitePlayback(target, page) && !video.playing && siteStartupSource.current !== source) {
+        siteStartupSource.current = source;
         site.applyPlayback({ kind: 'play' });
       }
       return;
     }
     const now = Date.now();
     const actions = planSiteAlignment(
-      target, page, client.playback, stateReceivedAt || now, now,
+      target, page, client.playback, client.playbackReceivedAt || now, now,
     );
     if (actions === null) return;
-    guestSiteSyncUrl.current = '';
+    siteAlignmentUrl.current = '';
     for (const action of actions) applyRemote(action);
   });
 
@@ -1571,11 +1587,11 @@ export function RoomScreen({
 
   useEffect(() => site.onEvent((event) => {
     if (event.browseId === undefined && event.t === 'page' && event.event === 'video' &&
-        (queueLaunch.current || guestSiteSyncUrl.current) && !roomMediaStopped.current) alignSitePlayback();
+        (queueLaunch.current || siteAlignmentUrl.current) && !roomMediaStopped.current) alignSitePlayback();
   }), [site.onEvent]);
 
   useEffect(() => useRoomStore.subscribe((state, previous) => {
-    if (state.playback !== previous.playback && guestSiteSyncUrl.current && !roomMediaStopped.current) {
+    if (state.playback !== previous.playback && siteAlignmentUrl.current && !roomMediaStopped.current) {
       alignSitePlayback();
     }
   }), []);
@@ -1977,13 +1993,31 @@ export function RoomScreen({
   }, [site.status.ageGate?.at]);
 
   const applyAndReport = (action: PlaybackAction) => {
-    if (roomMediaStopped.current || !found || streamViewer) {
+    if (roomMediaStopped.current || streamViewer) {
       return;
     }
     if (snapshot.mode === 'site') {
-      if (siteRef.current.getStatus().loading || guestSiteSyncUrl.current) return;
+      const page = siteRef.current.getStatus();
+      if (page.loading) return;
+      if (!page.video.found) {
+        const client = clientRef.current;
+        if (!client || (action.kind !== 'play' && action.kind !== 'pause')) return;
+        const sample = pendingSiteSample(page, client.playback, client.playbackReceivedAt, Date.now());
+        if (!sample) return;
+        const target = client.playback.src.url!;
+        siteAlignmentUrl.current = target;
+        siteStartupSource.current = action.kind === 'play' ? `${target}|${page.video.src}` : '';
+        siteRef.current.applyPlayback(action);
+        // При повторе заблокированного запуска играющей комнаты гость не меняет ведущего.
+        if (sample.playing !== (action.kind === 'play')) {
+          reportAction(action, { ...sample, playing: action.kind === 'play' });
+        }
+        return;
+      }
+      if (siteAlignmentUrl.current) return;
       siteRef.current.applyPlayback(action);
     } else {
+      if (!found) return;
       // UI/медиасессия получают подтверждённое состояние из событий <video>.
       if (action.kind === 'play') onPlayed();
       localRef.current?.apply(action);
@@ -2051,6 +2085,7 @@ export function RoomScreen({
       return;
     }
     queueLaunch.current = null;
+    siteAlignmentUrl.current = '';
     clearRateCorrection();
     lastPublishedUrl.current = url;
     client.publishSiteUrl(url);
@@ -2105,6 +2140,7 @@ export function RoomScreen({
   };
 
   const beginSiteLaunch = (item: QueueItem, adoptBrowseId?: string): void => {
+    siteAlignmentUrl.current = '';
     queueLaunch.current = {
       url: item.url,
       previousUrl: urlRef.current,
@@ -2387,6 +2423,7 @@ export function RoomScreen({
               {!pipActive && !browse && connected && (
                 <VideoWindow
                   found={siteVideo.found}
+                  canResume={canStartSitePlayback(clientRef.current?.playback.src.url ?? '', site.status)}
                   sourceSelected={!siteStandby}
                   loadFailed={!!site.status.loadError}
                   videoWidth={siteVideo.width}

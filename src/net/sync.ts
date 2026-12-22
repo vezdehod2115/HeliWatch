@@ -2,7 +2,7 @@
  * Автокоррекция расхождения воспроизведения (§4.5.3) и лимиты команд.
  *
  * Чистые функции без таймеров и DOM: их проверяют тесты, а UI лишь исполняет
- * решение. Сайты выравниваем перемоткой от 0.3 с. Для файлов при дрейфе
+ * решение. Для сайтов проверяем устойчивость отставания. Для файлов при дрейфе
  * 0.3–1.5 с временно меняем скорость. Не чаще одной коррекции в 2 с.
  */
 
@@ -10,6 +10,7 @@ import type { PlaybackAction, PlaybackSample, PlaybackState } from './protocol';
 import { clampRate, projectState } from './protocol';
 
 export const SEEK_THRESHOLD_SEC = 1.5;
+export const SITE_SEEK_THRESHOLD_SEC = 1;
 export const RATE_THRESHOLD_SEC = 0.3;
 export const RATE_HOLD_MS = 4000;
 export const CORRECTION_COOLDOWN_MS = 2000;
@@ -22,6 +23,8 @@ export interface CorrectionInput {
   now: number;
   /** Когда применялась предыдущая коррекция; 0 — ещё не было. */
   lastCorrectionAt: number;
+  /** Явный запрос пользователя на синхронизацию с ведущим. */
+  manualSiteSync?: boolean;
 }
 
 /**
@@ -50,7 +53,8 @@ export function planCorrection(input: CorrectionInput): PlaybackAction | null {
   if (remote.src.mode === 'site') {
     const rate = clampRate(remote.rate);
     if (Math.abs(local.rate - rate) > 0.01) return { kind: 'rate', rate };
-    return distance >= RATE_THRESHOLD_SEC ? { kind: 'seek', t: target } : null;
+    const threshold = shouldPlay && !input.manualSiteSync ? SITE_SEEK_THRESHOLD_SEC : RATE_THRESHOLD_SEC;
+    return distance >= threshold ? { kind: 'seek', t: target } : null;
   }
   if (distance > SEEK_THRESHOLD_SEC || (!shouldPlay && distance >= RATE_THRESHOLD_SEC)) {
     return { kind: 'seek', t: target };
@@ -69,6 +73,69 @@ export function planCorrection(input: CorrectionInput): PlaybackAction | null {
 
   const rate = clampRate(remote.rate);
   return Math.abs(local.rate - rate) > 0.01 ? { kind: 'rate', rate } : null;
+}
+
+/**
+ * Перемотка сама может остановить декодер. Для автоматического перехода во
+ * время просмотра нужны два разных снимка ведущего и движение кадров гостя.
+ * Повторные timeupdate по одному запоздавшему state ничего не подтверждают.
+ */
+export class SiteSyncGuard {
+  private pending?: { remote: PlaybackState; position: number; at: number; direction: number };
+  private manual?: PlaybackState;
+  private busy = false;
+  private settledAt = 0;
+
+  reset(): void {
+    this.pending = undefined;
+    this.manual = undefined;
+  }
+
+  setBusy(busy: boolean, now: number): void {
+    if (busy === this.busy) return;
+    this.busy = busy;
+    this.reset();
+    // Дождаться первого нормального интервала timeupdate после возобновления.
+    if (!busy) this.settledAt = now + 1000;
+  }
+
+  get buffering(): boolean { return this.busy; }
+
+  requestManual(remote: PlaybackState): void {
+    this.manual = remote;
+  }
+
+  plan(input: CorrectionInput, sample: PlaybackSample, sampledAt: number): PlaybackAction | null {
+    const { remote, local, now, receivedAt } = input;
+    const manualSiteSync = this.manual === remote;
+    this.manual = undefined;
+    const action = planCorrection({ ...input, manualSiteSync,
+      lastCorrectionAt: manualSiteSync ? 0 : input.lastCorrectionAt });
+    if (action?.kind !== 'seek' || !remote.playing || !local.playing) {
+      this.pending = undefined;
+      return action;
+    }
+    if (this.busy || (!manualSiteSync && sampledAt < this.settledAt)) return null;
+    if (manualSiteSync) {
+      this.reset();
+      return action;
+    }
+    // Не экстраполируем пропущенные heartbeat во время обрыва связи.
+    if (now - receivedAt > 7000) {
+      this.reset();
+      return null;
+    }
+    const direction = Math.sign(action.t! - local.time);
+    const previous = this.pending;
+    if (!previous || previous.direction !== direction || sampledAt - previous.at > 7000) {
+      this.pending = { remote, direction, position: sample.time, at: sampledAt };
+      return null;
+    }
+    if (remote === previous.remote || sampledAt - previous.at < 800 ||
+        sample.time <= previous.position || remote.t <= previous.remote.t) return null;
+    this.reset();
+    return action;
+  }
 }
 
 /**

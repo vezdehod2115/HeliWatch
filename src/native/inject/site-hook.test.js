@@ -171,6 +171,92 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('video in open shadow DOM (VK Video)', () => {
+  const vkUrl = 'https://vkvideo.ru/video-1_2';
+
+  it('resumes the new shadow video immediately when VK replaces it during a pause', () => {
+    const old = video({ paused: true, play: vi.fn() });
+    const replacement = video({ paused: true, play: vi.fn(function () { this.paused = false; }) });
+    const videos = [old];
+    const host = element();
+    host.shadowRoot = element({ host, querySelectorAll: s => s === 'video' ? videos : [] });
+    const page = load({ href: vkUrl, videos: [], configureDocument(doc) {
+      doc.querySelectorAll = s => s === '*' ? [host] : [];
+    } });
+    old.isConnected = false;
+    videos[0] = replacement;
+    page.mutate({ type: 'childList', target: host.shadowRoot, addedNodes: [replacement], removedNodes: [old] });
+    expect(page.hook.apply({ cmd: 'play' })).toBe(true);
+    expect(old.play).not.toHaveBeenCalled();
+    expect(replacement.play).toHaveBeenCalledOnce();
+    expect(page.messages.at(-1)).toMatchObject({ event: 'remote-play', playing: true });
+  });
+
+  it.each(['abort', 'throw', 'pause', 'silent'])('retries an interrupted VK resume once (%s)', async reason => {
+    const clip = video({ paused: true, currentTime: 12, playbackRate: 1.25, play: vi.fn(function () {
+      this.paused = false;
+      this.emit('play');
+      this.emit('playing');
+      return Promise.resolve();
+    }) });
+    clip.play.mockImplementationOnce(function () {
+      if (reason === 'abort') return Promise.reject({ name: 'AbortError' });
+      if (reason === 'throw') throw Object.assign(new Error(), { name: 'AbortError' });
+      if (reason === 'pause') {
+        this.paused = false;
+        setTimeout(() => { this.paused = true; this.emit('pause'); }, 120);
+        return Promise.resolve();
+      }
+    });
+    const page = load({ href: vkUrl, videos: [clip] });
+    page.hook.apply({ cmd: 'play' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(clip.play).toHaveBeenCalledTimes(2);
+    expect(page.document.listeners.get('pointerdown')).toHaveLength(0);
+    expect(clip).toMatchObject({ paused: false, currentTime: 12, playbackRate: 1.25 });
+    expect(page.messages.some(m => m.event === 'play' || m.event === 'pause' || m.t === 'note')).toBe(false);
+    expect(page.messages.filter(m => m.event === 'remote-play').at(-1)?.playing).toBe(true);
+  });
+
+  it('honours a new explicit pause while waiting to retry and a later manual pause after a successful play', async () => {
+    const clip = video({ paused: true, play: vi.fn(function () {
+      this.paused = false;
+      return Promise.resolve();
+    }), pause() { this.paused = true; this.emit('pause'); } });
+    const page = load({ href: vkUrl, videos: [clip] });
+    page.hook.apply({ cmd: 'play' });
+    await vi.advanceTimersByTimeAsync(100);
+    clip.pause();
+    page.hook.apply({ cmd: 'pause' });
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(clip.play).toHaveBeenCalledOnce();
+    page.hook.apply({ cmd: 'play' });
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(page.document.listeners.get('pointerdown')).toHaveLength(0);
+    clip.pause();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(clip.play).toHaveBeenCalledTimes(2);
+    expect(page.messages.filter(m => m.t === 'video').at(-1)).toMatchObject({ event: 'pause', playing: false });
+  });
+
+  it.each(['pause', 'pointerdown', 'source', 'page', 'detached', 'denied', 'other site', 'exhausted'])(
+    'does not keep trying to resume after %s', async reason => {
+      const clip = video({ paused: true, pause: vi.fn(), play: vi.fn(() => Promise.reject({
+        name: reason === 'denied' ? 'NotAllowedError' : 'AbortError',
+      })) });
+      const page = load({ href: reason === 'other site' ? 'https://example.com/' : vkUrl, videos: [clip] });
+      page.hook.apply({ cmd: 'play' });
+      if (reason === 'pause') page.hook.apply({ cmd: 'pause' });
+      if (reason === 'pointerdown') page.document.emit('pointerdown');
+      if (reason === 'source') clip.currentSrc = 'blob:new';
+      if (reason === 'page') page.location.pathname = '/video-1_3';
+      if (reason === 'detached') clip.isConnected = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(clip.play).toHaveBeenCalledTimes(reason === 'exhausted' ? 2 : 1);
+      expect(clip.paused).toBe(true);
+      if (reason === 'pause') expect(page.messages.at(-1)).toMatchObject({ event: 'remote-pause', playing: false });
+    },
+  );
+
   it('starts the VK shadow video with a source child before currentSrc and metadata exist', () => {
     const url = 'https://vkvideo.ru/video-1_2';
     const main = video({ tagName: 'VIDEO', currentSrc: '', src: '', readyState: 0,
@@ -392,6 +478,29 @@ function embedded(parent, frames, options = {}) {
 }
 
 describe('cross-origin embedded players', () => {
+  it('relays VK resume and slow seek acknowledgement through the selected iframe', async () => {
+    const frames = [];
+    const clip = video({ paused: true, play: vi.fn(function () { this.paused = false; }) });
+    clip.play.mockImplementationOnce(() => Promise.reject({ name: 'AbortError' }));
+    const page = load({ videos: [], frames });
+    embedded(page, frames, { href: 'https://vkvideo.ru/video_ext.php?id=2', search: false, videos: [clip] });
+    await vi.advanceTimersByTimeAsync(300);
+    page.hook.apply({ cmd: 'play' });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(clip.play).toHaveBeenCalledTimes(2);
+    clip.seeking = true;
+    page.hook.apply({ cmd: 'seek', t: 17 });
+    vi.advanceTimersByTime(2400);
+    expect(page.messages.filter(m => m.t === 'video').at(-1)).toMatchObject({ seeking: true, time: 17 });
+    clip.seeking = false;
+    clip.emit('seeked');
+    vi.advanceTimersByTime(30);
+    expect(page.messages.filter(m => m.t === 'video').at(-1)).toMatchObject({
+      event: 'remote-seek', seeking: false, time: 17, playing: true,
+    });
+    expect(page.messages.some(m => m.event === 'seeked')).toBe(false);
+  });
+
   it.each([0, 1, 2])('bootstraps Allplay with no media source through its own API (%s iframe levels)', (depth) => {
     const url = 'https://aida-lordfilm.lol/';
     const clip = video({ currentSrc: '', src: '', readyState: 0, videoWidth: 0, videoHeight: 0,
@@ -856,6 +965,52 @@ describe('cross-origin embedded players', () => {
 });
 
 describe('authoritative site playback samples', () => {
+  it('distinguishes buffering and seeking from a deliberate pause', () => {
+    const clip = video();
+    const page = load({ videos: [clip] });
+    clip.emit('waiting');
+    page.hook.samplePlayback();
+    expect(page.messages.at(-1)).toMatchObject({ playing: true, buffering: true, seeking: false });
+    clip.emit('canplay');
+    expect(page.messages.at(-1)).toMatchObject({ buffering: false });
+    clip.readyState = 2;
+    clip.seeking = true;
+    clip.emit('seeking');
+    expect(page.messages.at(-1)).toMatchObject({ playing: true, buffering: true, seeking: true });
+    clip.seeking = false;
+    clip.paused = true;
+    clip.emit('pause');
+    expect(page.messages.at(-1)).toMatchObject({ playing: false, buffering: false, seeking: false });
+  });
+
+  it('suppresses only the final matching seeked even when a segment took several seconds to load', () => {
+    const clip = video({ currentTime: 2, seeking: true });
+    const page = load({ videos: [clip] });
+    page.hook.apply({ cmd: 'seek', t: 10 });
+    page.hook.apply({ cmd: 'seekBy', delta: 10 });
+    vi.advanceTimersByTime(4200);
+    clip.emit('seeked'); // superseded seek, still seeking to the second position
+    clip.seeking = false;
+    clip.currentTime = 20.04;
+    clip.emit('seeked');
+    expect(page.messages.at(-1)).toMatchObject({ event: 'remote-seek', seeking: false, time: 20.04 });
+    expect(page.messages.some(m => m.event === 'seeked')).toBe(false);
+    clip.emit('seeked');
+    expect(page.messages.at(-1).event).toBe('seeked');
+  });
+
+  it.each(['different position', 'new source', 'emptied'])('allows a manual seek after %s', reason => {
+    const clip = video();
+    const page = load({ videos: [clip] });
+    page.hook.apply({ cmd: 'seek', t: 8 });
+    vi.advanceTimersByTime(1200);
+    if (reason === 'different position') clip.currentTime = 15;
+    if (reason === 'new source') clip.currentSrc = 'blob:different';
+    if (reason === 'emptied') clip.emit('emptied');
+    clip.emit('seeked');
+    expect(page.messages.at(-1).event).toBe('seeked');
+  });
+
   it('не публикует запоздалое подтверждение setRate и пропускает ручную смену', () => {
     const media = video({ playbackRate: 1 });
     const page = load({ videos: [media] });

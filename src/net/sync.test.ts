@@ -61,9 +61,10 @@ describe('planCorrection', () => {
     expect(behind?.rate).toBeCloseTo(1.05, 5);
   });
 
-  it('сайт догоняет позицию без изменения выбранной скорости', () => {
-    expect(plan(local({ time: 11.2 }), remote())).toEqual({ kind: 'seek', t: 12 });
-    expect(plan(local({ time: 12.8 }), remote())).toEqual({ kind: 'seek', t: 12 });
+  it('при просмотре сайта пропускает отклонения меньше секунды и сохраняет выбранную скорость', () => {
+    expect(plan(local({ time: 11.2 }), remote())).toBeNull();
+    expect(plan(local({ time: 12.8 }), remote())).toBeNull();
+    expect(plan(local({ time: 11 }), remote())).toEqual({ kind: 'seek', t: 12 });
     expect(plan(local({ time: 13, rate: 1.5 }), remote({ rate: 1.5 }))).toBeNull();
     expect(plan(local({ time: 14, rate: 1.5 }), remote({ rate: 1.5 }))).toEqual({ kind: 'seek', t: 13 });
     expect(plan(local({ time: 11, rate: 0.95 }), remote())).toEqual({ kind: 'rate', rate: 1 });

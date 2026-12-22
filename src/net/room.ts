@@ -10,6 +10,7 @@
 import {
   CommandRateLimiter,
   planCorrection,
+  SiteSyncGuard,
 } from './sync';
 import type { Identity } from './identity';
 import {
@@ -241,8 +242,10 @@ interface PeerAuth {
   pending?: boolean;
   /** `peer-ready` уже отправлен: не дублируем при повторных welcome. */
   readyNotified?: boolean;
-  syncProbe?: { id?: string; at: number };
+  syncProbe?: { id?: string; at: number; manual?: boolean };
   siteDelayMs?: number;
+  /** Старый клиент шлёт команду без seq сразу после state. Оба ts с часов отправителя. */
+  siteState?: { ts: number; corrected?: PlaybackAction['kind'] };
   relayMedia?: boolean;
   profile?: ProfilePayload;
   joinedAt?: number;
@@ -386,6 +389,7 @@ export class RoomClient {
   private lastLocal: PlaybackSample | null = null;
   private lastLocalAt = 0;
   private lastCorrectionAt = 0;
+  private readonly siteSync = new SiteSyncGuard();
   /** Микрофон комнаты: переиспользуется при реконнекте без getUserMedia. */
   private voiceStream: MediaStream | null = null;
   private readonly pendingVoice = new Map<string, MediaStream>();
@@ -487,6 +491,11 @@ export class RoomClient {
 
   get playback(): PlaybackState {
     return this.stateValue;
+  }
+
+  /** Время снимка включает локальные команды, которые не возвращаются через сеть. */
+  get playbackReceivedAt(): number {
+    return this.stateReceivedAt;
   }
 
   get hostId(): string | null {
@@ -617,10 +626,21 @@ export class RoomClient {
       return;
     }
     sample = { ...sample, rate: action.kind === 'rate' ? action.rate ?? this.stateValue.rate : this.stateValue.rate };
+    if (this.meta.mode === 'site') {
+      if (action.kind === 'play' || action.kind === 'pause') sample.playing = action.kind === 'play';
+      if (action.kind === 'seek') sample.time = action.t ?? sample.time;
+    }
     this.setLocalPlayback(this.sourceWithDuration(sample), sample);
-    // Сначала назначаем driver'а на принимающей стороне, затем отправляем действие.
-    this.sendState();
-    this.sendCommand(action);
+    if (this.meta.mode === 'site') {
+      // Сохраняем типы и поля t/rate для старых клиентов. Новому достаточно любой
+      // из двух копий, даже если канал доставил команду раньше state.
+      const state = { ...this.stateValue, action: action.kind };
+      this.send('state', state);
+      this.send(action.kind, state);
+    } else {
+      this.sendState();
+      this.sendCommand(action);
+    }
     this.emitDebug();
   }
 
@@ -640,14 +660,14 @@ export class RoomClient {
       return;
     }
     const driver = this.peerForUser(this.stateValue.by);
-    if (this.meta.mode === 'site' && driver) this.probeSite(driver);
+    if (this.meta.mode === 'site' && driver) this.probeSite(driver, true);
     else this.send('resync', {});
   }
 
-  private probeSite(peer: PeerAuth): void {
+  private probeSite(peer: PeerAuth, manual = false): void {
     const at = this.now();
     const id = createUlid(at);
-    peer.syncProbe = { id, at };
+    peer.syncProbe = { id, at, manual };
     this.send('resync', { to: peer.userId }, peer.peerId, id);
   }
 
@@ -751,6 +771,7 @@ export class RoomClient {
   }
 
   private setLocalPlayback(source: PlaybackSource, sample: PlaybackSample): void {
+    this.siteSync.reset();
     const seq = this.stateValue.seq + 1;
     this.stateValue = stateFromSample(sample, source, seq, this.selfUserId);
     this.version = { seq, by: this.selfUserId };
@@ -1015,9 +1036,17 @@ export class RoomClient {
     }
   }
 
+  /** События ожидания приходят и между замерами, в том числе во время защиты от эха. */
+  setSiteBuffering(busy: boolean): void {
+    if (this.meta.mode !== 'site') return;
+    this.siteSync.setBusy(busy, this.now());
+    if (busy) this.lastLocal = null;
+  }
+
   /** Отметить локальное воспроизведение и, если нужно, скорректировать. */
   checkCorrection(sample: PlaybackSample): void {
     if (!this.canControl()) return;
+    if (sample.playing && this.siteSync.buffering) return;
     this.lastLocal = sample;
     this.lastLocalAt = this.now();
     if (this.stateValue.by === this.selfUserId) {
@@ -1465,6 +1494,7 @@ export class RoomClient {
 
   private heartbeat(): void {
     if (this.phaseValue !== 'joined') return;
+    if (this.siteSync.buffering && this.stateValue.playing) return;
     if (this.stateValue.by !== this.selfUserId) {
       if (this.meta.mode === 'site' && this.stateValue.playing) {
         const driver = this.peerForUser(this.stateValue.by);
@@ -1514,6 +1544,8 @@ export class RoomClient {
   }
 
   private resetPeerState(): void {
+    this.siteSync.reset();
+    this.siteSync.setBusy(false, this.now());
     const peers = [...this.peers.values()];
     const changed = this.channelValue !== null || peers.length > 0 || this.members.size > 0;
     this.disposeChannel();
@@ -2226,6 +2258,8 @@ export class RoomClient {
     if (refresh && this.stateValue.by !== next.by) {
       return;
     }
+    // Повтор явного действия не должен откатывать время или тратить лимит команд.
+    if (next.action && (refresh || !peer.limiter.allow(this.now()))) return;
     this.stateValue = {
       playing: next.playing,
       t: next.t,
@@ -2238,10 +2272,16 @@ export class RoomClient {
     const now = this.now();
     this.stateReceivedAt = now;
     if (next.src.mode === 'site') {
+      if (!refresh) {
+        this.siteSync.reset();
+        peer.siteState = { ts: envelope.ts };
+      }
+      if (next.action === 'seek' || next.action === 'play') this.lastLocal = null;
       // Оба замера на одних часах. Обычный heartbeat и старые ответы не измеряют RTT.
       const probe = peer.syncProbe;
       if (probe?.id && next.replyTo === probe.id) {
         const rtt = now - probe.at;
+        if (probe.manual && rtt >= 0 && rtt <= 2000) this.siteSync.requestManual(this.stateValue);
         if (rtt >= 0 && rtt <= 1000) {
           peer.siteDelayMs = peer.siteDelayMs === undefined ? rtt / 2 : (3 * peer.siteDelayMs + rtt / 2) / 4;
         }
@@ -2259,22 +2299,39 @@ export class RoomClient {
       receivedAt: this.stateReceivedAt,
       drift,
     });
-    this.applyCorrection();
+    if (next.action) {
+      const action = actionFromMessage(next.action, next);
+      if (action) this.emit({ type: 'command', action, from: envelope.from });
+    } else {
+      const correction = this.applyCorrection();
+      if (!refresh && peer.siteState) peer.siteState.corrected = correction?.kind;
+    }
     this.emitDebug();
   }
 
   private handleCommand(
-    envelope: { from: string; t: string; d: unknown },
+    envelope: Envelope,
     peer: PeerAuth,
   ): void {
+    if (isRecord(envelope.d) && envelope.d.action !== undefined) {
+      if (envelope.d.action === envelope.t) this.handleState(envelope, peer);
+      return;
+    }
     // Команду принимаем только от текущего driver'а: он авторитет по времени.
-    if (this.stateValue.by !== envelope.from || !peer.limiter.allow(this.now())) {
-      return;
-    }
+    if (this.stateValue.by !== envelope.from) return;
     const action = actionFromMessage(envelope.t, envelope.d);
-    if (!action) {
-      return;
+    if (!action) return;
+    if (this.meta.mode === 'site' && peer.siteState) {
+      const age = envelope.ts - peer.siteState.ts;
+      if (age < 0) return;
+      // У старых версий отсутствует seq в команде. Сопоставляем соседние
+      // сообщения без ожидания и не повторяем уже выполненную коррекцию.
+      if (age < 250 && (peer.siteState.corrected === action.kind ||
+        (action.kind === 'play' && !this.stateValue.playing) ||
+        (action.kind === 'pause' && this.stateValue.playing))) return;
     }
+    if (!peer.limiter.allow(this.now())) return;
+    if (this.meta.mode === 'site' && (action.kind === 'seek' || action.kind === 'play')) this.lastLocal = null;
     this.emit({ type: 'command', action, from: envelope.from });
   }
 
@@ -2289,6 +2346,7 @@ export class RoomClient {
       return;
     }
     if (to && this.meta.mode === 'site') {
+      if (this.siteSync.buffering && this.stateValue.playing) return;
       this.send('state', { ...this.playbackSnapshot(), replyTo: envelope.id }, peer.peerId);
     } else this.sendState(to ? peer.peerId : undefined);
   }
@@ -2552,7 +2610,7 @@ export class RoomClient {
     this.emit({ type: 'closed', reason });
   }
 
-  private applyCorrection(): void {
+  private applyCorrection(): PlaybackAction | undefined {
     if (!this.lastLocal || this.phaseValue !== 'joined') return;
     // Ведущий задаёт позицию, но сам сайт может восстановить старую скорость.
     const driver = this.stateValue.by === this.selfUserId;
@@ -2567,16 +2625,18 @@ export class RoomClient {
     const elapsed = (site ? age : Math.min(1000, age)) / 1000;
     const time = sample.playing ? sample.time + elapsed * sample.rate : sample.time;
     const local = { ...sample, time: sample.duration > 0 ? Math.min(time, sample.duration) : time };
-    const action = planCorrection({
+    const input = {
       local,
       remote: this.stateValue,
       receivedAt: this.stateReceivedAt,
       now,
       lastCorrectionAt: this.lastCorrectionAt,
-    });
+    };
+    const action = site ? this.siteSync.plan(input, sample, this.lastLocalAt) : planCorrection(input);
     if (!action || (driver && action.kind !== 'rate')) return;
     this.lastCorrectionAt = now;
     this.emit({ type: 'correction', action });
+    return action;
   }
 
   // ---------- Отправка ----------

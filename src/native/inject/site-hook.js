@@ -20,6 +20,8 @@
   var searchPage = window.__heliwatchSearch === true;
   var pipPlayback = window.__heliwatchPipPlayback;
   var REMOTE_GUARD_MS = 800;
+  var VK_RESUME_RETRY_MS = 180;
+  var SEEK_ACK_TOLERANCE_SEC = 0.25;
   var TIME_UPDATE_MS = 1000;
   var SELECTION_SCAN_MS = 120;
   var RECONCILE_MS = 1500;
@@ -144,6 +146,9 @@
   var state = {
     video: null,
     applyingUntil: 0,
+    playRequest: null,
+    remoteSeek: null,
+    waiting: false,
     lastTimePost: 0,
     volume: 1,
     frameVideo: null,
@@ -255,6 +260,7 @@
     var bestScore = -1;
     for (var i = 0; i < videos.length; i += 1) {
       var video = videos[i];
+      if (!video.isConnected) continue;
       var score = 0;
       try {
         if (!video.paused && video.readyState >= 1) {
@@ -310,6 +316,98 @@
       if (player && player.media === video && typeof player.play === 'function') return player;
     }
     return null;
+  }
+
+  function stopVkRetry() {
+    var request = state.playRequest;
+    if (!request || !request.retry) return;
+    request.retry = false;
+    clearTimeout(request.timer);
+    clearTimeout(request.expiry);
+    document.removeEventListener('pointerdown', stopVkRetry, true);
+    document.removeEventListener('keydown', stopVkRetry, true);
+  }
+
+  function cancelPlayRequest() {
+    stopVkRetry();
+    state.playRequest = null;
+  }
+
+  // VK иногда сам прерывает play() сразу после снятия паузы, в том числе
+  // без отклонения Promise. Разрешаем один повтор в рамках той же команды.
+  function retryVkResume(request) {
+    if (!request || !request.retry || request.timer !== null || now() >= request.until) return;
+    request.timer = setTimeout(function () {
+      request.timer = null;
+      var video = state.video;
+      if (state.playRequest !== request || !request.retry || now() >= request.until || state.browsing ||
+        location.href !== request.href || !video || !video.isConnected || video.ended || video.error ||
+        !video.paused || (video.srcObject || videoSource(video)) !== request.source) return;
+      state.applyingUntil = now() + REMOTE_GUARD_MS;
+      try {
+        playVideo(video, true);
+      } catch (_) {
+        cancelPlayRequest();
+        post({ t: 'note', message: 'Сайт не смог запустить видео' });
+      }
+      emitVideo('remote-play');
+    }, VK_RESUME_RETRY_MS);
+  }
+
+  function playVideo(video, retried) {
+    cancelPlayRequest();
+    var source = video.srcObject || videoSource(video);
+    var request = state.playRequest = {
+      source: source, href: location.href, timer: null, until: now() + REMOTE_GUARD_MS,
+      retry: !retried && video.paused && !video.ended && !!source &&
+        /(^|\.)(vkvideo\.ru|vk\.com|vk\.ru)$/i.test(location.hostname),
+    };
+    // Вмешательство пользователя в самом плеере тоже отменяет автоповтор.
+    if (request.retry) {
+      document.addEventListener('pointerdown', stopVkRetry, { passive: true, capture: true });
+      document.addEventListener('keydown', stopVkRetry, { passive: true, capture: true });
+      request.expiry = setTimeout(stopVkRetry, REMOTE_GUARD_MS);
+    }
+    ensureSound(video);
+    var owner = playbackOwner(video);
+    var promise;
+    try {
+      promise = owner ? owner.play() : video.play();
+    } catch (error) {
+      if (request.retry && error && error.name === 'AbortError') return retryVkResume(request);
+      cancelPlayRequest();
+      throw error;
+    }
+    if (video.paused) retryVkResume(request);
+    if (promise && typeof promise.then === 'function') {
+      promise.then(function () {
+        if (state.playRequest === request) emitVideo('remote-play');
+      }, function (error) {
+        if (state.playRequest !== request) return;
+        if (error && error.name === 'AbortError') retryVkResume(request);
+        else {
+          cancelPlayRequest();
+          post({ t: 'note', message: 'Сайт не смог запустить видео' });
+        }
+        emitVideo('remote-play');
+      });
+    }
+  }
+
+  function seekVideo(video, target) {
+    target = Math.max(0, target);
+    // seeked может прийти через несколько секунд после подгрузки сегмента.
+    // Ждём подтверждение именно этой позиции и этого источника.
+    var before = video.currentTime;
+    var seek = state.remoteSeek = { source: video.srcObject || videoSource(video), time: target };
+    try {
+      video.currentTime = target;
+      // Браузер может ограничить позицию доступным диапазоном трансляции.
+      if (video.currentTime !== before) seek.time = video.currentTime;
+    } catch (error) {
+      state.remoteSeek = null;
+      throw error;
+    }
   }
 
   function isVideoPage() {
@@ -476,6 +574,8 @@
       count: countVideos(),
       found: !!(video && video.readyState >= 1 && video.videoWidth > 0),
       playing: !!(video && !video.ended && (!video.paused || (pipPlayback && pipPlayback.holdsPause(video)))),
+      buffering: !!(video && !video.paused && !video.ended && (state.waiting || video.readyState < 3)),
+      seeking: !!(video && video.seeking),
       time: video ? video.currentTime || 0 : 0,
       duration: video && isFinite(video.duration) ? video.duration : 0,
       rate: video ? video.playbackRate || 1 : 1,
@@ -508,6 +608,14 @@
 
   function onMediaEvent(event) {
     var type = event && event.type ? event.type : 'update';
+    var video = state.video;
+    if (type === 'waiting') state.waiting = true;
+    if (type === 'playing' || type === 'canplay' || type === 'pause' || type === 'seeked') state.waiting = false;
+    if (type === 'emptied' || type === 'ended' || type === 'error') {
+      state.waiting = false;
+      state.remoteSeek = null;
+      cancelPlayRequest();
+    }
     if (type === 'play' || type === 'playing' || type === 'loadedmetadata' || type === 'seeked' ||
       type === 'emptied' || type === 'pause' || type === 'ended' || type === 'canplay') {
       if (type === 'emptied' && state.frameSource) state.frameSource.src = null;
@@ -522,6 +630,21 @@
     // Явная команда pause сначала снимает защиту PiP. Пауза от Android
     // может прийти сразу после remote-play и тоже требует восстановления.
     if (type === 'pause' && pipPlayback && pipPlayback.onPause(state.video, emitPause)) return;
+    if (type === 'pause' && video.paused && state.playRequest && now() < state.playRequest.until) {
+      retryVkResume(state.playRequest);
+      emitVideo('remote-pause');
+      return;
+    }
+    if (type === 'seeked' && state.remoteSeek) {
+      if (video.seeking) return; // уже началась следующая перемотка
+      var seek = state.remoteSeek;
+      state.remoteSeek = null;
+      if ((video.srcObject || videoSource(video)) === seek.source &&
+        Math.abs(video.currentTime - seek.time) <= SEEK_ACK_TOLERANCE_SEC) {
+        emitVideo('remote-seek');
+        return;
+      }
+    }
     // Плеер может подтвердить setRate уже после окончания защиты по времени.
     if (type === 'ratechange' && state.remoteRateVideo === state.video) {
       if (Math.abs(state.video.playbackRate - state.remoteRate) < 0.0001) return;
@@ -570,6 +693,10 @@
     }
     state.video = null;
     state.remoteRateVideo = null;
+    state.remoteSeek = null;
+    state.waiting = false;
+    state.applyingUntil = 0;
+    cancelPlayRequest();
   }
 
   function attachVideo(video) {
@@ -1479,7 +1606,9 @@
           return setPipMode(!!cmd.on);
         }
         if (name !== 'setVolume' && frameRouter && frameRouter.apply(cmd)) return true;
-        var video = frameRouter && !frameRouter.ownsLocal() ? null : state.video || pickVideo();
+        // В паузе сайт мог заменить <video> раньше отложенного сканирования DOM.
+        if (state.video ? !state.video.isConnected : name !== 'setVolume') rescan();
+        var video = frameRouter && !frameRouter.ownsLocal() ? null : state.video;
         if (name === 'setVolume') {
           if (!isFinite(Number(cmd.volume))) return false;
           state.volume = Math.min(1, Math.max(0, Number(cmd.volume)));
@@ -1493,19 +1622,9 @@
         }
         state.applyingUntil = now() + REMOTE_GUARD_MS;
         if (name === 'play') {
-          // Автоплей сайт часто начинает без звука: в комнате звук обязателен.
-          ensureSound(video);
-          var owner = playbackOwner(video);
-          var promise = owner ? owner.play() : video.play();
-          if (promise && typeof promise.catch === 'function') {
-            promise.then(function () { emitVideo('remote-play'); }, function (error) {
-              emitVideo('remote-play');
-              if (!error || error.name !== 'AbortError') {
-                post({ t: 'note', message: 'Сайт не смог запустить видео' });
-              }
-            });
-          }
+          playVideo(video, false);
         } else if (name === 'pause') {
+          cancelPlayRequest();
           if (pipPlayback) pipPlayback.cancel(video);
           video.pause();
         } else if (name === 'seek') {
@@ -1513,13 +1632,13 @@
           if (!isFinite(target)) {
             return false;
           }
-          video.currentTime = Math.max(0, target);
+          seekVideo(video, target);
         } else if (name === 'seekBy') {
           var delta = Number(cmd.delta);
           if (!isFinite(delta)) {
             return false;
           }
-          video.currentTime = Math.max(0, (video.currentTime || 0) + delta);
+          seekVideo(video, (video.currentTime || 0) + delta);
         } else if (name === 'setRate') {
           var rate = Number(cmd.rate);
           if (!isFinite(rate) || rate < 0.25 || rate > 4) {

@@ -3,15 +3,23 @@ import { describe, expect, it } from 'vitest';
 import { VideoWindow } from './VideoWindow';
 
 const noop = () => undefined;
-const render = (isHost: boolean, sourceSelected: boolean, loadFailed = false) => renderToStaticMarkup(
-  <VideoWindow found={false} sourceSelected={sourceSelected} loadFailed={loadFailed} playing={false} time={0}
-    duration={0} rate={1} title="Айда!" isHost={isHost} viewOnly={!isHost}
+const render = (isHost: boolean, sourceSelected: boolean, loadFailed = false, canResume = false) => renderToStaticMarkup(
+  <VideoWindow found={false} sourceSelected={sourceSelected} loadFailed={loadFailed} canResume={canResume} playing={false} time={0}
+    duration={0} rate={1} title="Айда!" isHost={isHost} viewOnly={false}
     controlsOpen={false} browserAvailable={isHost} onRect={noop} onTap={noop}
     onToggleControls={noop} onTogglePlay={noop} onSearch={noop}
     playbackActions={{ onSeekTo: noop, onSeekBy: noop, onRate: noop, onInteract: noop }} />,
 );
 
 describe('room video startup', () => {
+  it.each([true, false])('оставляет запуск без перемотки до возврата размеров кадра (host: %s)', isHost => {
+    const html = render(isHost, true, false, true);
+    expect(html).toContain('Продолжить');
+    expect(html).not.toMatch(/Загружаем|hw-playback|Найти видео/);
+    expect(render(isHost, true, true, true)).not.toContain('Продолжить');
+    expect(render(isHost, false, false, true)).not.toContain('Продолжить');
+  });
+
   it('не сообщает об открытии страницы после ошибки WebView', () => {
     const html = render(false, true, true);
     expect(html).toContain('Страница не загрузилась');

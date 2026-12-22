@@ -487,17 +487,82 @@ describe('RoomClient: nonce-аутентификация и синхрониза
     expect(guest.playback.t).toBe(60);
   });
 
-  it('коррекция срабатывает на расхождении > 1.5 с', async () => {
-    const { host, guest, guestEvents } = await createPair();
+  it('ждёт новый снимок ведущего и движение кадров гостя при устойчивом дрейфе', async () => {
+    let now = 10000;
+    const { host, guest, guestEvents, hostChannel } = await createPair('site', undefined, () => now);
     host.publishAction({ kind: 'play' }, SAMPLE);
     await settle(host, guest);
 
-    guest.checkCorrection({ playing: true, time: 20, rate: 1, duration: 100 });
-    const correction = guestEvents.find((event) => event.type === 'correction');
-    expect(correction).toBeDefined();
-    if (correction?.type === 'correction') {
-      expect(correction.action.kind).toBe('seek');
+    guest.checkCorrection({ ...SAMPLE, time: 20 });
+    now += 1000;
+    guest.checkCorrection({ ...SAMPLE, time: 21 });
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([]);
+    now += 4000;
+    hostChannel.send(createEnvelope('state', { ...host.playback, t: 17 }, host.selfUserId, host.code));
+    await settle(guest);
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([]);
+    guest.checkCorrection({ ...SAMPLE, time: 25 });
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([
+      { type: 'correction', action: { kind: 'seek', t: 17 } },
+    ]);
+  });
+
+  it('не повторяет seek при задержке декодера 320 мс и сохраняет 1×', async () => {
+    let now = 10000;
+    const { host, guest, guestEvents, hostChannel } = await createPair('site', undefined, () => now);
+    host.publishAction({ kind: 'play' }, SAMPLE);
+    await settle(host, guest);
+    let lag = 1.2;
+    const corrections = () => guestEvents.filter(e => e.type === 'correction');
+    for (let second = 0; second < 18; second++) {
+      now = 10000 + second * 1000;
+      if (second && second % 5 === 0) {
+        hostChannel.send(createEnvelope('state', { ...host.playback, t: 12 + second }, host.selfUserId, host.code));
+        await guest.whenIdle();
+      }
+      if (corrections().length) lag = 0.32;
+      guest.checkCorrection({ ...SAMPLE, time: 12 + second - lag });
     }
+    expect(corrections()).toEqual([{ type: 'correction', action: { kind: 'seek', t: 17 } }]);
+  });
+
+  it('один опоздавший heartbeat не перематывает плеер назад даже при задержке больше секунды', async () => {
+    let now = 10000;
+    const { host, guest, guestEvents, hostChannel } = await createPair('site', undefined, () => now);
+    host.publishAction({ kind: 'play' }, SAMPLE);
+    await settle(host, guest);
+    for (let second = 1; second <= 20; second++) {
+      now = 10000 + second * 1000;
+      guest.checkCorrection({ ...SAMPLE, time: 12 + second });
+      if (second % 5 === 0) {
+        const delay = second === 5 ? 0.38 : second === 15 ? 1.2 : 0;
+        hostChannel.send(createEnvelope('state', { ...host.playback, t: 12 + second - delay }, host.selfUserId, host.code));
+        await guest.whenIdle();
+      }
+    }
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([]);
+  });
+
+  it('буферизация сбрасывает накопленный дрейф и не мешает явной паузе', async () => {
+    let now = 10000;
+    const { host, guest, guestEvents, hostChannel } = await createPair('site', undefined, () => now);
+    host.publishAction({ kind: 'play' }, SAMPLE);
+    await settle(host, guest);
+    guest.checkCorrection({ ...SAMPLE, time: 10 });
+    guest.setSiteBuffering(true);
+    now += 5000;
+    guest.checkCorrection({ ...SAMPLE, time: 10.1 });
+    hostChannel.send(createEnvelope('state', { ...host.playback, t: 17 }, host.selfUserId, host.code));
+    await guest.whenIdle();
+    guest.setSiteBuffering(false);
+    guest.checkCorrection({ ...SAMPLE, time: 10.2 });
+    now += 1100;
+    guest.checkCorrection({ ...SAMPLE, time: 11.3 });
+    expect(guestEvents.filter(e => e.type === 'correction')).toEqual([]);
+    guest.setSiteBuffering(true);
+    host.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false, time: 18.1 });
+    await guest.whenIdle();
+    expect(guestEvents.filter(e => e.type === 'command').at(-1)).toMatchObject({ action: { kind: 'pause' } });
   });
 
   it('неверная подпись join отклоняется, повторный nonce — тоже', async () => {
@@ -986,6 +1051,92 @@ async function addStage6Guest(
   await settle(host, guest);
   return { guest, channel, events };
 }
+
+describe('RoomClient: одно действие сайта на версию состояния', () => {
+  const controls = (events: RoomEvent[]) => events.filter(e => e.type === 'command' || e.type === 'correction');
+
+  it.each([
+    { order: ['state', 'seek'] }, { order: ['seek', 'state'] },
+    { order: ['state'] }, { order: ['seek'] },
+  ])(
+    'исполняет перемотку один раз при доставке $order', async ({ order }) => {
+      const { host, guest, hostChannel, guestEvents } = await createPair('site', undefined, () => 10000);
+      host.takeover(SAMPLE);
+      await settle(host, guest);
+      guest.checkCorrection(SAMPLE);
+      guestEvents.length = 0;
+      const send = vi.spyOn(hostChannel, 'send').mockImplementation(() => {});
+      host.publishAction({ kind: 'seek', t: 42 }, { ...SAMPLE, time: 42 });
+      const packets = send.mock.calls.map(([message]) => message as Envelope);
+      send.mockRestore();
+      expect(packets.map(p => p.t)).toEqual(['state', 'seek']);
+      expect(packets[1]?.d).toMatchObject({ t: 42 });
+      for (const type of order) hostChannel.send(packets.find(p => p.t === type));
+      await settle(host, guest);
+      expect(guest.playback).toMatchObject({ t: 42, seq: 2, by: host.selfUserId });
+      expect(guestEvents.filter(e => e.type === 'state')).toHaveLength(1);
+      expect(controls(guestEvents)).toEqual([
+        { type: 'command', from: host.selfUserId, action: { kind: 'seek', t: 42 } },
+      ]);
+      // До нового замера не исправляем позицию по старому кадру.
+      guest.requestResync();
+      await settle(host, guest);
+      expect(controls(guestEvents)).toHaveLength(1);
+    },
+  );
+
+  it('не возобновляет показ из-за запоздалой команды play после pause', async () => {
+    const { host, guest, hostChannel, guestEvents } = await createPair('site', undefined, () => 10000);
+    const send = hostChannel.send.bind(hostChannel);
+    let delayed: unknown;
+    hostChannel.send = (message, to) => {
+      if ((message as Envelope).t === 'play') delayed = message;
+      else send(message, to);
+    };
+    host.publishAction({ kind: 'play' }, SAMPLE);
+    host.publishAction({ kind: 'pause' }, { ...SAMPLE, playing: false });
+    send(delayed);
+    await settle(host, guest);
+    expect(controls(guestEvents).map(e => e.action.kind)).toEqual(['play', 'pause']);
+    expect(guest.playback).toMatchObject({ playing: false, seq: 2 });
+  });
+
+  it('учитывает пару пакетов как одну команду при лимите пять действий за окно', async () => {
+    const { host, guest, guestEvents } = await createPair('site', undefined, () => 10000);
+    for (let t = 1; t <= 6; t++) host.publishAction({ kind: 'seek', t }, { ...SAMPLE, time: t });
+    await settle(host, guest);
+    expect(controls(guestEvents).map(e => e.action.t)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('поддерживает старые команды без seq и не повторяет уже применённую перемотку на паузе', async () => {
+    const { host, guest, hostChannel, guestEvents } = await createPair('site', undefined, () => 10000);
+    const paused = { ...SAMPLE, playing: false };
+    host.takeover(paused);
+    await settle(host, guest);
+    guest.confirmSitePause(paused);
+    guestEvents.length = 0;
+    const send = (type: string, data: unknown, now: number) =>
+      hostChannel.send(createEnvelope(type, data, host.selfUserId, host.code, { now }));
+    send('state', { ...host.playback, seq: 2, t: 42 }, 11000);
+    send('seek', { t: 42 }, 11001);
+    send('play', {}, 10999);
+    await settle(host, guest);
+    expect(controls(guestEvents).map(e => e.action)).toEqual([{ kind: 'seek', t: 42 }]);
+    send('state', { ...host.playback, seq: 3, t: 42, playing: true }, 11500);
+    send('play', {}, 11501);
+    await settle(host, guest);
+    expect(controls(guestEvents).map(e => e.action.kind)).toEqual(['seek', 'play']);
+  });
+
+  it('оставляет прежний формат для локальных файлов', async () => {
+    const { host, guest, guestChannel } = await createPair('local', undefined, () => 10000);
+    host.publishAction({ kind: 'seek', t: 42 }, { ...SAMPLE, time: 42 });
+    await settle(host, guest);
+    const [state, command] = guestChannel.received.slice(-2) as Envelope[];
+    expect(state?.d).not.toHaveProperty('action');
+    expect(command?.d).toEqual({ t: 42 });
+  });
+});
 
 describe('RoomClient: скорость и остановка сайта', () => {
   it('возвращает плеер ведущего гостя с 1.25× на 1× без новой команды в комнату', async () => {

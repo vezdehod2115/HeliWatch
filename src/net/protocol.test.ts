@@ -177,6 +177,16 @@ describe('воспроизведение', () => {
     expect(isValidState({ ...state, src: { mode: 'x', duration: 0 } }, 'user')).toBe(false);
   });
 
+  it('принимает только согласованное явное действие сайта', () => {
+    expect(isValidState({ ...state, action: 'seek' }, 'user')).toBe(true);
+    expect(isValidState({ ...state, action: 'skip' }, 'user')).toBe(false);
+    expect(isValidState({ ...state, action: 'pause' }, 'user')).toBe(false);
+    expect(isValidState({ ...state, action: 'play', playing: false }, 'user')).toBe(false);
+    expect(isValidState({ ...state, action: 'rate', rate: 12 }, 'user')).toBe(false);
+    expect(isValidState({ ...state, action: 'play', replyTo: 'probe' }, 'user')).toBe(false);
+    expect(isValidState({ ...state, action: 'seek', src: { mode: 'local', duration: 100 } }, 'user')).toBe(false);
+  });
+
   it('принимает только семантическое качество сайта в допустимых границах', () => {
     for (const quality of ['auto', 'max', 720, 16384]) {
       expect(isValidState({ ...state, src: { ...state.src, quality } }, 'user')).toBe(true);

@@ -12,6 +12,7 @@ interface VideoWindowProps {
   /** На странице нашлось видео: в окне показывается кадр сайта. */
   found: boolean;
   sourceSelected?: boolean;
+  canResume?: boolean;
   loadFailed?: boolean;
   playing: boolean;
   time: number;
@@ -50,6 +51,7 @@ interface VideoWindowProps {
 export function VideoWindow({
   found,
   sourceSelected = false,
+  canResume = false,
   loadFailed = false,
   playing,
   time,
@@ -75,6 +77,7 @@ export function VideoWindow({
 }: VideoWindowProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const controlsVisible = found && controlsOpen && !viewOnly;
+  const showResume = canResume && sourceSelected && !loadFailed && !playing && !viewOnly;
   const currentTime = usePlaybackPosition(position, controlsVisible, time);
 
   // Read the committed layout before painting the hole, including when only the fullscreen class changed.
@@ -94,7 +97,9 @@ export function VideoWindow({
         videoWidth > 0 && videoHeight > 0 ? { aspectRatio: `${videoWidth} / ${videoHeight}` } : undefined}
       onClick={() => {
         if (!found) {
-          if (browserAvailable) {
+          if (showResume) {
+            onTogglePlay();
+          } else if (browserAvailable) {
             onSearch();
           } else {
             onTap();
@@ -108,27 +113,39 @@ export function VideoWindow({
     >
       {!found && (
         <div className="hw-videowindow-empty" role={sourceSelected ? 'status' : undefined}>
-          <span className="hw-videowindow-mark">
-            <Icon name={sourceSelected ? 'video' : isHost ? 'search' : 'video'} size={30} />
-          </span>
-          <strong>{loadFailed ? 'Страница не загрузилась' : sourceSelected ? 'Загружаем видео…' : isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
-          <p>
-            {loadFailed ? 'Откройте ошибку в верхней панели, чтобы увидеть причину и повторить загрузку.' : sourceSelected ? 'Страница открыта. Ждём готовности плеера.' : isHost
-              ? 'Откройте ролик на сайте и нажмите «Смотреть в комнате».'
-              : 'Хост выбирает сайт и ролик. Видео появится здесь автоматически.'}
-          </p>
-          {!sourceSelected && isHost && browserAvailable ? (
-            <button
-              type="button"
-              className="hw-primary hw-primary--compact"
+          {showResume ? (
+            <button type="button" className="hw-primary hw-primary--compact"
               onClick={(event) => {
                 event.stopPropagation();
-                onSearch();
-              }}
-            >
-              <Icon name="search" size={16} /> Найти видео
+                onTogglePlay();
+              }}>
+              <Icon name="play" size={16} /> Продолжить
             </button>
-          ) : null}
+          ) : (
+            <>
+              <span className="hw-videowindow-mark">
+                <Icon name={sourceSelected ? 'video' : isHost ? 'search' : 'video'} size={30} />
+              </span>
+              <strong>{loadFailed ? 'Страница не загрузилась' : sourceSelected ? 'Загружаем видео…' : isHost ? 'Найдите видео' : 'Ждём видео от хоста'}</strong>
+              <p>
+                {loadFailed ? 'Откройте ошибку в верхней панели, чтобы увидеть причину и повторить загрузку.' : sourceSelected ? 'Страница открыта. Ждём готовности плеера.' : isHost
+                  ? 'Откройте ролик на сайте и нажмите «Смотреть в комнате».'
+                  : 'Хост выбирает сайт и ролик. Видео появится здесь автоматически.'}
+              </p>
+              {!sourceSelected && isHost && browserAvailable ? (
+                <button
+                  type="button"
+                  className="hw-primary hw-primary--compact"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSearch();
+                  }}
+                >
+                  <Icon name="search" size={16} /> Найти видео
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
       )}
 

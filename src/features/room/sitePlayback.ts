@@ -1,4 +1,4 @@
-import { projectState, type PlaybackAction, type PlaybackState } from '../../net/protocol';
+import { projectState, sampleFromState, type PlaybackAction, type PlaybackState } from '../../net/protocol';
 import type { SiteStatus } from '../site/types';
 import { sameSiteQueueUrl } from './siteQueue';
 import { BLANK_URL } from '../../native/siteBridge';
@@ -16,6 +16,24 @@ export function canStartSitePlayback(
 ): boolean {
   return !!targetUrl && !page.loading && sameSiteQueueUrl(page.url, targetUrl) &&
     (page.video.found || (page.video.count > 0 && (!!page.video.src || page.video.startable === true)));
+}
+
+/** Во время загрузки метаданных currentTime может временно стать нулём. */
+export function pendingSiteSample(
+  page: Pick<SiteStatus, 'url' | 'loading' | 'video'>,
+  state: PlaybackState,
+  receivedAt: number,
+  now: number,
+) {
+  if (state.src.mode !== 'site' || page.video.found || !canStartSitePlayback(state.src.url ?? '', page)) {
+    return null;
+  }
+  return sampleFromState(state, receivedAt, now);
+}
+
+export function siteVideoBusy(data: Record<string, unknown>): boolean {
+  return data.found !== true || data.buffering === true || data.seeking === true ||
+    data.event === 'waiting' || data.event === 'seeking';
 }
 
 /** `null`: документ ещё не готов. Пустой массив: ролик уже синхронизирован. */

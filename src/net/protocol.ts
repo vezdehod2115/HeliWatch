@@ -494,6 +494,8 @@ export interface WelcomeData {
 export interface StateData {
   /** Идентификатор адресного resync, только в ответе ведущего. */
   replyTo?: string;
+  /** Явное действие сайта. Обе копии с одинаковыми seq/by исполняются один раз. */
+  action?: PlaybackAction['kind'];
   playing: boolean;
   t: number;
   rate: number;
@@ -1534,6 +1536,12 @@ export function isValidState(value: unknown, from: string): value is StateData {
     return false;
   }
   const source = src as Record<string, unknown>;
+  if (data.action !== undefined) {
+    if (source.mode !== 'site' || data.replyTo !== undefined) return false;
+    if (data.action !== 'play' && data.action !== 'pause' && data.action !== 'seek' && data.action !== 'rate') return false;
+    if ((data.action === 'play' && !data.playing) || (data.action === 'pause' && data.playing)) return false;
+    if (data.rate < MIN_RATE || data.rate > MAX_RATE) return false;
+  }
   if (source.quality !== undefined && (source.mode !== 'site' || !isSiteQualityPreference(source.quality))) return false;
   if (source.player !== undefined && normalizeSitePlayer(source.player) === null) return false;
   if (source.mode !== 'site' && source.mode !== 'local' && source.mode !== 'stream') {
